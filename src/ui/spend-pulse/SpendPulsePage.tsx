@@ -2,6 +2,7 @@ import React, { useEffect, useState } from "react";
 import { api } from "../../contracts/api";
 import type { BaselineWindow, SpendPulseReport } from "../../contracts/types";
 import { useApp } from "../../state/AppContext";
+import { formatYearMonth, getCurrentYearMonth, getDaysInYearMonth } from "../../utils/date";
 import { MoneyCell } from "../shared/MoneyCell";
 import { SparklineBars } from "../shared/SparklineBars";
 import { VariancePill } from "../shared/VariancePill";
@@ -14,27 +15,37 @@ const BASELINE_OPTIONS: Array<{ id: BaselineWindow; label: string }> = [
 ];
 
 export const SpendPulsePage: React.FC = () => {
-  const { refreshTick } = useApp();
+  const { refreshTick, pushToast } = useApp();
   const [baseline, setBaseline] = useState<BaselineWindow>("avg_6m");
   const [paceAdjusted, setPaceAdjusted] = useState(true);
   const [report, setReport] = useState<SpendPulseReport | null>(null);
+  const currentMonth = getCurrentYearMonth();
 
   useEffect(() => {
     let cancelled = false;
     (async () => {
-      const res = await api.getSpendPulse({
-        month: "2026-12",
-        baseline,
-        pace_adjusted: paceAdjusted,
-      });
-      if (!cancelled) setReport(res);
+      try {
+        const res = await api.getSpendPulse({
+          month: currentMonth,
+          baseline,
+          pace_adjusted: paceAdjusted,
+        });
+        if (!cancelled) setReport(res);
+      } catch (err) {
+        if (!cancelled) {
+          pushToast(err instanceof Error ? err.message : "Failed to load Spend Pulse");
+        }
+      }
     })();
     return () => {
       cancelled = true;
     };
-  }, [baseline, paceAdjusted, refreshTick]);
+  }, [baseline, paceAdjusted, refreshTick, currentMonth, pushToast]);
 
   const baselineLabel = BASELINE_OPTIONS.find((o) => o.id === baseline)?.label ?? "vs 6-Mo Avg";
+  const displayMonth = report?.month ?? currentMonth;
+  const asOfDay = report?.as_of_day ?? new Date().getDate();
+  const daysInMonth = report?.days_in_month ?? getDaysInYearMonth(displayMonth);
 
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
@@ -67,7 +78,7 @@ export const SpendPulsePage: React.FC = () => {
           <span>
             <strong>Pace Adjusted</strong>{" "}
             <span style={{ color: "var(--text-muted)" }}>
-              (Day {report?.as_of_day ?? 16} of {report?.days_in_month ?? 31})
+              (Day {asOfDay} of {daysInMonth})
             </span>
           </span>
         </label>
@@ -76,7 +87,7 @@ export const SpendPulsePage: React.FC = () => {
       {/* KPI Cards */}
       <div className="grid-4">
         <div className="card card-compact">
-          <div className="section-label">MTD Spend (Dec 2026)</div>
+          <div className="section-label">MTD Spend ({formatYearMonth(displayMonth, "short")})</div>
           <div className="kpi-figure" style={{ marginTop: 6 }}>
             <MoneyCell cents={report?.total_current_cents ?? 0} />
           </div>
@@ -91,7 +102,7 @@ export const SpendPulsePage: React.FC = () => {
             <MoneyCell cents={report?.total_baseline_cents ?? 0} />
           </div>
           <div style={{ fontSize: 11, color: "var(--text-muted)", marginTop: 4 }}>
-            {paceAdjusted ? "Matched through day 16" : "Full-month rolling baseline"}
+            {paceAdjusted ? `Matched through day ${asOfDay}` : "Full-month rolling baseline"}
           </div>
         </div>
 

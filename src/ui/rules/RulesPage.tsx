@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useState } from "react";
 import { api } from "../../contracts/api";
-import type { Category, DraftRuleResponse, Rule, RuleDryRunResult } from "../../contracts/types";
+import type { AiStatus, Category, DraftRuleResponse, Rule, RuleDryRunResult } from "../../contracts/types";
 import { useApp } from "../../state/AppContext";
 import { Icon } from "../shared/Icon";
 import { MoneyCell } from "../shared/MoneyCell";
@@ -10,6 +10,7 @@ export const RulesPage: React.FC = () => {
   const { refreshTick, triggerRefresh, pushToast } = useApp();
   const [rules, setRules] = useState<Rule[]>([]);
   const [categories, setCategories] = useState<Category[]>([]);
+  const [aiStatus, setAiStatus] = useState<AiStatus | null>(null);
 
   // Rule builder state
   const [ruleName, setRuleName] = useState("DoorDash -> Dining");
@@ -26,16 +27,30 @@ export const RulesPage: React.FC = () => {
   useEffect(() => {
     let cancelled = false;
     (async () => {
-      const [rs, cats] = await Promise.all([api.getRules(), api.getCategories()]);
-      if (!cancelled) {
-        setRules(rs);
-        setCategories(cats);
+      try {
+        const [rs, cats, ai] = await Promise.all([
+          api.getRules(),
+          api.getCategories(),
+          api.getAiStatus(),
+        ]);
+        if (!cancelled) {
+          setRules(rs);
+          setCategories(cats);
+          setAiStatus(ai);
+          if (cats.length > 0 && !cats.some((c) => c.id === categoryId)) {
+            setCategoryId(cats[0].id);
+          }
+        }
+      } catch (err) {
+        if (!cancelled) {
+          pushToast(err instanceof Error ? err.message : "Failed to load rules");
+        }
       }
     })();
     return () => {
       cancelled = true;
     };
-  }, [refreshTick]);
+  }, [refreshTick, pushToast]);
 
   // Live dry-run preview whenever builder fields change
   useEffect(() => {
@@ -45,11 +60,15 @@ export const RulesPage: React.FC = () => {
       return;
     }
     (async () => {
-      const res = await api.dryRunRule({
-        conditions: { merchant_contains: merchantContains.trim(), direction: "outflow" },
-        actions: { set_category_id: categoryId, mark_reviewed: markReviewed },
-      });
-      if (!cancelled) setDryRun(res);
+      try {
+        const res = await api.dryRunRule({
+          conditions: { merchant_contains: merchantContains.trim(), direction: "outflow" },
+          actions: { set_category_id: categoryId, mark_reviewed: markReviewed },
+        });
+        if (!cancelled) setDryRun(res);
+      } catch {
+        if (!cancelled) setDryRun(null);
+      }
     })();
     return () => {
       cancelled = true;
@@ -61,16 +80,20 @@ export const RulesPage: React.FC = () => {
   const handleSaveRule = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!ruleName.trim() || !merchantContains.trim()) return;
-    await api.createRule({
-      name: ruleName.trim(),
-      priority: (rules.length + 1) * 10,
-      is_enabled: true,
-      conditions: { merchant_contains: merchantContains.trim(), direction: "outflow" },
-      actions: { set_category_id: categoryId, mark_reviewed: markReviewed },
-      stop_processing: true,
-    });
-    triggerRefresh();
-    pushToast(`Saved deterministic rule "${ruleName.trim()}"`);
+    try {
+      await api.createRule({
+        name: ruleName.trim(),
+        priority: (rules.length + 1) * 10,
+        is_enabled: true,
+        conditions: { merchant_contains: merchantContains.trim(), direction: "outflow" },
+        actions: { set_category_id: categoryId, mark_reviewed: markReviewed },
+        stop_processing: true,
+      });
+      triggerRefresh();
+      pushToast(`Saved deterministic rule "${ruleName.trim()}"`);
+    } catch (err) {
+      pushToast(err instanceof Error ? err.message : "Failed to save rule");
+    }
   };
 
   const handleDraftRule = async (e: React.FormEvent) => {
@@ -84,20 +107,30 @@ export const RulesPage: React.FC = () => {
       setMerchantContains(res.rule.conditions.merchant_contains ?? "");
       if (res.rule.actions.set_category_id) setCategoryId(res.rule.actions.set_category_id);
       setMarkReviewed(Boolean(res.rule.actions.mark_reviewed));
+    } catch (err) {
+      pushToast(err instanceof Error ? err.message : "Failed to draft rule");
     } finally {
       setDrafting(false);
     }
   };
 
   const toggleRule = async (rule: Rule) => {
-    await api.updateRule(rule.id, { is_enabled: !rule.is_enabled });
-    triggerRefresh();
+    try {
+      await api.updateRule(rule.id, { is_enabled: !rule.is_enabled });
+      triggerRefresh();
+    } catch (err) {
+      pushToast(err instanceof Error ? err.message : "Failed to update rule");
+    }
   };
 
   const deleteRule = async (id: string) => {
-    await api.deleteRule(id);
-    triggerRefresh();
-    pushToast("Deleted rule");
+    try {
+      await api.deleteRule(id);
+      triggerRefresh();
+      pushToast("Deleted rule");
+    } catch (err) {
+      pushToast(err instanceof Error ? err.message : "Failed to delete rule");
+    }
   };
 
   return (
@@ -114,7 +147,10 @@ export const RulesPage: React.FC = () => {
             value={aiPrompt}
             onChange={(e) => setAiPrompt(e.target.value)}
           />
-          <PrivacyBadge scope={draftResult?.privacy_scope ?? "on_your_network"} host="192.168.1.42:11434" />
+          <PrivacyBadge
+            scope={draftResult?.privacy_scope ?? aiStatus?.insights_profile.privacy_scope ?? "on_this_host"}
+            host={draftResult?.host ?? aiStatus?.insights_profile.host}
+          />
           <button type="submit" className="btn btn-primary" disabled={drafting}>
             {drafting ? "Drafting..." : "Draft Rule"}
           </button>

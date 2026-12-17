@@ -964,6 +964,41 @@ a {
   background: var(--green);
 }
 
+/* Auth & Setup Shell */
+.auth-shell {
+  min-height: 100vh;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px 16px;
+  background: var(--bg-canvas);
+}
+
+.auth-card {
+  width: 100%;
+  max-width: 420px;
+  padding: 22px;
+}
+
+.auth-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 18px;
+  padding-bottom: 14px;
+  border-bottom: 1px solid var(--border-hairline);
+}
+
+.auth-alert {
+  padding: 9px 12px;
+  border-radius: var(--radius-sm);
+  background: var(--red-soft);
+  color: var(--red);
+  border: 1px solid rgba(249, 138, 152, 0.28);
+  font-size: var(--text-md);
+}
+
 /* Reduced Motion */
 @media (prefers-reduced-motion: reduce) {
   *,

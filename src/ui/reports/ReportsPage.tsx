@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useState } from "react";
 import { api } from "../../contracts/api";
 import type { CashFlowReport, NetWorthPoint, SavedReport, Transaction } from "../../contracts/types";
 import { useApp } from "../../state/AppContext";
+import { getCurrentYearMonth } from "../../utils/date";
 import { MoneyCell } from "../shared/MoneyCell";
 import { SankeyChart } from "../shared/SankeyChart";
 
@@ -12,27 +13,34 @@ export const ReportsPage: React.FC = () => {
   const [transactions, setTransactions] = useState<Transaction[]>([]);
   const [savedReports, setSavedReports] = useState<SavedReport[]>([]);
   const [newReportName, setNewReportName] = useState("");
+  const currentMonth = getCurrentYearMonth();
 
   useEffect(() => {
     let cancelled = false;
     (async () => {
-      const [cf, nw, txs, reps] = await Promise.all([
-        api.getCashFlow("2026-12"),
-        api.getNetWorth(12),
-        api.getTransactions(),
-        api.getSavedReports(),
-      ]);
-      if (!cancelled) {
-        setCashFlow(cf);
-        setNetWorth(nw);
-        setTransactions(txs);
-        setSavedReports(reps);
+      try {
+        const [cf, nw, txs, reps] = await Promise.all([
+          api.getCashFlow(currentMonth),
+          api.getNetWorth(12),
+          api.getTransactions(),
+          api.getSavedReports(),
+        ]);
+        if (!cancelled) {
+          setCashFlow(cf);
+          setNetWorth(nw);
+          setTransactions(txs);
+          setSavedReports(reps);
+        }
+      } catch (err) {
+        if (!cancelled) {
+          pushToast(err instanceof Error ? err.message : "Failed to load reports");
+        }
       }
     })();
     return () => {
       cancelled = true;
     };
-  }, [refreshTick]);
+  }, [refreshTick, currentMonth, pushToast]);
 
   const topMerchants = useMemo(() => {
     const totals = new Map<string, { cents: number; count: number }>();
@@ -57,7 +65,7 @@ export const ReportsPage: React.FC = () => {
     await api.createSavedReport({
       name: newReportName.trim(),
       report_type: "custom_cash_flow",
-      query_json: JSON.stringify({ month: "2026-12", include_transfers: false }),
+      query_json: JSON.stringify({ month: cashFlow?.month ?? currentMonth, include_transfers: false }),
     });
     setNewReportName("");
     triggerRefresh();

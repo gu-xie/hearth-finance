@@ -2,6 +2,7 @@ import React, { useEffect, useState } from "react";
 import { api } from "../../contracts/api";
 import type {
   Account,
+  AiStatus,
   CashFlowReport,
   Connection,
   InsightsAnswer,
@@ -9,6 +10,7 @@ import type {
   RecurringSeries,
 } from "../../contracts/types";
 import { useApp } from "../../state/AppContext";
+import { formatYearMonth, getCurrentYearMonth } from "../../utils/date";
 import { Icon } from "../shared/Icon";
 import { MoneyCell } from "../shared/MoneyCell";
 import { PrivacyBadge } from "../shared/PrivacyBadge";
@@ -16,38 +18,48 @@ import { SankeyChart } from "../shared/SankeyChart";
 import { VariancePill } from "../shared/VariancePill";
 
 export const DashboardPage: React.FC = () => {
-  const { refreshTick, setRoute, simulateSync, unreviewedCount } = useApp();
+  const { refreshTick, setRoute, simulateSync, unreviewedCount, pushToast } = useApp();
   const [accounts, setAccounts] = useState<Account[]>([]);
   const [netWorth, setNetWorth] = useState<NetWorthPoint[]>([]);
   const [connections, setConnections] = useState<Connection[]>([]);
   const [cashFlow, setCashFlow] = useState<CashFlowReport | null>(null);
   const [recurring, setRecurring] = useState<RecurringSeries[]>([]);
+  const [aiStatus, setAiStatus] = useState<AiStatus | null>(null);
 
   const [question, setQuestion] = useState("");
   const [asking, setAsking] = useState(false);
   const [answer, setAnswer] = useState<InsightsAnswer | null>(null);
+  const currentMonth = getCurrentYearMonth();
 
   useEffect(() => {
     let cancelled = false;
     (async () => {
-      const [accts, nw, conns, cf, rec] = await Promise.all([
-        api.getAccounts(),
-        api.getNetWorth(12),
-        api.getConnections(),
-        api.getCashFlow("2026-12"),
-        api.getRecurring(),
-      ]);
-      if (cancelled) return;
-      setAccounts(accts);
-      setNetWorth(nw);
-      setConnections(conns);
-      setCashFlow(cf);
-      setRecurring(rec);
+      try {
+        const [accts, nw, conns, cf, rec, ai] = await Promise.all([
+          api.getAccounts(),
+          api.getNetWorth(12),
+          api.getConnections(),
+          api.getCashFlow(currentMonth),
+          api.getRecurring(),
+          api.getAiStatus(),
+        ]);
+        if (cancelled) return;
+        setAccounts(accts);
+        setNetWorth(nw);
+        setConnections(conns);
+        setCashFlow(cf);
+        setRecurring(rec);
+        setAiStatus(ai);
+      } catch (err) {
+        if (!cancelled) {
+          pushToast(err instanceof Error ? err.message : "Failed to load dashboard data");
+        }
+      }
     })();
     return () => {
       cancelled = true;
     };
-  }, [refreshTick]);
+  }, [refreshTick, currentMonth, pushToast]);
 
   const latestNw = netWorth[netWorth.length - 1];
   const prevNw = netWorth[Math.max(0, netWorth.length - 2)];
@@ -60,6 +72,8 @@ export const DashboardPage: React.FC = () => {
     try {
       const res = await api.askHearth(question.trim());
       setAnswer(res);
+    } catch (err) {
+      pushToast(err instanceof Error ? err.message : "Failed to query Hearth");
     } finally {
       setAsking(false);
     }
@@ -219,7 +233,10 @@ export const DashboardPage: React.FC = () => {
             value={question}
             onChange={(e) => setQuestion(e.target.value)}
           />
-          <PrivacyBadge scope="on_your_network" host="192.168.1.42:11434" />
+          <PrivacyBadge
+            scope={aiStatus?.insights_profile.privacy_scope ?? "on_this_host"}
+            host={aiStatus?.insights_profile.host}
+          />
           <button type="submit" className="btn btn-primary" disabled={asking}>
             {asking ? "Querying..." : "Ask Hearth"}
           </button>
@@ -263,7 +280,7 @@ export const DashboardPage: React.FC = () => {
         <div className="card">
           <div className="card-header">
             <div>
-              <h2 className="card-title">Cash Flow — December 2026</h2>
+              <h2 className="card-title">Cash Flow — {formatYearMonth(cashFlow?.month ?? currentMonth, "long")}</h2>
               <div style={{ fontSize: 11, color: "var(--text-muted)" }}>
                 Transfers excluded · Savings rate{" "}
                 <strong className="tabular-nums" style={{ color: "var(--green)" }}>

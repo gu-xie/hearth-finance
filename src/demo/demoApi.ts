@@ -14,6 +14,7 @@ import type {
   ImportPreviewResponse,
   ImportPreviewRow,
   InsightsAnswer,
+  MockConnectorMode,
   NetworkLogEntry,
   NetWorthPoint,
   PrivacyScope,
@@ -28,7 +29,9 @@ import type {
   Tag,
   Transaction,
   TransactionSplitInput,
+  UpdateAiConfig,
   User,
+  UserRole,
   VarianceDriver,
 } from "../contracts/types";
 
@@ -48,6 +51,7 @@ interface OpUndoEntry {
 interface DemoState {
   currentUserId: string;
   localOnlyMode: boolean;
+  aiStatus: AiStatus;
   users: User[];
   connections: Connection[];
   accounts: Account[];
@@ -1253,6 +1257,43 @@ function buildInitialState(): DemoState {
   return {
     currentUserId: "user-alex",
     localOnlyMode: false,
+    aiStatus: {
+      local_only_mode: false,
+      decision_profile: {
+        id: "local-clef",
+        role: "decision",
+        name: "Local Clef / Jev Decision Model",
+        kind: "jev_compatible",
+        endpoint: "http://127.0.0.1:8090/v1/decide",
+        host: "127.0.0.1:8090",
+        model: "hearth-finance-clf-v1",
+        privacy_scope: "on_this_host",
+        enabled: true,
+        auto_apply_threshold: 0.85,
+      },
+      insights_profile: {
+        id: "lan-ollama",
+        role: "insights",
+        name: "Home Server Ollama (LAN)",
+        kind: "openai_compatible",
+        endpoint: "http://192.168.1.42:11434/v1",
+        host: "192.168.1.42:11434",
+        model: "qwen2.5:14b-instruct",
+        privacy_scope: "on_your_network",
+        enabled: true,
+      },
+      shadow_profile: {
+        id: "byo-openai",
+        role: "insights",
+        name: "Optional BYO Cloud Fallback",
+        kind: "openai_compatible",
+        endpoint: "https://api.openai.com/v1",
+        host: "api.openai.com",
+        model: "gpt-4o-mini",
+        privacy_scope: "external_host",
+        enabled: true,
+      },
+    },
     users,
     connections,
     accounts,
@@ -1363,6 +1404,28 @@ function logNetwork(entry: Omit<NetworkLogEntry, "id" | "created_at">) {
   });
 }
 
+function classifyEndpoint(endpoint: string): { host: string; scope: PrivacyScope } {
+  try {
+    const parsed = new URL(endpoint);
+    const host = parsed.host || parsed.hostname || "127.0.0.1";
+    const hn = parsed.hostname.toLowerCase();
+    if (hn === "127.0.0.1" || hn === "localhost" || hn === "::1") {
+      return { host, scope: "on_this_host" };
+    }
+    if (
+      hn.startsWith("192.168.") ||
+      hn.startsWith("10.") ||
+      hn.endsWith(".local") ||
+      /^172\.(1[6-9]|2\d|3[01])\./.test(hn)
+    ) {
+      return { host, scope: "on_your_network" };
+    }
+    return { host, scope: state.localOnlyMode ? "blocked" : "external_host" };
+  } catch {
+    return { host: "127.0.0.1", scope: "on_this_host" };
+  }
+}
+
 export const demoApi = {
   reset(): void {
     state = buildInitialState();
@@ -1378,6 +1441,35 @@ export const demoApi = {
     };
   },
 
+  async setupAdmin(input: { email: string; display_name: string; password: string }): Promise<User> {
+    const now = new Date().toISOString();
+    const user: User = {
+      id: "user-admin",
+      email: input.email.trim().toLowerCase(),
+      display_name: input.display_name.trim(),
+      role: "admin",
+      created_at: now,
+      updated_at: now,
+    };
+    state.users.unshift(user);
+    state.currentUserId = user.id;
+    return user;
+  },
+
+  async login(input: { email: string; password: string }): Promise<User> {
+    const email = input.email.trim().toLowerCase();
+    const found = state.users.find((u) => u.email.toLowerCase() === email);
+    if (!found || !input.password) {
+      throw new Error("invalid email or password");
+    }
+    state.currentUserId = found.id;
+    return found;
+  },
+
+  async logout(): Promise<void> {
+    // Demo mode stays active in-memory
+  },
+
   async switchDemoUser(userId: string): Promise<User> {
     const found = state.users.find((u) => u.id === userId) ?? state.users[0];
     state.currentUserId = found.id;
@@ -1388,7 +1480,12 @@ export const demoApi = {
     return [...state.users];
   },
 
-  async addHouseholdUser(input: { email: string; display_name: string; role: "admin" | "member" }): Promise<User> {
+  async addHouseholdUser(input: {
+    email: string;
+    display_name: string;
+    role: UserRole;
+    password?: string;
+  }): Promise<User> {
     const u: User = {
       id: `user-${Date.now()}`,
       email: input.email,
@@ -1595,7 +1692,12 @@ export const demoApi = {
     return [...state.connections];
   },
 
-  async addConnection(input: { connector_kind: ConnectorKind; display_name: string }): Promise<Connection> {
+  async addConnection(input: {
+    connector_kind: ConnectorKind;
+    display_name: string;
+    credentials?: Record<string, string>;
+    config?: Record<string, unknown>;
+  }): Promise<Connection> {
     const conn: Connection = {
       id: `conn-${Date.now()}`,
       owner_user_id: state.currentUserId,
@@ -1605,12 +1707,38 @@ export const demoApi = {
       last_sync_at: new Date().toISOString().replace(/\.\d{3}Z$/, "Z"),
       last_error: null,
       cursor_json: null,
-      config_json: "{}",
+      config_json: JSON.stringify(input.config ?? {}),
       created_at: NOW_ISO,
       updated_at: NOW_ISO,
     };
     state.connections.push(conn);
     return conn;
+  },
+
+  async simulateFlakyConnection(input?: {
+    connection_id?: string;
+    mode?: MockConnectorMode;
+  }): Promise<Connection> {
+    const target = input?.connection_id
+      ? state.connections.find((c) => c.id === input.connection_id)
+      : state.connections[0];
+    if (!target) {
+      throw new Error("no connections available");
+    }
+    const mode = input?.mode ?? "needs_reauth";
+    const now = new Date().toISOString().replace(/\.\d{3}Z$/, "Z");
+    target.status = mode;
+    target.updated_at = now;
+    if (mode === "healthy") {
+      target.last_error = null;
+    } else if (mode === "needs_reauth") {
+      target.last_error = "Simulated OAuth / bank token expiration — reconnect required";
+    } else if (mode === "rate_limited") {
+      target.last_error = "Simulated upstream HTTP 429 rate limit";
+    } else {
+      target.last_error = "Simulated upstream institution timeout";
+    }
+    return { ...target };
   },
 
   async syncAllConnections(): Promise<SyncResult> {
@@ -1720,15 +1848,16 @@ export const demoApi = {
     baseline?: BaselineWindow;
     pace_adjusted?: boolean;
   }): Promise<SpendPulseReport> {
-    const month = params.month ?? CURRENT_MONTH;
-    const baselineWindow = params.baseline ?? "avg_6m";
-    const paceAdjusted = params.pace_adjusted ?? true;
-    const txs = visibleTransactions().filter((t) => !t.is_transfer && t.amount_cents < 0);
-
     const monthOrder = [
       "2026-01", "2026-02", "2026-03", "2026-04", "2026-05", "2026-06",
       "2026-07", "2026-08", "2026-09", "2026-10", "2026-11", "2026-12",
     ];
+    const requestedMonth = params.month ?? CURRENT_MONTH;
+    const month = monthOrder.includes(requestedMonth) ? requestedMonth : CURRENT_MONTH;
+    const baselineWindow = params.baseline ?? "avg_6m";
+    const paceAdjusted = params.pace_adjusted ?? true;
+    const txs = visibleTransactions().filter((t) => !t.is_transfer && t.amount_cents < 0);
+
     const curIdx = Math.max(0, monthOrder.indexOf(month));
 
     let baselineMonths: string[];
@@ -1879,7 +2008,9 @@ export const demoApi = {
   },
 
   async getCashFlow(month = CURRENT_MONTH): Promise<CashFlowReport> {
-    const txs = visibleTransactions().filter((t) => t.posted_date.startsWith(month) && !t.is_transfer);
+    const hasMonthTxs = visibleTransactions().some((t) => t.posted_date.startsWith(month));
+    const effectiveMonth = hasMonthTxs ? month : CURRENT_MONTH;
+    const txs = visibleTransactions().filter((t) => t.posted_date.startsWith(effectiveMonth) && !t.is_transfer);
     const catById = new Map(state.categories.map((c) => [c.id, c]));
 
     const incomeByCat = new Map<string, number>();
@@ -1906,7 +2037,7 @@ export const demoApi = {
     const savingsRate = incomeCents > 0 ? Number(((netSavings / incomeCents) * 100).toFixed(1)) : 0;
 
     return {
-      month,
+      month: effectiveMonth,
       income_cents: incomeCents,
       expenses_cents: expensesCents,
       net_savings_cents: netSavings,
@@ -2043,42 +2174,60 @@ export const demoApi = {
 
   async getAiStatus(): Promise<AiStatus> {
     return {
+      ...state.aiStatus,
       local_only_mode: state.localOnlyMode,
-      decision_profile: {
-        id: "local-clef",
-        role: "decision",
-        name: "Local Clef / Jev Decision Model",
-        kind: "jev_compatible",
-        endpoint: "http://127.0.0.1:8090/v1/decide",
-        host: "127.0.0.1:8090",
-        model: "hearth-finance-clf-v1",
-        privacy_scope: "on_this_host",
-        enabled: true,
-        auto_apply_threshold: 0.85,
-      },
-      insights_profile: {
-        id: "lan-ollama",
-        role: "insights",
-        name: "Home Server Ollama (LAN)",
-        kind: "openai_compatible",
-        endpoint: "http://192.168.1.42:11434/v1",
-        host: "192.168.1.42:11434",
-        model: "qwen2.5:14b-instruct",
-        privacy_scope: "on_your_network",
-        enabled: true,
-      },
-      shadow_profile: {
-        id: "byo-openai",
-        role: "insights",
-        name: "Optional BYO Cloud Fallback",
-        kind: "openai_compatible",
-        endpoint: "https://api.openai.com/v1",
-        host: "api.openai.com",
-        model: "gpt-4o-mini",
-        privacy_scope: state.localOnlyMode ? "blocked" : "external_host",
-        enabled: !state.localOnlyMode,
-      },
+      decision_profile: { ...state.aiStatus.decision_profile },
+      insights_profile: { ...state.aiStatus.insights_profile },
+      shadow_profile: state.aiStatus.shadow_profile
+        ? {
+            ...state.aiStatus.shadow_profile,
+            privacy_scope: state.localOnlyMode ? "blocked" : "external_host",
+            enabled: !state.localOnlyMode,
+          }
+        : null,
     };
+  },
+
+  async updateAiConfig(input: UpdateAiConfig): Promise<AiStatus> {
+    const cur = state.aiStatus;
+    const decEndpoint = input.decision_endpoint?.trim() || cur.decision_profile.endpoint;
+    const decMeta = classifyEndpoint(decEndpoint);
+    const decMode = input.decision_mode;
+    const decEnabled = decMode !== undefined ? decMode !== "off" : cur.decision_profile.enabled;
+
+    cur.decision_profile = {
+      ...cur.decision_profile,
+      id: input.decision_provider_id?.trim() || cur.decision_profile.id,
+      name: input.decision_provider_id?.trim() || cur.decision_profile.name,
+      kind: decMode ?? cur.decision_profile.kind,
+      endpoint: decEndpoint,
+      host: decMeta.host,
+      model: input.decision_model?.trim() || cur.decision_profile.model,
+      privacy_scope: decMeta.scope,
+      enabled: decEnabled,
+      auto_apply_threshold: input.auto_apply_threshold ?? cur.decision_profile.auto_apply_threshold,
+    };
+
+    const insEndpoint = input.insights_endpoint?.trim() || cur.insights_profile.endpoint;
+    const insMeta = classifyEndpoint(insEndpoint);
+    const insEnabled = input.insights_enabled ?? cur.insights_profile.enabled;
+    cur.insights_profile = {
+      ...cur.insights_profile,
+      id: insEnabled
+        ? input.insights_provider_id?.trim() || cur.insights_profile.id
+        : "mock-insights",
+      name: insEnabled
+        ? input.insights_provider_id?.trim() || cur.insights_profile.name
+        : "Local Grounded Insights (SQLCipher)",
+      kind: insEnabled ? "openai_compatible" : "local_grounded",
+      endpoint: insEnabled ? insEndpoint : "http://127.0.0.1:11434/v1",
+      host: insEnabled ? insMeta.host : "127.0.0.1",
+      model: input.insights_model?.trim() || cur.insights_profile.model,
+      privacy_scope: insEnabled ? insMeta.scope : "on_this_host",
+      enabled: true,
+    };
+
+    return this.getAiStatus();
   },
 
   async testAiDecision(req: DecisionRequest): Promise<DecisionResponse> {

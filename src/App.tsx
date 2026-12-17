@@ -2,6 +2,7 @@ import React from "react";
 import type { RouteId } from "./contracts/types";
 import { AppProvider, useApp } from "./state/AppContext";
 import { AccountsPage } from "./ui/accounts/AccountsPage";
+import { AuthPage } from "./ui/auth/AuthPage";
 import { DashboardPage } from "./ui/dashboard/DashboardPage";
 import { ImportPage } from "./ui/import/ImportPage";
 import { AppShell } from "./ui/layout/AppShell";
@@ -37,11 +38,33 @@ const ActiveView: React.FC = () => {
   }
 };
 
-export const App: React.FC<{ initialRoute?: RouteId }> = ({ initialRoute = "dashboard" }) => (
-  <AppProvider initialRoute={initialRoute}>
+const AppContent: React.FC = () => {
+  const { authLoading, demoMode, setupRequired, currentUser } = useApp();
+
+  if (authLoading) {
+    return (
+      <div className="auth-shell">
+        <div className="card auth-card" style={{ textAlign: "center", color: "var(--text-muted)" }}>
+          Loading Hearth Finance...
+        </div>
+      </div>
+    );
+  }
+
+  if (!demoMode && (setupRequired || !currentUser)) {
+    return <AuthPage />;
+  }
+
+  return (
     <AppShell>
       <ActiveView />
     </AppShell>
+  );
+};
+
+export const App: React.FC<{ initialRoute?: RouteId }> = ({ initialRoute = "dashboard" }) => (
+  <AppProvider initialRoute={initialRoute}>
+    <AppContent />
   </AppProvider>
 );
 
