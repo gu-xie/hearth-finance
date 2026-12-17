@@ -660,6 +660,7 @@ async fn healthz_probes_sqlcipher_readiness_and_reports_demo_mode() {
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body["status"], "ok");
     assert_eq!(body["demo_mode"], true);
+    assert_eq!(body["version"], env!("CARGO_PKG_VERSION"));
 
     let prod_state = AppState::new_in_memory_fresh().unwrap();
     let db_arc = Arc::clone(&prod_state.db);
@@ -668,6 +669,7 @@ async fn healthz_probes_sqlcipher_readiness_and_reports_demo_mode() {
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body["status"], "ok");
     assert_eq!(body["demo_mode"], false);
+    assert_eq!(body["version"], env!("CARGO_PKG_VERSION"));
 
     // Simulate an unavailable/poisoned database lock -> 503 Service Unavailable.
     let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -678,6 +680,7 @@ async fn healthz_probes_sqlcipher_readiness_and_reports_demo_mode() {
     assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
     assert_eq!(body["status"], "error");
     assert_eq!(body["demo_mode"], false);
+    assert_eq!(body["version"], env!("CARGO_PKG_VERSION"));
 }
 
 #[tokio::test]
@@ -964,6 +967,7 @@ async fn server_binary_boots_with_key_file_creates_db_dir_and_shuts_down_on_sigt
     );
     assert!(health_resp.contains(r#""status":"ok""#));
     assert!(health_resp.contains(r#""demo_mode":false"#));
+    assert!(health_resp.contains(&format!(r#""version":"{}""#, env!("CARGO_PKG_VERSION"))));
     assert!(db_path.exists(), "nested DB file should have been created");
 
     // Verify HEARTH_PUBLIC_URL + HEARTH_COOKIE_SECURE take effect in live binary.

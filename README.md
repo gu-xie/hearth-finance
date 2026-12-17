@@ -94,6 +94,8 @@ Keep `HEARTH_MASTER_KEY` blank when using `HEARTH_MASTER_KEY_FILE`. (If `HEARTH_
 
 ### 2. Start & Verify
 
+Build and run locally from source:
+
 ```bash
 docker compose up -d --build
 curl -sf http://127.0.0.1:8080/healthz
@@ -105,6 +107,20 @@ To preview the synthetic `Alex & Sam` demo dataset in Docker without a master ke
 
 ```bash
 HEARTH_DEMO_MODE=1 docker compose up -d --build
+```
+
+#### Prebuilt Release Images (GHCR)
+
+Multi-arch (`linux/amd64` and `linux/arm64`) release images are published to GitHub Container Registry at `ghcr.io/gu-xie/hearth-finance:latest` and versioned tags such as `ghcr.io/gu-xie/hearth-finance:0.1.0`:
+
+```bash
+HEARTH_IMAGE=ghcr.io/gu-xie/hearth-finance:0.1.0 docker compose up -d --pull always
+```
+
+To pull the latest published release image directly:
+
+```bash
+docker pull ghcr.io/gu-xie/hearth-finance:latest
 ```
 
 ### 3. Optional `config.toml` & Local AI (`host.docker.internal`)
@@ -126,10 +142,21 @@ Every setting in [config.toml.example](./config.toml.example) is strictly valida
 
 Back up both the `hearth_data` volume (`/data/hearth.db`) and your `secrets/master.key`. The master key is never written into the database or container image—both are required to restore an encrypted backup.
 
+### 6. Cutting a Release
+
+Releases are triggered manually on `main` via GitHub Actions `workflow_dispatch` (never automatically on push):
+
+```bash
+gh workflow run release.yml --ref main -f bump=auto
+```
+
+Supported `bump` inputs are `auto` (publishes the current `Cargo.toml` version if untagged, otherwise computes the next semver from Conventional Commits), `none`, `patch`, `minor`, and `major`. See [CHANGELOG.md](./CHANGELOG.md) for release history.
+
 ---
 
 ## Architecture & Design Documentation
 
+- [CHANGELOG.md](./CHANGELOG.md) — Versioned release notes and shipped capabilities.
 - [CONTRACTS.md](./CONTRACTS.md) — Security invariants, SQLCipher schema, Rust/TypeScript wire types, `DecisionRequest`/`DecisionResponse` JSON contract, and HTTP/SSE API specification.
 - [docs/IMPLEMENTATION_PLAN.md](./docs/IMPLEMENTATION_PLAN.md) — End-to-end architecture, crate breakdown, mock/demo strategy, and milestone plan.
 - [docs/DESIGN_SYSTEM.md](./docs/DESIGN_SYSTEM.md) — Visual direction, embedded high-resolution mockups, color/typography tokens, `PrivacyBadge` & Spend Pulse variance contracts, and keyboard shortcuts.

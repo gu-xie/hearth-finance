@@ -1,0 +1,414 @@
+name: Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      bump:
+        description: "Version bump mode (auto uses current Cargo.toml version if untagged, otherwise Conventional Commits)"
+        type: choice
+        default: auto
+        options:
+          - auto
+          - none
+          - patch
+          - minor
+          - major
+
+permissions:
+  contents: write
+  packages: write
+
+concurrency:
+  group: release-main
+  cancel-in-progress: false
+
+jobs:
+  verify-and-tag:
+    name: Verify & Tag
+    runs-on: ubuntu-latest
+    if: github.ref == 'refs/heads/main'
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      tag: ${{ steps.version.outputs.tag }}
+      commit_sha: ${{ steps.tag.outputs.commit_sha }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up pnpm
+        uses: pnpm/action-setup@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Set up Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - name: Cache Rust dependencies and build artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Resolve release version
+        id: version
+        env:
+          BUMP: ${{ inputs.bump || 'auto' }}
+        run: |
+          node scripts/release-version.mjs --bump "${BUMP}" --github-output "$GITHUB_OUTPUT"
+
+      - name: Sync Cargo.lock for bumped workspace version
+        if: steps.version.outputs.bumped == 'true'
+        run: cargo check --workspace
+
+      - name: Verify repository hygiene
+        run: |
+          set -euo pipefail
+          forbidden_files=$(git ls-files | grep -iE '(^|/)(agents|claude|gemini)\.md$' || true)
+          if [ -n "$forbidden_files" ]; then
+            echo "ERROR: Forbidden agent instruction files are tracked:"
+            echo "$forbidden_files"
+            exit 1
+          fi
+          if grep -rnE 'https?://' index.html src/styles/; then
+            echo "ERROR: External http:// or https:// URLs are not allowed in index.html or src/styles/"
+            exit 1
+          fi
+
+      - name: Test release version script
+        run: node --test scripts/release-version.test.mjs
+
+      - name: Run Rust workspace tests
+        run: cargo test --workspace --locked
+
+      - name: Run Rust strict Clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Install, typecheck, test, and build frontend
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm typecheck
+          pnpm test
+          pnpm build
+
+      - name: Commit version bump and push release tag
+        id: tag
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+          TAG: ${{ steps.version.outputs.tag }}
+          BUMPED: ${{ steps.version.outputs.bumped }}
+        run: |
+          set -euo pipefail
+          git config user.name "gu-xie"
+          git config user.email "122074761+gu-xie@users.noreply.github.com"
+
+          if [ "$BUMPED" = "true" ]; then
+            git add Cargo.toml Cargo.lock package.json
+            git commit -m "chore(release): v${VERSION}"
+            git push origin HEAD:main
+          fi
+
+          git tag -a "${TAG}" -m "Hearth Finance ${TAG}"
+          git push origin "${TAG}"
+
+          COMMIT_SHA=$(git rev-parse HEAD)
+          echo "commit_sha=${COMMIT_SHA}" >> "$GITHUB_OUTPUT"
+
+  build-image:
+    name: Build Image (${{ matrix.arch }})
+    needs: verify-and-tag
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - name: Checkout tagged commit
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.verify-and-tag.outputs.commit_sha }}
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Compute lowercase GHCR image name
+        id: meta
+        env:
+          REPOSITORY: ${{ github.repository }}
+        run: |
+          IMAGE_NAME="ghcr.io/$(echo "${REPOSITORY}" | tr '[:upper:]' '[:lower:]')"
+          echo "image_name=${IMAGE_NAME}" >> "$GITHUB_OUTPUT"
+
+      - name: Build local image for native smoke test
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: linux/${{ matrix.arch }}
+          load: true
+          tags: hearth-finance:smoke
+          cache-from: type=gha,scope=docker-${{ matrix.arch }}
+          cache-to: type=gha,mode=max,scope=docker-${{ matrix.arch }}
+
+      - name: Smoke-test native container
+        env:
+          EXPECTED_VERSION: ${{ needs.verify-and-tag.outputs.version }}
+        run: |
+          set -euo pipefail
+          container_id=""
+          cleanup() {
+            if [ -n "$container_id" ]; then
+              docker rm -f "$container_id" >/dev/null 2>&1 || true
+            fi
+          }
+          trap cleanup EXIT
+
+          container_id=$(docker run -d --rm -e HEARTH_DEMO_MODE=1 -p 18080:8080 hearth-finance:smoke)
+
+          ready=0
+          for _ in $(seq 1 30); do
+            if curl -sf http://127.0.0.1:18080/healthz >/dev/null 2>&1; then
+              ready=1
+              break
+            fi
+            sleep 1
+          done
+
+          if [ "$ready" -ne 1 ]; then
+            echo "ERROR: Container failed to become healthy on /healthz"
+            docker logs "$container_id" || true
+            exit 1
+          fi
+
+          health=$(curl -sf http://127.0.0.1:18080/healthz)
+          echo "GET /healthz -> $health"
+          echo "$health" | grep -Eq '"status"[[:space:]]*:[[:space:]]*"ok"'
+          echo "$health" | grep -Eq "\"version\"[[:space:]]*:[[:space:]]*\"${EXPECTED_VERSION}\""
+
+          favicon_status=$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:18080/favicon.svg)
+          echo "GET /favicon.svg -> HTTP $favicon_status"
+          test "$favicon_status" = "200"
+
+          auth_status_code=$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:18080/api/v1/auth/status)
+          echo "GET /api/v1/auth/status -> HTTP $auth_status_code"
+          test "$auth_status_code" = "200"
+
+      - name: Push platform image by digest
+        id: build-push
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: linux/${{ matrix.arch }}
+          push: false
+          outputs: type=image,name=${{ steps.meta.outputs.image_name }},push-by-digest=true,name-canonical=true,push=true
+          cache-from: type=gha,scope=docker-${{ matrix.arch }}
+          labels: |
+            org.opencontainers.image.title=Hearth Finance
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            org.opencontainers.image.version=${{ needs.verify-and-tag.outputs.version }}
+            org.opencontainers.image.revision=${{ needs.verify-and-tag.outputs.commit_sha }}
+            org.opencontainers.image.licenses=AGPL-3.0-only
+
+      - name: Export platform digest
+        env:
+          DIGEST: ${{ steps.build-push.outputs.digest }}
+        run: |
+          set -euo pipefail
+          if [ -z "$DIGEST" ]; then
+            echo "ERROR: Build did not produce an image digest"
+            exit 1
+          fi
+          mkdir -p /tmp/digests
+          touch "/tmp/digests/${DIGEST#sha256:}"
+
+      - name: Upload digest artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: digests-${{ matrix.arch }}
+          path: /tmp/digests/*
+          if-no-files-found: error
+          retention-days: 1
+
+  publish-release:
+    name: Publish Multi-Arch Manifest & GitHub Release
+    needs: [verify-and-tag, build-image]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout tagged commit
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.verify-and-tag.outputs.commit_sha }}
+          fetch-depth: 0
+
+      - name: Download platform digest artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: digests-*
+          path: /tmp/digests
+          merge-multiple: true
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Create and inspect unified multi-arch manifest
+        env:
+          REPOSITORY: ${{ github.repository }}
+          VERSION: ${{ needs.verify-and-tag.outputs.version }}
+          TAG: ${{ needs.verify-and-tag.outputs.tag }}
+        run: |
+          set -euo pipefail
+          IMAGE_NAME="ghcr.io/$(echo "${REPOSITORY}" | tr '[:upper:]' '[:lower:]')"
+
+          DIGEST_ARGS=()
+          for digest_file in /tmp/digests/*; do
+            [ -f "$digest_file" ] || continue
+            digest=$(basename "$digest_file")
+            DIGEST_ARGS+=("${IMAGE_NAME}@sha256:${digest}")
+          done
+
+          if [ "${#DIGEST_ARGS[@]}" -lt 2 ]; then
+            echo "ERROR: Expected at least 2 platform digests, found ${#DIGEST_ARGS[@]}"
+            ls -la /tmp/digests
+            exit 1
+          fi
+
+          docker buildx imagetools create \
+            -t "${IMAGE_NAME}:${VERSION}" \
+            -t "${IMAGE_NAME}:${TAG}" \
+            -t "${IMAGE_NAME}:latest" \
+            "${DIGEST_ARGS[@]}"
+
+          docker buildx imagetools inspect "${IMAGE_NAME}:${VERSION}"
+
+      - name: Assemble release assets and SHA-256 checksums
+        run: |
+          set -euo pipefail
+          rm -rf release-assets
+          mkdir -p release-assets
+          cp docker-compose.yml release-assets/docker-compose.yml
+          cp .env.example release-assets/.env.example
+          cp config.toml.example release-assets/config.toml.example
+          cp design/brand/hearth-finance-icon.png release-assets/hearth-finance-icon.png
+          (
+            cd release-assets
+            LC_ALL=C sha256sum \
+              docker-compose.yml \
+              .env.example \
+              config.toml.example \
+              hearth-finance-icon.png > SHA256SUMS.txt
+          )
+          cat release-assets/SHA256SUMS.txt
+
+      - name: Generate release notes from CHANGELOG.md
+        env:
+          REPOSITORY: ${{ github.repository }}
+          VERSION: ${{ needs.verify-and-tag.outputs.version }}
+          TAG: ${{ needs.verify-and-tag.outputs.tag }}
+        run: |
+          node --input-type=module - <<'EOF'
+          import { execFileSync } from "node:child_process";
+          import fs from "node:fs";
+
+          const version = process.env.VERSION;
+          const tag = process.env.TAG;
+          const imageName = `ghcr.io/${process.env.REPOSITORY.toLowerCase()}`;
+
+          function extractChangelogSection(text, targetVersion) {
+            const escaped = targetVersion.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+            const headingRe = new RegExp(`^##\\s+\\[v?${escaped}\\](?:\\s*-.*)?$`);
+            const lines = text.split(/\r?\n/);
+            let capturing = false;
+            const out = [];
+            for (const line of lines) {
+              if (headingRe.test(line.trim())) {
+                capturing = true;
+                continue;
+              }
+              if (capturing && /^##\s+/.test(line)) {
+                break;
+              }
+              if (capturing) {
+                out.push(line);
+              }
+            }
+            return out.join("\n").trim();
+          }
+
+          let body = "";
+          if (fs.existsSync("CHANGELOG.md")) {
+            body = extractChangelogSection(fs.readFileSync("CHANGELOG.md", "utf8"), version);
+          }
+
+          if (!body) {
+            const tags = execFileSync("git", ["tag", "-l", "v*", "--sort=-v:refname"], {
+              encoding: "utf8",
+            })
+              .split(/\r?\n/)
+              .map((t) => t.trim())
+              .filter((t) => t && t !== tag);
+            const prevTag = tags[0] ?? null;
+            const range = prevTag ? `${prevTag}..${tag}` : tag;
+            const log = execFileSync("git", ["log", range, "--pretty=format:- %s (%h)"], {
+              encoding: "utf8",
+            }).trim();
+            body = `### Changes\n\n${log || "- Release " + tag}`;
+          }
+
+          const containerSection = [
+            "---",
+            "",
+            "### Container Images (GHCR)",
+            "",
+            "Multi-arch (`linux/amd64`, `linux/arm64`) images are available on GitHub Container Registry:",
+            "",
+            "```bash",
+            `docker pull ${imageName}:${version}`,
+            "```",
+            "",
+            "Run with Docker Compose using the prebuilt release image:",
+            "",
+            "```bash",
+            `HEARTH_IMAGE=${imageName}:${version} docker compose up -d --pull always`,
+            "```",
+            "",
+            `Published tags: \`${version}\`, \`${tag}\`, \`latest\`.`,
+          ].join("\n");
+
+          fs.writeFileSync("release-notes.md", `${body}\n\n${containerSection}\n`, "utf8");
+          EOF
+          cat release-notes.md
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ needs.verify-and-tag.outputs.tag }}
+        run: |
+          gh release create "${TAG}" \
+            release-assets/docker-compose.yml \
+            release-assets/.env.example \
+            release-assets/config.toml.example \
+            release-assets/hearth-finance-icon.png \
+            release-assets/SHA256SUMS.txt \
+            --title "Hearth Finance ${TAG}" \
+            --notes-file release-notes.md

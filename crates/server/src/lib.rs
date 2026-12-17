@@ -210,6 +210,7 @@ async fn healthz(State(state): State<AppState>) -> impl IntoResponse {
             Json(serde_json::json!({
                 "status": "ok",
                 "demo_mode": state.demo_mode,
+                "version": env!("CARGO_PKG_VERSION"),
             })),
         ),
         Err(err) => {
@@ -219,6 +220,7 @@ async fn healthz(State(state): State<AppState>) -> impl IntoResponse {
                 Json(serde_json::json!({
                     "status": "error",
                     "demo_mode": state.demo_mode,
+                    "version": env!("CARGO_PKG_VERSION"),
                     "error": err,
                 })),
             )
