@@ -88,6 +88,48 @@ jobs:
       - name: Build production bundle
         run: pnpm build
 
+  cloud:
+    name: Cloud Worker
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up pnpm
+        uses: pnpm/action-setup@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: cloud/pnpm-lock.yaml
+
+      - name: Install root and build SPA assets for Wrangler
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm build
+
+      - name: Install cloud dependencies
+        working-directory: cloud
+        run: pnpm install --frozen-lockfile
+
+      - name: Typecheck cloud worker
+        working-directory: cloud
+        run: pnpm typecheck
+
+      - name: Validate SQL migrations
+        working-directory: cloud
+        run: pnpm db:migrate:check
+
+      - name: Run cloud unit tests
+        working-directory: cloud
+        run: pnpm test
+
+      - name: Dry-run Wrangler bundle
+        working-directory: cloud
+        run: pnpm check:wrangler
+
   docker:
     name: Docker
     runs-on: ubuntu-latest

@@ -13,6 +13,7 @@ config.toml
 design/
 .github/
 scripts/e2e*
+cloud/
 coverage/
 .vite/
 .DS_Store
