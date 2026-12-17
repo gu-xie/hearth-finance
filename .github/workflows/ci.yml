@@ -87,3 +87,64 @@ jobs:
 
       - name: Build production bundle
         run: pnpm build
+
+  docker:
+    name: Docker
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Validate Compose configuration
+        run: docker compose config >/dev/null
+
+      - name: Build Docker image
+        run: docker build -t hearth-finance:ci .
+
+      - name: Smoke-test container in demo mode
+        run: |
+          set -euo pipefail
+          container_id=""
+          cleanup() {
+            if [ -n "$container_id" ]; then
+              docker rm -f "$container_id" >/dev/null 2>&1 || true
+            fi
+          }
+          trap cleanup EXIT
+
+          container_id=$(docker run -d --rm -e HEARTH_DEMO_MODE=1 -p 18080:8080 hearth-finance:ci)
+
+          ready=0
+          for _ in $(seq 1 30); do
+            if curl -sf http://127.0.0.1:18080/healthz >/dev/null 2>&1; then
+              ready=1
+              break
+            fi
+            sleep 1
+          done
+
+          if [ "$ready" -ne 1 ]; then
+            echo "ERROR: Container failed to become healthy on /healthz"
+            docker logs "$container_id" || true
+            exit 1
+          fi
+
+          health=$(curl -sf http://127.0.0.1:18080/healthz)
+          echo "GET /healthz -> $health"
+          echo "$health" | grep -Eq '"status"[[:space:]]*:[[:space:]]*"ok"'
+          echo "$health" | grep -Eq '"demo_mode"[[:space:]]*:[[:space:]]*true'
+
+          auth_status=$(curl -sf http://127.0.0.1:18080/api/v1/auth/status)
+          echo "GET /api/v1/auth/status -> $auth_status"
+          echo "$auth_status" | grep -Eq '"demo_mode"[[:space:]]*:[[:space:]]*true'
+
+          headers=$(curl -sfI http://127.0.0.1:18080/)
+          echo "HEAD / headers:"
+          echo "$headers"
+          echo "$headers" | grep -qi '^content-security-policy:.*default-src '\''self'\'''
+          echo "$headers" | grep -qi '^x-content-type-options:[[:space:]]*nosniff'
+          echo "$headers" | grep -qi '^x-frame-options:[[:space:]]*DENY'
+          echo "$headers" | grep -qi '^referrer-policy:[[:space:]]*no-referrer'

@@ -63,6 +63,67 @@ pnpm typecheck && pnpm test && pnpm build
 
 ---
 
+## Self-Hosting with Docker Compose
+
+Hearth Finance ships as a single minimal container (`debian:bookworm-slim` running as non-root user `hearth`, UID/GID `10001`) serving both the Axum API and built React SPA on port `8080`, with encrypted SQLCipher storage persisted in `/data`.
+
+### 1. Generate a Master Key & Configure `.env`
+
+```bash
+cp .env.example .env
+mkdir -p secrets
+openssl rand -hex 32 > secrets/master.key
+chmod 600 secrets/master.key
+```
+
+> **Linux host permission note:** The container runs as UID/GID `10001` (`hearth`). On Linux hosts, ensure `secrets/master.key` is readable by UID `10001` (for example, `chown -R 10001:10001 secrets && chmod 700 secrets && chmod 600 secrets/master.key`).
+
+Edit `.env` to mount your secrets directory read-only and point `HEARTH_MASTER_KEY_FILE` at it:
+
+```dotenv
+HEARTH_DEMO_MODE=0
+HEARTH_SECRETS_DIR=./secrets
+HEARTH_MASTER_KEY_FILE=/run/secrets/master.key
+```
+
+Keep `HEARTH_MASTER_KEY` blank when using `HEARTH_MASTER_KEY_FILE`. (If `HEARTH_SECRETS_DIR` is left unset, Docker Compose falls back to an empty named volume `hearth_secrets` so `docker compose up` never creates stray host directories.)
+
+### 2. Start & Verify
+
+```bash
+docker compose up -d --build
+curl -sf http://127.0.0.1:8080/healthz
+```
+
+Open **http://127.0.0.1:8080** in your browser to complete the first-run Setup Wizard and create your household admin account.
+
+To preview the synthetic `Alex & Sam` demo dataset in Docker without a master key:
+
+```bash
+HEARTH_DEMO_MODE=1 docker compose up -d --build
+```
+
+### 3. Optional `config.toml` & Local AI (`host.docker.internal`)
+
+Every setting in [config.toml.example](./config.toml.example) is strictly validated (`#[serde(deny_unknown_fields)]` rejects unknown keys or plaintext secret fields). To customize server, sync, or AI settings:
+
+1. Copy `config.toml.example` into your persistent `/data` volume (or mount a created `config.toml` read-only at `/data/config.toml`).
+2. Set `HEARTH_CONFIG=/data/config.toml` in `.env`.
+3. `docker-compose.yml` maps `host.docker.internal:host-gateway`, so pointing `[ai.insights]` or `[ai.decision.primary]` at `http://host.docker.internal:11434/v1` reaches Ollama / Clef / Jev running on the host while logging `on_this_host` in `network_log`.
+
+### 4. LAN & Tailscale HTTPS Reverse Proxy
+
+- **Plain HTTP on localhost / direct LAN:** keep `HEARTH_COOKIE_SECURE=false` so browsers accept the `hearth_session` cookie over HTTP.
+- **HTTPS via Tailscale Serve, Caddy, or Nginx:**
+  - Set `HEARTH_COOKIE_SECURE=true` so session cookies carry the `Secure` attribute.
+  - Set `HEARTH_PUBLIC_URL=https://hearth.your-tailnet.ts.net` (matching the exact external browser origin) so mutating requests pass Hearth's built-in CSRF `Origin` validation.
+
+### 5. Backups
+
+Back up both the `hearth_data` volume (`/data/hearth.db`) and your `secrets/master.key`. The master key is never written into the database or container image—both are required to restore an encrypted backup.
+
+---
+
 ## Architecture & Design Documentation
 
 - [CONTRACTS.md](./CONTRACTS.md) — Security invariants, SQLCipher schema, Rust/TypeScript wire types, `DecisionRequest`/`DecisionResponse` JSON contract, and HTTP/SSE API specification.
@@ -86,7 +147,7 @@ pnpm typecheck && pnpm test && pnpm build
 | **#3** (Phase 2) | `FinanceConnector` trait, SimpleFIN, Teller BYO, Plaid BYO, CSV/OFX/QFX/QIF, Monarch importer, deduplication | Complete |
 | **#4** (Phase 3) | Rules engine, Spend Pulse variance analytics, recurring/transfers, `crates/classify` Decision Models, `crates/insights` Q&A | Complete |
 | **#5** (Phase 4) | React 19 + TypeScript SPA implementing the Hearth Design System (Dashboard, Triage, Spend Pulse, Accounts, Rules, Reports, Recurring, Import, Privacy/AI Settings) | Complete |
-| **#6** (Phase 5) | Multi-stage `Dockerfile`, `docker-compose.yml`, GitHub Actions CI, and full end-to-end browser verification | **Ready to pick up next on Mac Mini** |
+| **#6** (Phase 5) | Multi-stage `Dockerfile`, `docker-compose.yml`, `./scripts/demo.sh`, GitHub Actions CI, and full end-to-end browser verification | Packaging & CI complete; browser E2E pending |
 
 ---
 

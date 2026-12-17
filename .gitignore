@@ -20,6 +20,8 @@ coverage/
 .env
 .env.local
 .env.*.local
+secrets/
+config.toml
 *.pem
 *.key
 
