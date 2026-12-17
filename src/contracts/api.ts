@@ -2,12 +2,15 @@ import { demoApi } from "../demo/demoApi";
 import type {
   Account,
   AiStatus,
+  ApplyRulesResponse,
   AuthStatus,
   BaselineWindow,
   CashFlowReport,
   Category,
   Connection,
+  ConnectorHealth,
   ConnectorKind,
+  CreateTransactionInput,
   DecisionRequest,
   DecisionResponse,
   DraftRuleResponse,
@@ -21,6 +24,7 @@ import type {
   RecurringSeries,
   Rule,
   RuleDryRunResult,
+  SandboxStatus,
   SavedReport,
   SpendPulseReport,
   SyncResult,
@@ -40,6 +44,7 @@ const DEFAULT_SSE_EVENTS = [
   "transaction_updated",
   "import_completed",
   "demo_reset",
+  "sandbox_updated",
   "connection_health",
   "privacy_updated",
 ] as const;
@@ -167,6 +172,24 @@ export const api = {
       },
     ),
 
+  getSandboxStatus: (): Promise<SandboxStatus> =>
+    withFallback(
+      () => fetchJson<SandboxStatus>("/sandbox/status"),
+      () => demoApi.getSandboxStatus(),
+    ),
+
+  seedSampleData: (): Promise<SandboxStatus> =>
+    withFallback(
+      () => fetchJson<SandboxStatus>("/sandbox/seed", { method: "POST" }),
+      () => demoApi.seedSampleData(),
+    ),
+
+  clearSampleData: (): Promise<SandboxStatus> =>
+    withFallback(
+      () => fetchJson<SandboxStatus>("/sandbox/clear", { method: "POST" }),
+      () => demoApi.clearSampleData(),
+    ),
+
   simulateFlakyConnection: (input?: {
     connection_id?: string;
     mode?: MockConnectorMode;
@@ -218,6 +241,14 @@ export const api = {
       () => demoApi.createManualAccount(input),
     ),
 
+  deleteAccount: (id: string): Promise<void> =>
+    withFallback(
+      async () => {
+        await fetchJson(`/accounts/${id}`, { method: "DELETE" });
+      },
+      () => demoApi.deleteAccount(id),
+    ),
+
   getNetWorth: (months = 12): Promise<NetWorthPoint[]> =>
     withFallback(
       () => fetchJson<NetWorthPoint[]>(`/accounts/net-worth?months=${months}`),
@@ -248,6 +279,12 @@ export const api = {
     );
   },
 
+  createTransaction: (input: CreateTransactionInput): Promise<Transaction> =>
+    withFallback(
+      () => fetchJson<Transaction>("/transactions", { method: "POST", body: JSON.stringify(input) }),
+      () => demoApi.createTransaction(input),
+    ),
+
   updateTransaction: (
     id: string,
     patch: Partial<Pick<Transaction, "category_id" | "merchant_name" | "notes" | "is_reviewed" | "is_hidden" | "tag_ids" | "user_locked_category">>,
@@ -255,6 +292,14 @@ export const api = {
     withFallback(
       () => fetchJson<Transaction>(`/transactions/${id}`, { method: "PATCH", body: JSON.stringify(patch) }),
       () => demoApi.updateTransaction(id, patch),
+    ),
+
+  deleteTransaction: (id: string): Promise<void> =>
+    withFallback(
+      async () => {
+        await fetchJson(`/transactions/${id}`, { method: "DELETE" });
+      },
+      () => demoApi.deleteTransaction(id),
     ),
 
   splitTransaction: (id: string, splits: TransactionSplitInput[]): Promise<Transaction[]> =>
@@ -296,6 +341,26 @@ export const api = {
     withFallback(
       () => fetchJson<SyncResult>("/connections/sync-all", { method: "POST" }),
       () => demoApi.syncAllConnections(),
+    ),
+
+  syncConnection: (id: string): Promise<SyncResult> =>
+    withFallback(
+      () => fetchJson<SyncResult>(`/connections/${id}/sync`, { method: "POST" }),
+      () => demoApi.syncConnection(id),
+    ),
+
+  checkConnectionHealth: (id: string): Promise<ConnectorHealth> =>
+    withFallback(
+      () => fetchJson<ConnectorHealth>(`/connections/${id}/health`),
+      () => demoApi.checkConnectionHealth(id),
+    ),
+
+  deleteConnection: (id: string): Promise<void> =>
+    withFallback(
+      async () => {
+        await fetchJson(`/connections/${id}`, { method: "DELETE" });
+      },
+      () => demoApi.deleteConnection(id),
     ),
 
   getSpendPulse: (params: {
@@ -348,6 +413,18 @@ export const api = {
       () => demoApi.deleteRule(id),
     ),
 
+  reorderRules: (rule_ids: string[]): Promise<Rule[]> =>
+    withFallback(
+      () => fetchJson<Rule[]>("/rules/reorder", { method: "POST", body: JSON.stringify({ rule_ids }) }),
+      () => demoApi.reorderRules(rule_ids),
+    ),
+
+  applyRules: (): Promise<ApplyRulesResponse> =>
+    withFallback(
+      () => fetchJson<ApplyRulesResponse>("/rules/apply", { method: "POST" }),
+      () => demoApi.applyRules(),
+    ),
+
   draftRule: (prompt: string): Promise<DraftRuleResponse> =>
     withFallback(
       () => fetchJson<DraftRuleResponse>("/ai/draft-rule", { method: "POST", body: JSON.stringify({ prompt }) }),
@@ -356,6 +433,12 @@ export const api = {
 
   getRecurring: (): Promise<RecurringSeries[]> =>
     withFallback(() => fetchJson<RecurringSeries[]>("/recurring"), () => demoApi.getRecurring()),
+
+  detectRecurring: (): Promise<RecurringSeries[]> =>
+    withFallback(
+      () => fetchJson<RecurringSeries[]>("/recurring/detect", { method: "POST" }),
+      () => demoApi.detectRecurring(),
+    ),
 
   getSavedReports: (): Promise<SavedReport[]> =>
     withFallback(() => fetchJson<SavedReport[]>("/reports"), () => demoApi.getSavedReports()),

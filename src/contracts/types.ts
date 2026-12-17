@@ -454,6 +454,36 @@ export interface SyncResult {
   connection_id?: string;
 }
 
+export interface ConnectorHealth {
+  status: ConnectionStatus;
+  message: string | null;
+  latency_ms: number;
+}
+
+export interface SandboxStatus {
+  has_sample_data: boolean;
+  sample_accounts: number;
+  sample_transactions: number;
+  sample_connections: number;
+}
+
+export interface CreateTransactionInput {
+  account_id: string;
+  posted_date: string;
+  amount_cents: number;
+  merchant_name: string;
+  raw_name?: string;
+  category_id?: string | null;
+  notes?: string;
+  is_pending?: boolean;
+  is_reviewed?: boolean;
+  tag_ids?: string[];
+}
+
+export interface ApplyRulesResponse {
+  updated_count: number;
+}
+
 export interface DraftRuleResponse {
   rule: Omit<Rule, "id" | "created_at" | "updated_at">;
   dry_run: RuleDryRunResult;

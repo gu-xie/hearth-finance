@@ -1,15 +1,27 @@
-import React, { useMemo, useState } from "react";
-import type { RouteId } from "../../contracts/types";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { api } from "../../contracts/api";
+import type { Account, RouteId } from "../../contracts/types";
 import { useApp } from "../../state/AppContext";
 import { HearthEmblem } from "../shared/HearthEmblem";
 import { Icon, type IconName } from "../shared/Icon";
 import { KeyboardHint } from "../shared/KeyboardHint";
+import { NewTransactionModal } from "../shared/NewTransactionModal";
 
 interface NavDef {
   id: RouteId;
   label: string;
   icon: IconName;
   section: "Overview" | "Automation" | "System";
+}
+
+interface CommandItem {
+  id: string;
+  group: "Views" | "Quick Actions" | "Accounts";
+  label: string;
+  sublabel?: string;
+  icon: IconName;
+  hint: string;
+  run: () => void;
 }
 
 const NAV_ITEMS: NavDef[] = [
@@ -26,7 +38,7 @@ const NAV_ITEMS: NavDef[] = [
 
 const ROUTE_TITLES: Record<RouteId, { title: string; subtitle: string; flush?: boolean }> = {
   dashboard: { title: "Dashboard", subtitle: "Household Net Worth, Cash Flow & Connection Health" },
-  transactions: { title: "Triage Inbox & Ledger", subtitle: "Keyboard-first review (J/K · V · C · T · S · X · Z)", flush: true },
+  transactions: { title: "Triage Inbox & Ledger", subtitle: "Keyboard-first review (J/K · V · A · C · T · S · X · Z)", flush: true },
   "spend-pulse": { title: "Spend Pulse", subtitle: "Consumption & pace-adjusted rolling variance — no manual budgets" },
   accounts: { title: "Accounts & Connections", subtitle: "Shared & Private balances · Read-only feeds" },
   rules: { title: "Rules Engine", subtitle: "Deterministic rules run first with live dry-run preview" },
@@ -35,6 +47,8 @@ const ROUTE_TITLES: Record<RouteId, { title: string; subtitle: string; flush?: b
   import: { title: "Import & Monarch Migration", subtitle: "CSV, OFX/QFX & Monarch Money with deduplication" },
   settings: { title: "Privacy, AI & Household", subtitle: "What Left My Server · Local-Only Mode · Decision Router" },
 };
+
+const CMD_GROUPS: Array<CommandItem["group"]> = ["Views", "Quick Actions", "Accounts"];
 
 export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const {
@@ -52,6 +66,13 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
     simulateSync,
     simulateFlaky,
     resetDemo,
+    sandboxStatus,
+    sandboxBusy,
+    loadSampleData,
+    clearSampleData,
+    navigateToTransactions,
+    setNewTxModalOpen,
+    openManualAccountModal,
     logout,
     toasts,
     dismissToast,
@@ -64,19 +85,40 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
 
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [cmdQuery, setCmdQuery] = useState("");
+  const [cmdActiveIndex, setCmdActiveIndex] = useState(0);
+  const [paletteAccounts, setPaletteAccounts] = useState<Account[]>([]);
   const [syncing, setSyncing] = useState(false);
   const [flaking, setFlaking] = useState(false);
 
+  const cmdItemRefs = useRef<Map<number, HTMLButtonElement>>(new Map());
   const meta = ROUTE_TITLES[route];
 
-  const handleSync = async () => {
+  useEffect(() => {
+    if (!commandPaletteOpen) return;
+    setCmdQuery("");
+    setCmdActiveIndex(0);
+    let cancelled = false;
+    api
+      .getAccounts()
+      .then((accts) => {
+        if (!cancelled) setPaletteAccounts(accts.filter((a) => !a.is_hidden));
+      })
+      .catch(() => {
+        if (!cancelled) setPaletteAccounts([]);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [commandPaletteOpen]);
+
+  const handleSync = useCallback(async () => {
     setSyncing(true);
     try {
       await simulateSync();
     } finally {
       setSyncing(false);
     }
-  };
+  }, [simulateSync]);
 
   const handleFlaky = async () => {
     setFlaking(true);
@@ -87,52 +129,192 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
     }
   };
 
-  const cmdActions = useMemo(() => {
-    const navCmds = NAV_ITEMS.map((item) => ({
+  const cmdActions = useMemo<CommandItem[]>(() => {
+    const navCmds: CommandItem[] = NAV_ITEMS.map((item) => ({
       id: `nav-${item.id}`,
+      group: "Views",
       label: `Go to ${item.label}`,
+      icon: item.icon,
       hint: "View",
       run: () => setRoute(item.id),
     }));
-    const utilCmds = [
+
+    const quickCmds: CommandItem[] = [
       {
-        id: "act-sync",
-        label: "Sync All Bank Connections",
-        hint: "Read-only",
-        run: () => void handleSync(),
+        id: "act-new-tx",
+        group: "Quick Actions",
+        label: "New Transaction",
+        sublabel: "Log manual outflow or inflow",
+        icon: "plus",
+        hint: "N",
+        run: () => setNewTxModalOpen(true),
       },
       {
+        id: "act-add-account",
+        group: "Quick Actions",
+        label: "Add Manual Account",
+        sublabel: "Cash, investment, property, or loan",
+        icon: "accounts",
+        hint: "Account",
+        run: () => openManualAccountModal(),
+      },
+      {
+        id: "act-sync",
+        group: "Quick Actions",
+        label: "Sync All Connections",
+        sublabel: "Read-only bank refresh",
+        icon: "refresh",
+        hint: "Sync",
+        run: () => void handleSync(),
+      },
+      ...(!demoMode && currentUser?.role === "admin"
+        ? [
+            sandboxStatus?.has_sample_data
+              ? {
+                  id: "act-clear-sample",
+                  group: "Quick Actions" as const,
+                  label: "Clear Sample Data",
+                  sublabel: "Remove reversible sandbox records",
+                  icon: "trash" as const,
+                  hint: "Sandbox",
+                  run: () => void clearSampleData(),
+                }
+              : {
+                  id: "act-load-sample",
+                  group: "Quick Actions" as const,
+                  label: "Load 12-Month Sample Data",
+                  sublabel: "Populate reversible household dataset",
+                  icon: "database" as const,
+                  hint: "Sandbox",
+                  run: () => void loadSampleData(),
+                },
+          ]
+        : []),
+      {
         id: "act-privacy",
-        label: privacyBlur ? "Disable Privacy Blur" : "Enable Privacy Blur",
+        group: "Quick Actions",
+        label: privacyBlur ? "Disable Privacy Blur" : "Toggle Privacy Blur",
+        icon: privacyBlur ? "eye" : "eye-off",
         hint: "P",
         run: () => togglePrivacyBlur(),
       },
       {
         id: "act-theme",
-        label: theme === "dark" ? "Switch to Crisp Alabaster Light Theme" : "Switch to Smoked Graphite Dark Theme",
+        group: "Quick Actions",
+        label: theme === "dark" ? "Toggle Theme (Crisp Alabaster Light)" : "Toggle Theme (Smoked Graphite Dark)",
+        icon: theme === "dark" ? "sun" : "moon",
         hint: "L",
         run: () => toggleTheme(),
       },
       {
         id: "act-undo",
-        label: "Undo Last Transaction Action",
+        group: "Quick Actions",
+        label: "Undo Last Action",
+        icon: "undo",
         hint: "Z",
         run: () => void performUndo(),
       },
       {
         id: "act-shortcuts",
-        label: "Show Keyboard Shortcuts HUD",
+        group: "Quick Actions",
+        label: "Keyboard Shortcuts",
+        icon: "command",
         hint: "?",
         run: () => setShortcutsOpen(true),
       },
     ];
-    const all = [...navCmds, ...utilCmds];
+
+    const acctCmds: CommandItem[] = paletteAccounts.map((a) => {
+      const q = a.name.includes(" ") ? `account:"${a.name}"` : `account:${a.name}`;
+      return {
+        id: `acct-${a.id}`,
+        group: "Accounts",
+        label: a.name,
+        sublabel: `${a.institution_name} · ${a.account_type}`,
+        icon: "accounts",
+        hint: "Ledger",
+        run: () => navigateToTransactions(q, "all"),
+      };
+    });
+
+    const all = [...navCmds, ...quickCmds, ...acctCmds];
     if (!cmdQuery.trim()) return all;
-    const q = cmdQuery.toLowerCase();
-    return all.filter((a) => a.label.toLowerCase().includes(q));
-  }, [cmdQuery, privacyBlur, theme, setRoute, togglePrivacyBlur, toggleTheme, performUndo, setShortcutsOpen]);
+    const q = cmdQuery.trim().toLowerCase();
+    return all.filter(
+      (a) =>
+        a.label.toLowerCase().includes(q) ||
+        (a.sublabel?.toLowerCase().includes(q) ?? false) ||
+        a.group.toLowerCase().includes(q),
+    );
+  }, [
+    cmdQuery,
+    privacyBlur,
+    theme,
+    demoMode,
+    currentUser?.role,
+    sandboxStatus?.has_sample_data,
+    paletteAccounts,
+    setRoute,
+    setNewTxModalOpen,
+    openManualAccountModal,
+    handleSync,
+    clearSampleData,
+    loadSampleData,
+    togglePrivacyBlur,
+    toggleTheme,
+    performUndo,
+    setShortcutsOpen,
+    navigateToTransactions,
+  ]);
+
+  useEffect(() => {
+    setCmdActiveIndex(0);
+  }, [cmdQuery]);
+
+  useEffect(() => {
+    if (!commandPaletteOpen) return;
+    const el = cmdItemRefs.current.get(cmdActiveIndex);
+    if (el && typeof el.scrollIntoView === "function") {
+      el.scrollIntoView({ block: "nearest" });
+    }
+  }, [cmdActiveIndex, commandPaletteOpen]);
+
+  const executeCommand = (item: CommandItem) => {
+    setCommandPaletteOpen(false);
+    item.run();
+  };
+
+  const handleCmdKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
+    if (cmdActions.length === 0) return;
+    if (e.key === "ArrowDown") {
+      e.preventDefault();
+      setCmdActiveIndex((idx) => (idx + 1) % cmdActions.length);
+    } else if (e.key === "ArrowUp") {
+      e.preventDefault();
+      setCmdActiveIndex((idx) => (idx - 1 + cmdActions.length) % cmdActions.length);
+    } else if (e.key === "Enter") {
+      e.preventDefault();
+      const target = cmdActions[cmdActiveIndex];
+      if (target) executeCommand(target);
+    }
+  };
 
   const sections: Array<NavDef["section"]> = ["Overview", "Automation", "System"];
+
+  // Build flat index map for grouped command palette rendering
+  const groupedCmds = useMemo(() => {
+    const out: Array<{ group: CommandItem["group"]; items: Array<{ item: CommandItem; flatIndex: number }> }> = [];
+    let flatIndex = 0;
+    for (const grp of CMD_GROUPS) {
+      const items = cmdActions
+        .filter((a) => a.group === grp)
+        .map((item) => ({ item, flatIndex: flatIndex++ }));
+      if (items.length > 0) {
+        out.push({ group: grp, items });
+      }
+    }
+    return out;
+  }, [cmdActions]);
 
   return (
     <div className="app-shell">
@@ -140,7 +322,9 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
         <div className="demo-bar" role="region" aria-label="Demo controls">
           <div className="demo-bar-left">
             <span className="demo-pill">Demo Mode</span>
-            <span>Self-hosted synthetic household (Alex &amp; Sam · SQLCipher local-first)</span>
+            <span className="demo-bar-subtitle">
+              Self-hosted synthetic household (Alex &amp; Sam · SQLCipher local-first)
+            </span>
           </div>
           <div className="demo-bar-actions">
             {users.map((u) => (
@@ -228,21 +412,41 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
           </nav>
 
           <div className="sidebar-footer">
+            {!demoMode && sandboxStatus?.has_sample_data && (
+              <div className="sample-data-banner" role="status">
+                <span style={{ display: "inline-flex", alignItems: "center", gap: 5, fontWeight: 600 }}>
+                  <Icon name="database" size={12} />
+                  Sample Data
+                </span>
+                {currentUser?.role === "admin" && (
+                  <button
+                    type="button"
+                    className="btn btn-sm btn-ghost"
+                    style={{ padding: "1px 6px", fontSize: 10, color: "var(--amber)" }}
+                    onClick={() => void clearSampleData()}
+                    disabled={sandboxBusy}
+                  >
+                    {sandboxBusy ? "Clearing..." : "Clear"}
+                  </button>
+                )}
+              </div>
+            )}
+
             <div className="user-chip">
-              <div style={{ display: "flex", alignItems: "center", gap: 8, minWidth: 0 }}>
+              <div className="user-chip-identity">
                 <span className="user-avatar">
                   {currentUser?.display_name?.slice(0, 1) ?? "?"}
                 </span>
-                <div style={{ minWidth: 0 }}>
-                  <div style={{ fontWeight: 500, fontSize: 12, color: "var(--text-primary)" }}>
+                <div className="user-meta">
+                  <div className="user-name" title={currentUser?.display_name ?? "Signed In"}>
                     {currentUser?.display_name ?? "Signed In"}
                   </div>
-                  <div style={{ fontSize: 11, color: "var(--text-muted)" }}>
+                  <div className="user-role">
                     {currentUser?.role === "admin" ? "Household Admin" : "Household Member"}
                   </div>
                 </div>
               </div>
-              <span className="badge badge-local" style={{ fontSize: 10, padding: "1px 6px" }}>
+              <span className="badge badge-local" style={{ fontSize: 10, padding: "1px 6px", flexShrink: 0 }}>
                 Read-Only
               </span>
             </div>
@@ -279,10 +483,19 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
               <button
                 type="button"
                 className="btn btn-sm"
-                onClick={() => {
-                  setCmdQuery("");
-                  setCommandPaletteOpen(true);
-                }}
+                onClick={() => setNewTxModalOpen(true)}
+                aria-label="Add Transaction"
+                title="Add Manual Transaction (N)"
+              >
+                <Icon name="plus" size={13} />
+                <span>Add Tx</span>
+                <KeyboardHint keys="N" />
+              </button>
+
+              <button
+                type="button"
+                className="btn btn-sm"
+                onClick={() => setCommandPaletteOpen(true)}
                 aria-label="Open Command Palette"
               >
                 <Icon name="search" size={13} />
@@ -342,25 +555,55 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
             <input
               type="text"
               className="cmd-input"
-              placeholder="Jump to view, run sync, toggle blur or theme..."
+              placeholder="Jump to view, account, or run quick action..."
               value={cmdQuery}
               onChange={(e) => setCmdQuery(e.target.value)}
+              onKeyDown={handleCmdKeyDown}
               autoFocus
+              aria-label="Command Palette Search"
             />
-            <div className="cmd-list">
-              {cmdActions.map((act) => (
-                <button
-                  key={act.id}
-                  type="button"
-                  className="cmd-item"
-                  onClick={() => {
-                    act.run();
-                    setCommandPaletteOpen(false);
-                  }}
-                >
-                  <span>{act.label}</span>
-                  <KeyboardHint keys={act.hint} />
-                </button>
+            <div className="cmd-list" role="listbox" aria-label="Commands">
+              {groupedCmds.map(({ group, items }) => (
+                <div key={group}>
+                  <div className="cmd-group-label">{group}</div>
+                  {items.map(({ item, flatIndex }) => {
+                    const isActive = flatIndex === cmdActiveIndex;
+                    return (
+                      <button
+                        key={item.id}
+                        ref={(el) => {
+                          if (el) cmdItemRefs.current.set(flatIndex, el);
+                          else cmdItemRefs.current.delete(flatIndex);
+                        }}
+                        type="button"
+                        role="option"
+                        aria-selected={isActive}
+                        className={`cmd-item ${isActive ? "active" : ""}`}
+                        onMouseEnter={() => setCmdActiveIndex(flatIndex)}
+                        onClick={() => executeCommand(item)}
+                      >
+                        <span style={{ display: "flex", alignItems: "center", gap: 9, minWidth: 0 }}>
+                          <Icon name={item.icon} size={14} />
+                          <span style={{ minWidth: 0 }}>
+                            <span style={{ display: "block", fontSize: 13 }}>{item.label}</span>
+                            {item.sublabel && (
+                              <span
+                                style={{
+                                  display: "block",
+                                  fontSize: 11,
+                                  color: "var(--text-muted)",
+                                }}
+                              >
+                                {item.sublabel}
+                              </span>
+                            )}
+                          </span>
+                        </span>
+                        <KeyboardHint keys={item.hint} />
+                      </button>
+                    );
+                  })}
+                </div>
               ))}
               {cmdActions.length === 0 && (
                 <div style={{ padding: "14px 12px", color: "var(--text-muted)", fontSize: 12 }}>
@@ -368,9 +611,26 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
                 </div>
               )}
             </div>
+            <div
+              style={{
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "space-between",
+                padding: "7px 12px",
+                borderTop: "1px solid var(--border-hairline)",
+                fontSize: 11,
+                color: "var(--text-muted)",
+              }}
+            >
+              <span>↑↓ Navigate · ↵ Run · Esc Close</span>
+              <span className="tabular-nums">{cmdActions.length} results</span>
+            </div>
           </div>
         </div>
       )}
+
+      {/* New Manual Transaction Modal (N) */}
+      <NewTransactionModal />
 
       {/* Keyboard Shortcuts HUD (?) */}
       {shortcutsOpen && (
@@ -396,9 +656,11 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
             <div className="grid-2" style={{ gap: 10 }}>
               {[
                 ["⌘K", "Command Palette"],
+                ["N", "New Manual Transaction"],
                 ["/", "Focus Ledger Search"],
                 ["J / K", "Next / Previous Row"],
                 ["V", "Mark Reviewed"],
+                ["A", "Accept AI Suggestion"],
                 ["C", "Inline Category Picker"],
                 ["T", "Add / Toggle Tag"],
                 ["S", "Split Transaction"],
