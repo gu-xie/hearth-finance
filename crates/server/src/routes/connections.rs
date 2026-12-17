@@ -25,7 +25,7 @@ use hearth_core::vault::SecretStore;
 use hearth_rules::apply_rules;
 use rusqlite::OptionalExtension;
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 use uuid::Uuid;
 
@@ -315,6 +315,20 @@ pub struct SyncResult {
     pub connection_id: Option<String>,
 }
 
+fn serialize_top_ai_scores(scores: &BTreeMap<String, f64>) -> Option<String> {
+    if scores.is_empty() {
+        return None;
+    }
+    let mut pairs: Vec<(&String, &f64)> = scores.iter().collect();
+    pairs.sort_by(|a, b| b.1.total_cmp(a.1));
+    let top: BTreeMap<String, f64> = pairs
+        .into_iter()
+        .take(3)
+        .map(|(k, &v)| (k.clone(), (v * 1000.0).round() / 1000.0))
+        .collect();
+    serde_json::to_string(&top).ok()
+}
+
 async fn run_connection_sync(
     state: &AppState,
     record: &HearthConnection,
@@ -486,7 +500,8 @@ async fn run_connection_sync(
                         category_id, notes, is_pending, is_reviewed, is_hidden,
                         is_transfer, transfer_pair_id, parent_transaction_id,
                         ai_confidence, ai_provider_id, ai_suggested_category_id,
-                        user_locked_category, created_at, updated_at
+                        user_locked_category, created_at, updated_at,
+                        ai_scores_json, ai_privacy_scope, ai_latency_ms
                  FROM transactions
                  WHERE category_id IS NULL AND user_locked_category = 0 AND is_hidden = 0
                  ORDER BY created_at DESC LIMIT 100",
@@ -549,29 +564,51 @@ async fn run_connection_sync(
                         category_id,
                         confidence,
                         provider_id,
-                        ..
+                        response,
                     } => {
+                        let scores_json = serialize_top_ai_scores(&response.scores);
+                        let scope_str = response.privacy_scope.as_str();
+                        let latency_ms = i64::try_from(response.latency_ms).unwrap_or(0);
                         db.conn().execute(
                             "UPDATE transactions
-                             SET category_id = ?1, ai_confidence = ?2, ai_provider_id = ?3, updated_at = ?4
-                             WHERE id = ?5 AND user_locked_category = 0",
-                            rusqlite::params![category_id, confidence, provider_id, now_u, tx.id],
+                             SET category_id = ?1, ai_confidence = ?2, ai_provider_id = ?3,
+                                 ai_scores_json = ?4, ai_privacy_scope = ?5, ai_latency_ms = ?6,
+                                 updated_at = ?7
+                             WHERE id = ?8 AND user_locked_category = 0",
+                            rusqlite::params![
+                                category_id,
+                                confidence,
+                                provider_id,
+                                scores_json,
+                                scope_str,
+                                latency_ms,
+                                now_u,
+                                tx.id
+                            ],
                         )?;
                     }
                     CategorizationOutcome::NeedsTriage {
                         suggested_category_id,
                         confidence,
                         provider_id,
-                        ..
+                        response,
                     } => {
+                        let scores_json = serialize_top_ai_scores(&response.scores);
+                        let scope_str = response.privacy_scope.as_str();
+                        let latency_ms = i64::try_from(response.latency_ms).unwrap_or(0);
                         db.conn().execute(
                             "UPDATE transactions
-                             SET ai_suggested_category_id = ?1, ai_confidence = ?2, ai_provider_id = ?3, updated_at = ?4
-                             WHERE id = ?5 AND user_locked_category = 0",
+                             SET ai_suggested_category_id = ?1, ai_confidence = ?2, ai_provider_id = ?3,
+                                 ai_scores_json = ?4, ai_privacy_scope = ?5, ai_latency_ms = ?6,
+                                 updated_at = ?7
+                             WHERE id = ?8 AND user_locked_category = 0",
                             rusqlite::params![
                                 suggested_category_id,
                                 confidence,
                                 provider_id,
+                                scores_json,
+                                scope_str,
+                                latency_ms,
                                 now_u,
                                 tx.id
                             ],

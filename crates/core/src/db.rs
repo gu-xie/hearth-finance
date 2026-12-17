@@ -9,6 +9,7 @@ use thiserror::Error;
 use zeroize::{Zeroize, ZeroizeOnDrop};
 
 const INITIAL_MIGRATION_SQL: &str = include_str!("../migrations/0001_initial.sql");
+const MIGRATION_0002_SQL: &str = include_str!("../migrations/0002_ai_scores.sql");
 
 #[derive(Debug, Error)]
 pub enum DbError {
@@ -156,6 +157,15 @@ impl Database {
             let now = Utc::now().to_rfc3339();
             self.conn.execute(
                 "INSERT OR IGNORE INTO schema_migrations (version, applied_at) VALUES (1, ?1);",
+                [now],
+            )?;
+        }
+
+        if current_version < 2 {
+            self.conn.execute_batch(MIGRATION_0002_SQL)?;
+            let now = Utc::now().to_rfc3339();
+            self.conn.execute(
+                "INSERT OR IGNORE INTO schema_migrations (version, applied_at) VALUES (2, ?1);",
                 [now],
             )?;
         }
@@ -309,5 +319,82 @@ mod tests {
             )
             .unwrap();
         assert_eq!(after_del, 0);
+    }
+
+    #[test]
+    fn migration_0001_to_0002_upgrades_existing_sqlcipher_db_without_data_loss() {
+        let dir = tempdir().expect("tempdir");
+        let db_path = dir.path().join("legacy_v1.db");
+        let key = test_key(0x55);
+
+        // Create a v0001 encrypted database manually (simulating an existing /data/hearth.db).
+        {
+            let conn = Connection::open(&db_path).expect("open raw v1 db");
+            let key_pragma = key.to_sqlcipher_hex_pragma();
+            conn.execute_batch(key_pragma.as_str()).unwrap();
+            conn.execute_batch("PRAGMA foreign_keys = ON;").unwrap();
+            conn.execute_batch(INITIAL_MIGRATION_SQL).unwrap();
+            conn.execute(
+                "INSERT INTO schema_migrations (version, applied_at) VALUES (1, '2026-01-01T00:00:00Z')",
+                [],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO users (id, email, display_name, role, password_hash, created_at, updated_at)
+                 VALUES ('u1', 'owner@hearth.local', 'Owner', 'admin', 'hash', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')",
+                [],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO accounts (id, owner_user_id, visibility, name, institution_name, account_type, currency, current_balance_cents, created_at, updated_at)
+                 VALUES ('a1', 'u1', 'shared', 'Checking', 'Chase', 'checking', 'USD', 250000, '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')",
+                [],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO transactions (id, account_id, fingerprint, posted_date, amount_cents, currency, raw_name, merchant_name, notes, created_at, updated_at)
+                 VALUES ('tx-legacy', 'a1', 'fp-legacy', '2026-06-15', -4250, 'USD', 'LEGACY COFFEE', 'Legacy Coffee', 'Preserved', '2026-06-15T10:00:00Z', '2026-06-15T10:00:00Z')",
+                [],
+            )
+            .unwrap();
+        }
+
+        // Reopen with Database::open_file -> automatically applies migration 0002.
+        let upgraded = Database::open_file(&db_path, &key).expect("upgrade v1 -> v2");
+        let conn = upgraded.conn();
+
+        let version: i64 = conn
+            .query_row("SELECT MAX(version) FROM schema_migrations", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(version, 2);
+
+        // Existing transaction is preserved with NULL AI score columns.
+        let (merchant, scores, scope, latency): (
+            String,
+            Option<String>,
+            Option<String>,
+            Option<i64>,
+        ) = conn
+            .query_row(
+                "SELECT merchant_name, ai_scores_json, ai_privacy_scope, ai_latency_ms
+                 FROM transactions WHERE id = 'tx-legacy'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            )
+            .unwrap();
+        assert_eq!(merchant, "Legacy Coffee");
+        assert!(scores.is_none());
+        assert!(scope.is_none());
+        assert!(latency.is_none());
+
+        // New columns accept writes cleanly, and re-running migrate() is idempotent.
+        conn.execute(
+            "UPDATE transactions
+             SET ai_scores_json = '{\"Coffee & Cafes\":0.94}', ai_privacy_scope = 'on_this_host', ai_latency_ms = 14
+             WHERE id = 'tx-legacy'",
+            [],
+        )
+        .unwrap();
+        upgraded.migrate().expect("idempotent re-migrate");
     }
 }

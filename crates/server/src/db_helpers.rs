@@ -4,7 +4,7 @@ use crate::error::{ApiError, ApiResult};
 use chrono::Utc;
 use hearth_core::types::{
     Account, AccountType, AccountVisibility, Category, Connection as HearthConnection,
-    ConnectionStatus, ConnectorKind, OpLogEntry, RecurringCadence, RecurringSeries,
+    ConnectionStatus, ConnectorKind, OpLogEntry, PrivacyScope, RecurringCadence, RecurringSeries,
     RecurringStatus, Rule, RuleActions, RuleConditions, SavedReport, Tag, Transaction, User,
     UserRole,
 };
@@ -155,6 +155,15 @@ pub fn row_to_tag(row: &Row<'_>) -> rusqlite::Result<Tag> {
 }
 
 pub fn row_to_transaction(row: &Row<'_>) -> rusqlite::Result<Transaction> {
+    let ai_scores_raw: Option<String> = row.get(24)?;
+    let ai_scores = ai_scores_raw
+        .as_deref()
+        .and_then(|s| serde_json::from_str(s).ok());
+    let ai_scope_raw: Option<String> = row.get(25)?;
+    let ai_privacy_scope = ai_scope_raw.as_deref().and_then(PrivacyScope::from_db_str);
+    let ai_latency_raw: Option<i64> = row.get(26)?;
+    let ai_latency_ms = ai_latency_raw.and_then(|v| u64::try_from(v).ok());
+
     Ok(Transaction {
         id: row.get(0)?,
         account_id: row.get(1)?,
@@ -177,6 +186,9 @@ pub fn row_to_transaction(row: &Row<'_>) -> rusqlite::Result<Transaction> {
         ai_confidence: row.get(18)?,
         ai_provider_id: row.get(19)?,
         ai_suggested_category_id: row.get(20)?,
+        ai_scores,
+        ai_privacy_scope,
+        ai_latency_ms,
         user_locked_category: row.get::<_, i64>(21)? != 0,
         tag_ids: Vec::new(),
         created_at: row.get(22)?,
@@ -289,7 +301,8 @@ pub fn load_visible_transactions(
                 t.category_id, t.notes, t.is_pending, t.is_reviewed, t.is_hidden,
                 t.is_transfer, t.transfer_pair_id, t.parent_transaction_id,
                 t.ai_confidence, t.ai_provider_id, t.ai_suggested_category_id,
-                t.user_locked_category, t.created_at, t.updated_at
+                t.user_locked_category, t.created_at, t.updated_at,
+                t.ai_scores_json, t.ai_privacy_scope, t.ai_latency_ms
          FROM transactions t
          JOIN accounts a ON a.id = t.account_id
          WHERE a.visibility = 'shared' OR a.owner_user_id = ?1
@@ -314,7 +327,8 @@ pub fn load_visible_transaction_by_id(
                     t.category_id, t.notes, t.is_pending, t.is_reviewed, t.is_hidden,
                     t.is_transfer, t.transfer_pair_id, t.parent_transaction_id,
                     t.ai_confidence, t.ai_provider_id, t.ai_suggested_category_id,
-                    t.user_locked_category, t.created_at, t.updated_at
+                    t.user_locked_category, t.created_at, t.updated_at,
+                    t.ai_scores_json, t.ai_privacy_scope, t.ai_latency_ms
              FROM transactions t
              JOIN accounts a ON a.id = t.account_id
              WHERE t.id = ?1 AND (a.visibility = 'shared' OR a.owner_user_id = ?2)",

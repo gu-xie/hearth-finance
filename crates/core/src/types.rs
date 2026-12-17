@@ -310,6 +310,12 @@ pub struct Transaction {
     pub ai_confidence: Option<f64>,
     pub ai_provider_id: Option<String>,
     pub ai_suggested_category_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ai_scores: Option<BTreeMap<String, f64>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ai_privacy_scope: Option<PrivacyScope>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ai_latency_ms: Option<u64>,
     pub user_locked_category: bool,
     pub tag_ids: Vec<String>,
     pub created_at: String,

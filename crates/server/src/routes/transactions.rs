@@ -150,7 +150,8 @@ async fn list_transactions(
                 t.category_id, t.notes, t.is_pending, t.is_reviewed, t.is_hidden,
                 t.is_transfer, t.transfer_pair_id, t.parent_transaction_id,
                 t.ai_confidence, t.ai_provider_id, t.ai_suggested_category_id,
-                t.user_locked_category, t.created_at, t.updated_at
+                t.user_locked_category, t.created_at, t.updated_at,
+                t.ai_scores_json, t.ai_privacy_scope, t.ai_latency_ms
          FROM transactions t
          JOIN accounts a ON a.id = t.account_id
          LEFT JOIN categories c ON c.id = t.category_id",
@@ -329,6 +330,9 @@ async fn create_transaction(
         ai_confidence: None,
         ai_provider_id: None,
         ai_suggested_category_id: None,
+        ai_scores: None,
+        ai_privacy_scope: None,
+        ai_latency_ms: None,
         user_locked_category: req.category_id.is_some(),
         tag_ids: req.tag_ids.clone(),
         created_at: now.clone(),
@@ -531,6 +535,9 @@ async fn split_transaction(
             ai_confidence: None,
             ai_provider_id: None,
             ai_suggested_category_id: None,
+            ai_scores: None,
+            ai_privacy_scope: None,
+            ai_latency_ms: None,
             user_locked_category: sp.category_id.is_some(),
             tag_ids: sp.tag_ids.clone(),
             created_at: now.clone(),
@@ -787,19 +794,28 @@ fn restore_transaction_fields(conn: &Connection, tx: &Transaction) -> ApiResult<
 }
 
 fn insert_transaction_row(conn: &Connection, tx: &Transaction) -> ApiResult<()> {
+    let ai_scores_json = tx
+        .ai_scores
+        .as_ref()
+        .map(serde_json::to_string)
+        .transpose()?;
+    let ai_privacy_scope = tx.ai_privacy_scope.map(|s| s.as_str());
+    let ai_latency_ms = tx.ai_latency_ms.and_then(|v| i64::try_from(v).ok());
     conn.execute(
         "INSERT INTO transactions (
             id, account_id, external_id, fingerprint, posted_date, authorized_date,
             amount_cents, currency, raw_name, merchant_name, category_id, notes,
             is_pending, is_reviewed, is_hidden, is_transfer, transfer_pair_id,
             parent_transaction_id, ai_confidence, ai_provider_id,
-            ai_suggested_category_id, user_locked_category, created_at, updated_at
+            ai_suggested_category_id, user_locked_category, created_at, updated_at,
+            ai_scores_json, ai_privacy_scope, ai_latency_ms
          ) VALUES (
             ?1, ?2, ?3, ?4, ?5, ?6,
             ?7, ?8, ?9, ?10, ?11, ?12,
             ?13, ?14, ?15, ?16, ?17,
             ?18, ?19, ?20,
-            ?21, ?22, ?23, ?24
+            ?21, ?22, ?23, ?24,
+            ?25, ?26, ?27
          )",
         rusqlite::params![
             tx.id,
@@ -826,6 +842,9 @@ fn insert_transaction_row(conn: &Connection, tx: &Transaction) -> ApiResult<()> 
             i32::from(tx.user_locked_category),
             tx.created_at,
             tx.updated_at,
+            ai_scores_json,
+            ai_privacy_scope,
+            ai_latency_ms,
         ],
     )?;
     replace_transaction_tags(conn, &tx.id, &tx.tag_ids)?;
