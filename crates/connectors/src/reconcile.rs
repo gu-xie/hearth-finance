@@ -612,7 +612,8 @@ pub fn load_account_transactions(
                 amount_cents, currency, raw_name, merchant_name, category_id, notes,
                 is_pending, is_reviewed, is_hidden, is_transfer, transfer_pair_id,
                 parent_transaction_id, ai_confidence, ai_provider_id,
-                ai_suggested_category_id, user_locked_category, created_at, updated_at
+                ai_suggested_category_id, user_locked_category, created_at, updated_at,
+                ai_scores_json, ai_privacy_scope, ai_latency_ms
          FROM transactions
          WHERE account_id = ?1 AND parent_transaction_id IS NULL
          ORDER BY posted_date DESC, created_at DESC",
@@ -620,6 +621,16 @@ pub fn load_account_transactions(
 
     let rows = stmt
         .query_map([account_id], |r| {
+            let ai_scores_raw: Option<String> = r.get(24)?;
+            let ai_scores = ai_scores_raw
+                .as_deref()
+                .and_then(|s| serde_json::from_str(s).ok());
+            let ai_scope_raw: Option<String> = r.get(25)?;
+            let ai_privacy_scope = ai_scope_raw
+                .as_deref()
+                .and_then(hearth_core::types::PrivacyScope::from_db_str);
+            let ai_latency_raw: Option<i64> = r.get(26)?;
+            let ai_latency_ms = ai_latency_raw.and_then(|v| u64::try_from(v).ok());
             Ok(Transaction {
                 id: r.get(0)?,
                 account_id: r.get(1)?,
@@ -642,6 +653,9 @@ pub fn load_account_transactions(
                 ai_confidence: r.get(18)?,
                 ai_provider_id: r.get(19)?,
                 ai_suggested_category_id: r.get(20)?,
+                ai_scores,
+                ai_privacy_scope,
+                ai_latency_ms,
                 user_locked_category: r.get::<_, i32>(21)? != 0,
                 tag_ids: Vec::new(),
                 created_at: r.get(22)?,

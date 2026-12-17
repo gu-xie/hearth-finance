@@ -83,6 +83,12 @@ impl From<hearth_core::VaultError> for ApiError {
     }
 }
 
+impl From<hearth_core::DemoError> for ApiError {
+    fn from(err: hearth_core::DemoError) -> Self {
+        Self::Internal(format!("sample data error: {err}"))
+    }
+}
+
 impl From<hearth_core::PrivacyError> for ApiError {
     fn from(err: hearth_core::PrivacyError) -> Self {
         match err {

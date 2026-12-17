@@ -7,6 +7,7 @@ pub mod connections;
 pub mod import;
 pub mod privacy;
 pub mod rules;
+pub mod sandbox;
 pub mod transactions;
 
 use crate::auth;
@@ -25,5 +26,6 @@ pub fn api_v1_router() -> Router<AppState> {
         .merge(import::router())
         .merge(ai::router())
         .merge(privacy::router())
+        .merge(sandbox::router())
         .fallback(|| async { ApiError::not_found("API endpoint not found") })
 }

@@ -1,14 +1,54 @@
 //! Hearth Finance Server binary entrypoint.
 
 use anyhow::Context;
+use chrono::Utc;
 use hearth_core::config::HearthConfig;
 use hearth_core::db::{Database, MasterKey};
+use hearth_core::demo::{clear_sample_data, seed_sample_data_for_user};
 use hearth_server::build_router;
 use hearth_server::state::AppState;
+use rusqlite::OptionalExtension;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use tracing_subscriber::EnvFilter;
 use zeroize::Zeroize;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CliCommand {
+    Serve,
+    SeedSampleData,
+    ClearSampleData,
+}
+
+fn parse_cli_args<I, S>(args: I) -> anyhow::Result<CliCommand>
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<str>,
+{
+    let mut cmd = CliCommand::Serve;
+    for raw in args {
+        match raw.as_ref() {
+            "--seed-sample-data" => {
+                if cmd == CliCommand::ClearSampleData {
+                    anyhow::bail!("cannot combine --seed-sample-data and --clear-sample-data");
+                }
+                cmd = CliCommand::SeedSampleData;
+            }
+            "--clear-sample-data" => {
+                if cmd == CliCommand::SeedSampleData {
+                    anyhow::bail!("cannot combine --seed-sample-data and --clear-sample-data");
+                }
+                cmd = CliCommand::ClearSampleData;
+            }
+            other => {
+                anyhow::bail!(
+                    "unknown argument '{other}' (supported flags: --seed-sample-data, --clear-sample-data)"
+                );
+            }
+        }
+    }
+    Ok(cmd)
+}
 
 #[derive(Default)]
 struct EnvOverrides {
@@ -215,8 +255,65 @@ async fn main() -> anyhow::Result<()> {
         )
         .init();
 
+    let cli_cmd = parse_cli_args(std::env::args().skip(1))?;
     let cfg = load_config()?;
     let master_key = resolve_master_key(cfg.server.demo_mode, &cfg.database.path)?;
+
+    match cli_cmd {
+        CliCommand::SeedSampleData => {
+            ensure_db_parent_dir(&cfg.database.path)?;
+            let db = Database::open_file(&cfg.database.path, &master_key)?;
+            let admin_id: Option<String> = db
+                .conn()
+                .query_row(
+                    "SELECT id FROM users WHERE role = 'admin' ORDER BY created_at ASC LIMIT 1",
+                    [],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            let Some(admin_id) = admin_id else {
+                anyhow::bail!(
+                    "no admin user found in database {}; complete initial setup before running --seed-sample-data",
+                    cfg.database.path.display()
+                );
+            };
+            let summary = seed_sample_data_for_user(db.conn(), &admin_id, Utc::now().date_naive())?;
+            println!(
+                "Seeded 12-month sample dataset: {} accounts, {} transactions ({} unreviewed, {} pending), {} connections, {} rules, {} recurring series, {} reports, {} balance snapshots, {} network logs.",
+                summary.accounts,
+                summary.transactions,
+                summary.unreviewed_transactions,
+                summary.pending_transactions,
+                summary.connections,
+                summary.rules,
+                summary.recurring_series,
+                summary.saved_reports,
+                summary.balance_snapshots,
+                summary.network_logs,
+            );
+            return Ok(());
+        }
+        CliCommand::ClearSampleData => {
+            ensure_db_parent_dir(&cfg.database.path)?;
+            let db = Database::open_file(&cfg.database.path, &master_key)?;
+            let summary = clear_sample_data(db.conn())?;
+            println!(
+                "Cleared sample dataset: deleted {} accounts, {} transactions, {} connections, {} rules, {} recurring series, {} reports, {} balance snapshots, {} tags, {} network logs.",
+                summary.deleted_accounts,
+                summary.deleted_transactions,
+                summary.deleted_connections,
+                summary.deleted_rules,
+                summary.deleted_recurring_series,
+                summary.deleted_saved_reports,
+                summary.deleted_balance_snapshots,
+                summary.deleted_tags,
+                summary.deleted_network_logs,
+            );
+            return Ok(());
+        }
+        CliCommand::Serve => {}
+    }
+
     let static_dir = non_empty_env("HEARTH_STATIC_DIR")
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from("./dist"));

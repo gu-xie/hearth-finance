@@ -1012,3 +1012,404 @@ async fn server_binary_boots_with_key_file_creates_db_dir_and_shuts_down_on_sigt
         "expected graceful zero exit status on SIGTERM, got: {exit_status}"
     );
 }
+
+#[tokio::test]
+async fn sandbox_seed_status_clear_ai_scores_and_rbac_preserve_real_user_data() {
+    let state = AppState::new_in_memory_fresh().unwrap();
+    let app = build_router(state);
+
+    // 1. Setup admin user and add a non-admin member user.
+    let (status, headers, _) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/auth/setup",
+        None,
+        Some(json!({
+            "email": "admin@hearth.local",
+            "display_name": "Admin",
+            "password": "correct-horse-battery"
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let admin_cookie = extract_session_cookie(&headers);
+
+    let (status, _, _) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/household/users",
+        Some(&admin_cookie),
+        Some(json!({
+            "email": "member@hearth.local",
+            "display_name": "Member",
+            "role": "member",
+            "password": "member-secret-password"
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    let (status, member_headers, _) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/auth/login",
+        None,
+        Some(json!({
+            "email": "member@hearth.local",
+            "password": "member-secret-password"
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let member_cookie = extract_session_cookie(&member_headers);
+
+    // 2. Admin creates a real user-owned account and real transaction.
+    let (status, _, real_acct) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/accounts",
+        Some(&admin_cookie),
+        Some(json!({
+            "name": "Real Credit Union Checking",
+            "institution_name": "Local Credit Union",
+            "account_type": "checking",
+            "visibility": "shared",
+            "current_balance_cents": 250000
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let real_acct_id = real_acct["id"].as_str().unwrap().to_string();
+
+    let (status, _, real_tx) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/transactions",
+        Some(&admin_cookie),
+        Some(json!({
+            "account_id": real_acct_id,
+            "posted_date": "2026-12-10",
+            "amount_cents": -1850,
+            "merchant_name": "Neighborhood Roasters"
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let real_tx_id = real_tx["id"].as_str().unwrap().to_string();
+
+    // 3. Initial sandbox status is empty; member can view status but gets 403 on seed/clear.
+    let (status, _, init_status) = send_json(
+        &app,
+        Method::GET,
+        "/api/v1/sandbox/status",
+        Some(&member_cookie),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(init_status["has_sample_data"], false);
+    assert_eq!(init_status["sample_accounts"], 0);
+
+    let (status, _, _) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/sandbox/seed",
+        Some(&member_cookie),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+
+    let (status, _, _) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/sandbox/clear",
+        Some(&member_cookie),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+
+    // 4. Admin seeds 12-month sample dataset twice -> idempotent!
+    let (status, _, seed1) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/sandbox/seed",
+        Some(&admin_cookie),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(seed1["accounts"], 7);
+    assert_eq!(seed1["connections"], 3);
+    assert_eq!(seed1["unreviewed_transactions"], 14);
+    assert_eq!(seed1["pending_transactions"], 4);
+    assert_eq!(seed1["rules"], 6);
+    assert_eq!(seed1["recurring_series"], 7);
+    assert_eq!(seed1["saved_reports"], 3);
+    assert_eq!(seed1["balance_snapshots"], 84);
+    assert_eq!(seed1["network_logs"], 8);
+
+    let (status, _, seed2) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/sandbox/seed",
+        Some(&admin_cookie),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(seed1, seed2, "POST /api/v1/sandbox/seed must be idempotent");
+
+    // Admin sees all 7 sample accounts in status; member sees only the 6 shared ones.
+    let (status, _, admin_status) = send_json(
+        &app,
+        Method::GET,
+        "/api/v1/sandbox/status",
+        Some(&admin_cookie),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(admin_status["has_sample_data"], true);
+    assert_eq!(admin_status["sample_accounts"], 7);
+    assert_eq!(admin_status["sample_connections"], 3);
+
+    let (status, _, member_status) = send_json(
+        &app,
+        Method::GET,
+        "/api/v1/sandbox/status",
+        Some(&member_cookie),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(member_status["has_sample_data"], true);
+    assert_eq!(member_status["sample_accounts"], 6);
+
+    // 5. Verify unreviewed transactions include live `ai_scores`, `ai_privacy_scope`, `ai_latency_ms`.
+    let (status, _, unreviewed) = send_json(
+        &app,
+        Method::GET,
+        "/api/v1/transactions?q=is:unreviewed",
+        Some(&admin_cookie),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let sample_unreviewed: Vec<&Value> = unreviewed
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|t| t["id"].as_str().unwrap_or("").starts_with("tx-sample-"))
+        .collect();
+    assert_eq!(sample_unreviewed.len(), 14);
+    for tx in &sample_unreviewed {
+        let scores = tx["ai_scores"]
+            .as_object()
+            .expect("unreviewed sample tx must include ai_scores map");
+        assert_eq!(scores.len(), 3, "expected top-3 AI score breakdown");
+        assert_eq!(tx["ai_privacy_scope"], "on_this_host");
+        let lat = tx["ai_latency_ms"].as_u64().expect("ai_latency_ms");
+        assert!((11..=19).contains(&lat));
+    }
+
+    // Verify positive, growing Net Worth across 12 months.
+    let (status, _, nw) = send_json(
+        &app,
+        Method::GET,
+        "/api/v1/accounts/net-worth?months=12",
+        Some(&admin_cookie),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let nw_arr = nw.as_array().unwrap();
+    assert_eq!(nw_arr.len(), 12);
+    let first_nw = nw_arr.first().unwrap()["net_worth_cents"].as_i64().unwrap();
+    let last_nw = nw_arr.last().unwrap()["net_worth_cents"].as_i64().unwrap();
+    assert!(first_nw > 0 && last_nw > first_nw);
+
+    // Verify saved reports, recurring bills, rules, and network logs are populated.
+    let (status, _, reports) =
+        send_json(&app, Method::GET, "/api/v1/reports", Some(&admin_cookie), None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(reports.as_array().unwrap().len(), 3);
+
+    let (status, _, logs) = send_json(
+        &app,
+        Method::GET,
+        "/api/v1/privacy/network-log",
+        Some(&admin_cookie),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(logs.as_array().unwrap().len() >= 8);
+
+    // 6. Admin clears sample data -> only sample records removed; real user data 100% preserved!
+    let (status, _, cleared) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/sandbox/clear",
+        Some(&admin_cookie),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(cleared["deleted_accounts"], 7);
+    assert_eq!(cleared["deleted_connections"], 3);
+    assert_eq!(cleared["deleted_transactions"], seed1["transactions"]);
+
+    let (status, _, after_status) = send_json(
+        &app,
+        Method::GET,
+        "/api/v1/sandbox/status",
+        Some(&admin_cookie),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(after_status["has_sample_data"], false);
+    assert_eq!(after_status["sample_accounts"], 0);
+    assert_eq!(after_status["sample_transactions"], 0);
+
+    // Real account, real transaction, and both user sessions remain intact.
+    let (status, _, accts_after) =
+        send_json(&app, Method::GET, "/api/v1/accounts", Some(&admin_cookie), None).await;
+    assert_eq!(status, StatusCode::OK);
+    let accts_arr = accts_after.as_array().unwrap();
+    assert_eq!(accts_arr.len(), 1);
+    assert_eq!(accts_arr[0]["id"], real_acct_id);
+
+    let (status, _, txs_after) = send_json(
+        &app,
+        Method::GET,
+        "/api/v1/transactions",
+        Some(&admin_cookie),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let txs_arr = txs_after.as_array().unwrap();
+    assert_eq!(txs_arr.len(), 1);
+    assert_eq!(txs_arr[0]["id"], real_tx_id);
+
+    let (status, _, me_member) =
+        send_json(&app, Method::GET, "/api/v1/auth/me", Some(&member_cookie), None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(me_member["email"], "member@hearth.local");
+}
+
+#[test]
+fn cli_seed_and_clear_sample_data_on_encrypted_file_db() {
+    let dir = TempDir::new().unwrap();
+    let db_path = dir.path().join("hearth.db");
+    let key_hex = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+    let key_file = dir.path().join("master.key");
+    std::fs::write(&key_file, format!("{key_hex}\n")).unwrap();
+    let key = MasterKey::from_hex(key_hex).unwrap();
+
+    // Initialize an encrypted DB with an admin user and one real account.
+    {
+        let db = Database::open_file(&db_path, &key).unwrap();
+        let conn = db.conn();
+        conn.execute(
+            "INSERT INTO users (id, email, display_name, role, password_hash, created_at, updated_at)
+             VALUES ('u-cli-admin', 'admin@hearth.local', 'Admin', 'admin', 'hash', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO accounts (id, owner_user_id, visibility, name, institution_name, account_type, currency, current_balance_cents, is_manual, is_hidden, created_at, updated_at)
+             VALUES ('acct-cli-real', 'u-cli-admin', 'shared', 'Real Vault Checking', 'Local Bank', 'checking', 'USD', 123456, 1, 0, '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')",
+            [],
+        )
+        .unwrap();
+    }
+
+    let bin = env!("CARGO_BIN_EXE_hearth-server");
+
+    // 1. Run --seed-sample-data twice (idempotent) and verify zero secret leakage.
+    for run in 1..=2 {
+        let out = Command::new(bin)
+            .arg("--seed-sample-data")
+            .current_dir(dir.path())
+            .env_remove("HEARTH_MASTER_KEY")
+            .env_remove("HEARTH_DEMO_MODE")
+            .env_remove("HEARTH_CONFIG")
+            .env("HEARTH_DB_PATH", &db_path)
+            .env("HEARTH_MASTER_KEY_FILE", &key_file)
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            out.status.success(),
+            "CLI --seed-sample-data run {run} failed: stdout={stdout} stderr={stderr}"
+        );
+        assert!(stdout.contains("Seeded 12-month sample dataset"));
+        assert!(
+            !stdout.contains(key_hex) && !stderr.contains(key_hex),
+            "CLI output must never contain master key"
+        );
+    }
+
+    // Verify encrypted DB has 7 sample accounts + 1 real account and AI score breakdowns.
+    {
+        let db = Database::open_file(&db_path, &key).unwrap();
+        let total_accts: i64 = db
+            .conn()
+            .query_row("SELECT COUNT(*) FROM accounts", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(total_accts, 8);
+        let scored_triage: i64 = db
+            .conn()
+            .query_row(
+                "SELECT COUNT(*) FROM transactions
+                 WHERE id LIKE 'tx-sample-%' AND is_reviewed = 0 AND ai_scores_json IS NOT NULL",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(scored_triage, 14);
+    }
+
+    // 2. Run --clear-sample-data and verify only sample records are removed.
+    let out = Command::new(bin)
+        .arg("--clear-sample-data")
+        .current_dir(dir.path())
+        .env_remove("HEARTH_MASTER_KEY")
+        .env_remove("HEARTH_DEMO_MODE")
+        .env_remove("HEARTH_CONFIG")
+        .env("HEARTH_DB_PATH", &db_path)
+        .env("HEARTH_MASTER_KEY_FILE", &key_file)
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        out.status.success(),
+        "CLI --clear-sample-data failed: stdout={stdout} stderr={stderr}"
+    );
+    assert!(stdout.contains("Cleared sample dataset"));
+    assert!(!stdout.contains(key_hex) && !stderr.contains(key_hex));
+
+    {
+        let db = Database::open_file(&db_path, &key).unwrap();
+        let remaining_accts: Vec<String> = db
+            .conn()
+            .prepare("SELECT id FROM accounts")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap();
+        assert_eq!(remaining_accts, vec!["acct-cli-real".to_string()]);
+        let remaining_users: i64 = db
+            .conn()
+            .query_row("SELECT COUNT(*) FROM users", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(remaining_users, 1);
+    }
+}

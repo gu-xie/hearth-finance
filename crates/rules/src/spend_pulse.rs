@@ -482,7 +482,8 @@ pub fn compute_spend_pulse_from_db(
                 t.amount_cents, t.currency, t.raw_name, t.merchant_name, t.category_id, t.notes,
                 t.is_pending, t.is_reviewed, t.is_hidden, t.is_transfer, t.transfer_pair_id,
                 t.parent_transaction_id, t.ai_confidence, t.ai_provider_id, t.ai_suggested_category_id,
-                t.user_locked_category, t.created_at, t.updated_at
+                t.user_locked_category, t.created_at, t.updated_at,
+                t.ai_scores_json, t.ai_privacy_scope, t.ai_latency_ms
          FROM transactions t
          JOIN accounts a ON a.id = t.account_id
          WHERE (a.visibility = 'shared' OR a.owner_user_id = ?1)
@@ -492,6 +493,16 @@ pub fn compute_spend_pulse_from_db(
 
     let transactions: Vec<Transaction> = tx_stmt
         .query_map(rusqlite::params![user_id, earliest_date, latest_date], |r| {
+            let ai_scores_raw: Option<String> = r.get(24)?;
+            let ai_scores = ai_scores_raw
+                .as_deref()
+                .and_then(|s| serde_json::from_str(s).ok());
+            let ai_scope_raw: Option<String> = r.get(25)?;
+            let ai_privacy_scope = ai_scope_raw
+                .as_deref()
+                .and_then(hearth_core::types::PrivacyScope::from_db_str);
+            let ai_latency_raw: Option<i64> = r.get(26)?;
+            let ai_latency_ms = ai_latency_raw.and_then(|v| u64::try_from(v).ok());
             Ok(Transaction {
                 id: r.get(0)?,
                 account_id: r.get(1)?,
@@ -514,6 +525,9 @@ pub fn compute_spend_pulse_from_db(
                 ai_confidence: r.get(18)?,
                 ai_provider_id: r.get(19)?,
                 ai_suggested_category_id: r.get(20)?,
+                ai_scores,
+                ai_privacy_scope,
+                ai_latency_ms,
                 user_locked_category: r.get::<_, i64>(21)? != 0,
                 tag_ids: Vec::new(),
                 created_at: r.get(22)?,
@@ -569,6 +583,9 @@ mod tests {
             ai_confidence: None,
             ai_provider_id: None,
             ai_suggested_category_id: None,
+            ai_scores: None,
+            ai_privacy_scope: None,
+            ai_latency_ms: None,
             user_locked_category: false,
             tag_ids: Vec::new(),
             created_at: "2026-01-01T00:00:00Z".to_string(),
