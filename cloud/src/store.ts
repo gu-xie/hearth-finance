@@ -9,10 +9,12 @@ import type {
   HouseholdMemberView,
   HouseholdRecord,
   HouseholdRole,
+  PlanCode,
   PlatformInviteRecord,
   PlatformRole,
   SessionContext,
   StorageMode,
+  SubscriptionStatus,
   VaultAuthContext,
   VaultOs,
   VaultRecord,
@@ -105,6 +107,13 @@ export interface ControlPlaneStore {
   extendHouseholdTrial(householdId: string, addDays: number): Promise<HouseholdRecord | null>;
   setHouseholdComped(householdId: string, comped: boolean): Promise<HouseholdRecord | null>;
   setHouseholdStorageMode(householdId: string, mode: StorageMode): Promise<HouseholdRecord | null>;
+  syncStripeSubscription(params: {
+    householdId?: string | null;
+    stripeCustomerId: string;
+    stripeSubscriptionId: string | null;
+    status: SubscriptionStatus;
+    planCode?: PlanCode;
+  }): Promise<HouseholdRecord | null>;
   softDeleteHousehold(householdId: string): Promise<boolean>;
 
   // Privacy Vault pairing & registry
@@ -763,6 +772,37 @@ export class PostgresControlPlaneStore implements ControlPlaneStore {
        WHERE id = $1 AND deleted_at IS NULL
        RETURNING *`,
       [householdId, mode],
+    );
+    return res.rows[0] ? mapHousehold(res.rows[0]) : null;
+  }
+
+  async syncStripeSubscription(params: {
+    householdId?: string | null;
+    stripeCustomerId: string;
+    stripeSubscriptionId: string | null;
+    status: SubscriptionStatus;
+    planCode?: PlanCode;
+  }): Promise<HouseholdRecord | null> {
+    const res = await this.db.query(
+      `UPDATE households
+       SET stripe_customer_id = $2,
+           stripe_subscription_id = COALESCE($3, stripe_subscription_id),
+           subscription_status = CASE WHEN subscription_status = 'comped' THEN 'comped' ELSE $4 END,
+           plan_code = CASE
+             WHEN subscription_status = 'comped' THEN 'comped'
+             ELSE COALESCE($5, plan_code)
+           END,
+           updated_at = NOW()
+       WHERE deleted_at IS NULL
+         AND (id = $1 OR stripe_customer_id = $2)
+       RETURNING *`,
+      [
+        params.householdId ?? "",
+        params.stripeCustomerId,
+        params.stripeSubscriptionId,
+        params.status,
+        params.planCode ?? null,
+      ],
     );
     return res.rows[0] ? mapHousehold(res.rows[0]) : null;
   }
@@ -1506,6 +1546,37 @@ export class InMemoryControlPlaneStore implements ControlPlaneStore {
     h.storage_mode = mode;
     h.updated_at = new Date().toISOString();
     return { ...h };
+  }
+
+  async syncStripeSubscription(params: {
+    householdId?: string | null;
+    stripeCustomerId: string;
+    stripeSubscriptionId: string | null;
+    status: SubscriptionStatus;
+    planCode?: PlanCode;
+  }): Promise<HouseholdRecord | null> {
+    let target: HouseholdRecord | null = null;
+    for (const h of this.households.values()) {
+      if (h.deleted_at) continue;
+      if (
+        (params.householdId && h.id === params.householdId) ||
+        h.stripe_customer_id === params.stripeCustomerId
+      ) {
+        target = h;
+        break;
+      }
+    }
+    if (!target) return null;
+    target.stripe_customer_id = params.stripeCustomerId;
+    if (params.stripeSubscriptionId) {
+      target.stripe_subscription_id = params.stripeSubscriptionId;
+    }
+    if (target.subscription_status !== "comped") {
+      target.subscription_status = params.status;
+      if (params.planCode) target.plan_code = params.planCode;
+    }
+    target.updated_at = new Date().toISOString();
+    return { ...target };
   }
 
   async softDeleteHousehold(householdId: string): Promise<boolean> {

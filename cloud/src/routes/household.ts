@@ -2,13 +2,13 @@ import { Hono } from "hono";
 import { isValidEmail, normalizeEmail } from "../crypto";
 import { buildHouseholdInviteMessage } from "../email";
 import { enforceWritableEntitlement } from "../entitlements";
-import type { EmailSender, HouseholdRole } from "../types";
+import type { EmailSender, Env, HouseholdRole } from "../types";
 import type { AppEnv } from "./auth";
 import { requireSession, SESSION_COOKIE_NAME } from "./auth";
 
 const HOUSEHOLD_INVITE_TTL_DAYS = 14;
 
-export function createHouseholdRouter(emailSender: EmailSender) {
+export function createHouseholdRouter(getEmailSender: (env?: Env) => EmailSender) {
   const router = new Hono<AppEnv>();
   router.use("*", requireSession);
 
@@ -97,7 +97,7 @@ export function createHouseholdRouter(emailSender: EmailSender) {
     }
 
     const publicUrl = c.env?.PUBLIC_URL?.trim() || "https://hearthmoney.app";
-    await emailSender.sendHouseholdInvite({
+    await getEmailSender(c.env).sendHouseholdInvite({
       to: email,
       publicUrl,
       householdName: session.household.name,
