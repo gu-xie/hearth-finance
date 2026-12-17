@@ -1,0 +1,901 @@
+//! Multi-stage transaction deduplication & reconciliation engine.
+//!
+//! Guarantees zero duplicate transactions across repeated syncs, pending-to-posted
+//! settlement transitions (including restaurant tip adjustments), connector switches
+//! (e.g. Plaid -> SimpleFIN), and historical CSV/OFX/Monarch re-imports, while strictly
+//! preserving user edits (`category_id`, `notes`, `tag_ids`, splits, `is_reviewed`,
+//! and `user_locked_category`).
+//!
+//! # Reconciliation Stages
+//! 1. **Exact `(account_id, external_id)` match**: Updates pending -> posted in place while
+//!    preserving user edits.
+//! 2. **Pending-to-posted fuzzy match**: Matches an incoming posted transaction against an
+//!    existing pending transaction on the same account within ±5 days, exact or tip-tolerant
+//!    amount, and normalized merchant similarity -> promotes to posted in place while
+//!    preserving user category, notes, tags, splits, and `user_locked_category`.
+//! 3. **Cross-connector / CSV-overlap fingerprint match**: Matches on deterministic
+//!    `(account_id, posted_date, amount_cents, normalized_merchant)` fingerprint (or
+//!    same date + exact amount + high merchant similarity) so switching connectors or
+//!    re-importing CSVs creates zero duplicates.
+
+use crate::{ConnectorError, ConnectorTransaction};
+use chrono::{NaiveDate, Utc};
+use hearth_core::types::Transaction;
+use rusqlite::Connection;
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::collections::HashSet;
+use uuid::Uuid;
+
+/// Tunable thresholds for pending-to-posted and cross-connector reconciliation.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ReconcileConfig {
+    /// Maximum calendar-day difference between a pending charge and its posted settlement.
+    pub pending_date_window_days: i64,
+    /// Maximum relative tip increase (e.g. `0.25` = 25%) when promoting a pending outflow to posted.
+    pub tip_tolerance_pct: f64,
+    /// Maximum absolute tip increase in cents (e.g. `5000` = $50.00).
+    pub tip_tolerance_max_cents: i64,
+    /// Minimum normalized merchant similarity in `[0.0, 1.0]` for fuzzy pending promotion.
+    pub min_merchant_similarity: f64,
+    /// Minimum normalized merchant similarity for cross-connector same-date/same-amount fallback.
+    pub min_cross_connector_similarity: f64,
+}
+
+impl Default for ReconcileConfig {
+    fn default() -> Self {
+        Self {
+            pending_date_window_days: 5,
+            tip_tolerance_pct: 0.25,
+            tip_tolerance_max_cents: 5_000,
+            min_merchant_similarity: 0.55,
+            min_cross_connector_similarity: 0.70,
+        }
+    }
+}
+
+/// Which deduplication stage matched an incoming transaction.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MatchStage {
+    ExactExternalId,
+    PendingToPostedFuzzy,
+    FingerprintOverlap,
+    CrossConnectorFuzzy,
+}
+
+/// Decision produced by the reconciliation planner for one incoming transaction.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "action", rename_all = "snake_case")]
+pub enum ReconcileAction {
+    /// Brand-new transaction to insert.
+    Insert { fingerprint: String },
+    /// Existing row matched by `(account_id, external_id)` -> update settlement fields in place.
+    UpdateInPlace {
+        existing_id: String,
+        fingerprint: String,
+    },
+    /// Existing pending row promoted to posted via fuzzy match -> preserve all user edits.
+    PromotePending {
+        existing_id: String,
+        fingerprint: String,
+    },
+    /// Duplicate already present via fingerprint or cross-connector overlap -> skip.
+    SkipDuplicate {
+        existing_id: String,
+        stage: MatchStage,
+    },
+}
+
+/// Paired incoming transaction and its planned reconciliation action.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReconcileDecision {
+    pub incoming: ConnectorTransaction,
+    pub action: ReconcileAction,
+}
+
+/// Summary counters for a reconciliation run.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReconcileSummary {
+    pub inserted: usize,
+    pub updated_in_place: usize,
+    pub promoted_pending: usize,
+    pub skipped_duplicates: usize,
+    pub removed: usize,
+}
+
+/// Full plan returned by [`plan_reconciliation`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReconcilePlan {
+    pub decisions: Vec<ReconcileDecision>,
+    pub summary: ReconcileSummary,
+}
+
+/// Normalizes a raw bank description or merchant name for fingerprinting and similarity matching.
+///
+/// Strips common payment-processor prefixes (`SQ *`, `TST*`, `PAYPAL *`, `POS DEBIT`, etc.),
+/// punctuation, and trailing store/reference numbers, collapsing whitespace to single spaces.
+pub fn normalize_merchant(raw: &str) -> String {
+    let mut upper = raw.trim().to_ascii_uppercase();
+
+    let prefixes = [
+        "SQ *",
+        "SQ*",
+        "TST* ",
+        "TST*",
+        "PAYPAL *",
+        "PAYPAL*",
+        "SP ",
+        "SP*",
+        "POS DEBIT ",
+        "POS PURCHASE ",
+        "DEBIT CARD PURCHASE ",
+        "CHECKCARD ",
+        "PURCHASE AUTHORIZED ON ",
+        "ACH DEBIT ",
+        "ACH CREDIT ",
+        "RECURRING PAYMENT ",
+        "ORIG CO NAME:",
+        "PENDING - ",
+        "PENDING ",
+    ];
+
+    loop {
+        let mut stripped = false;
+        for prefix in prefixes {
+            if let Some(rest) = upper.strip_prefix(prefix) {
+                upper = rest.trim_start().to_string();
+                stripped = true;
+            }
+        }
+        if !stripped {
+            break;
+        }
+    }
+
+    // Replace non-alphanumeric characters with spaces.
+    let alnum: String = upper
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { ' ' })
+        .collect();
+
+    let tokens: Vec<&str> = alnum
+        .split_whitespace()
+        .filter(|tok| {
+            // Drop pure long numeric reference IDs (e.g. store #04821, card auth 993812)
+            // and common noise tokens like "USA", "CA", "NY", "INC", "LLC", "COM".
+            if tok.len() >= 3 && tok.chars().all(|c| c.is_ascii_digit()) {
+                return false;
+            }
+            !matches!(
+                *tok,
+                "INC" | "LLC" | "CORP" | "CO" | "LTD" | "USA" | "US" | "COM" | "WWW"
+            )
+        })
+        .collect();
+
+    if tokens.is_empty() {
+        // Fallback so we never produce an empty string for numeric-only memos.
+        alnum
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+            .to_ascii_lowercase()
+    } else {
+        tokens.join(" ").to_ascii_lowercase()
+    }
+}
+
+/// Computes a deterministic 24-hex-char SHA-256 transaction fingerprint across
+/// `(account_id, posted_date, amount_cents, normalized_merchant)`.
+pub fn compute_fingerprint(
+    account_id: &str,
+    posted_date: &str,
+    amount_cents: i64,
+    merchant_or_raw: &str,
+) -> String {
+    let norm = normalize_merchant(merchant_or_raw);
+    let mut hasher = Sha256::new();
+    hasher.update(format!("{account_id}|{posted_date}|{amount_cents}|{norm}"));
+    hex::encode(&hasher.finalize()[..12])
+}
+
+/// Computes a similarity score in `[0.0, 1.0]` between two merchant strings.
+pub fn merchant_similarity(a: &str, b: &str) -> f64 {
+    let na = normalize_merchant(a);
+    let nb = normalize_merchant(b);
+
+    if na.is_empty() && nb.is_empty() {
+        return 1.0;
+    }
+    if na.is_empty() || nb.is_empty() {
+        return 0.0;
+    }
+    if na == nb {
+        return 1.0;
+    }
+
+    // Prefix or substring containment (e.g. "blue bottle" vs "blue bottle coffee sf")
+    let contains_score = if na.contains(&nb) || nb.contains(&na) {
+        let shorter = na.len().min(nb.len()) as f64;
+        let longer = na.len().max(nb.len()) as f64;
+        0.75 + 0.25 * (shorter / longer)
+    } else {
+        0.0
+    };
+
+    // Token Jaccard similarity
+    let set_a: HashSet<&str> = na.split_whitespace().collect();
+    let set_b: HashSet<&str> = nb.split_whitespace().collect();
+    let intersection = set_a.intersection(&set_b).count() as f64;
+    let union = set_a.union(&set_b).count() as f64;
+    let jaccard = if union > 0.0 {
+        intersection / union
+    } else {
+        0.0
+    };
+
+    // Normalized Levenshtein similarity
+    let max_len = na.chars().count().max(nb.chars().count()) as f64;
+    let lev = 1.0 - (levenshtein(&na, &nb) as f64 / max_len.max(1.0));
+
+    contains_score.max(jaccard).max(lev)
+}
+
+fn levenshtein(a: &str, b: &str) -> usize {
+    let a_chars: Vec<char> = a.chars().collect();
+    let b_chars: Vec<char> = b.chars().collect();
+    let m = a_chars.len();
+    let n = b_chars.len();
+    if m == 0 {
+        return n;
+    }
+    if n == 0 {
+        return m;
+    }
+
+    let mut prev: Vec<usize> = (0..=n).collect();
+    let mut curr = vec![0usize; n + 1];
+
+    for i in 1..=m {
+        curr[0] = i;
+        for j in 1..=n {
+            let cost = usize::from(a_chars[i - 1] != b_chars[j - 1]);
+            curr[j] = (prev[j] + 1)
+                .min(curr[j - 1] + 1)
+                .min(prev[j - 1] + cost);
+        }
+        std::mem::swap(&mut prev, &mut curr);
+    }
+    prev[n]
+}
+
+fn days_between(date_a: &str, date_b: &str) -> Option<i64> {
+    let a = NaiveDate::parse_from_str(date_a, "%Y-%m-%d").ok()?;
+    let b = NaiveDate::parse_from_str(date_b, "%Y-%m-%d").ok()?;
+    Some((a - b).num_days().abs())
+}
+
+fn amount_matches_pending(pending_cents: i64, posted_cents: i64, config: &ReconcileConfig) -> bool {
+    if pending_cents == posted_cents {
+        return true;
+    }
+    // Tip tolerance applies when both are outflows (negative) and posted magnitude >= pending magnitude.
+    if pending_cents < 0 && posted_cents < 0 {
+        let pending_abs = pending_cents.saturating_abs();
+        let posted_abs = posted_cents.saturating_abs();
+        if posted_abs >= pending_abs {
+            let diff = posted_abs - pending_abs;
+            let pct = if pending_abs > 0 {
+                diff as f64 / pending_abs as f64
+            } else {
+                0.0
+            };
+            return diff <= config.tip_tolerance_max_cents && pct <= config.tip_tolerance_pct;
+        }
+    }
+    false
+}
+
+/// Plans multi-stage reconciliation for a batch of incoming transactions against existing
+/// transactions on `account_id` without mutating any database state.
+pub fn plan_reconciliation(
+    account_id: &str,
+    existing: &[Transaction],
+    incoming: &[ConnectorTransaction],
+    config: &ReconcileConfig,
+) -> ReconcilePlan {
+    let mut decisions = Vec::with_capacity(incoming.len());
+    let mut summary = ReconcileSummary::default();
+    let mut matched_existing_ids: HashSet<String> = HashSet::new();
+
+    for inc in incoming {
+        let fp = compute_fingerprint(
+            account_id,
+            &inc.posted_date,
+            inc.amount_cents,
+            if inc.merchant_name.is_empty() {
+                &inc.raw_name
+            } else {
+                &inc.merchant_name
+            },
+        );
+
+        // Stage 1: Exact (account_id, external_id) match.
+        if let Some(ext_id) = inc.external_id.as_deref().filter(|s| !s.is_empty()) {
+            if let Some(ex) = existing.iter().find(|t| {
+                t.account_id == account_id
+                    && t.external_id.as_deref() == Some(ext_id)
+                    && !matched_existing_ids.contains(&t.id)
+            }) {
+                matched_existing_ids.insert(ex.id.clone());
+                let changed = ex.is_pending != inc.is_pending
+                    || ex.amount_cents != inc.amount_cents
+                    || ex.posted_date != inc.posted_date
+                    || ex.raw_name != inc.raw_name;
+                if changed {
+                    summary.updated_in_place += 1;
+                    decisions.push(ReconcileDecision {
+                        incoming: inc.clone(),
+                        action: ReconcileAction::UpdateInPlace {
+                            existing_id: ex.id.clone(),
+                            fingerprint: fp,
+                        },
+                    });
+                } else {
+                    summary.skipped_duplicates += 1;
+                    decisions.push(ReconcileDecision {
+                        incoming: inc.clone(),
+                        action: ReconcileAction::SkipDuplicate {
+                            existing_id: ex.id.clone(),
+                            stage: MatchStage::ExactExternalId,
+                        },
+                    });
+                }
+                continue;
+            }
+        }
+
+        // Stage 2: Pending-to-posted fuzzy match (same account, existing is_pending=true,
+        // ±5 days, exact or tip-tolerant amount, normalized merchant similarity).
+        if !inc.is_pending {
+            let mut best_pending: Option<(&Transaction, f64, i64)> = None;
+            for ex in existing {
+                if ex.account_id != account_id
+                    || !ex.is_pending
+                    || matched_existing_ids.contains(&ex.id)
+                {
+                    continue;
+                }
+                let Some(day_diff) = days_between(&ex.posted_date, &inc.posted_date) else {
+                    continue;
+                };
+                if day_diff > config.pending_date_window_days {
+                    continue;
+                }
+                if !amount_matches_pending(ex.amount_cents, inc.amount_cents, config) {
+                    continue;
+                }
+                let sim = merchant_similarity(&ex.merchant_name, &inc.merchant_name)
+                    .max(merchant_similarity(&ex.raw_name, &inc.raw_name))
+                    .max(merchant_similarity(&ex.merchant_name, &inc.raw_name))
+                    .max(merchant_similarity(&ex.raw_name, &inc.merchant_name));
+                if sim < config.min_merchant_similarity {
+                    continue;
+                }
+
+                let is_better = match best_pending {
+                    None => true,
+                    Some((_, best_sim, best_days)) => {
+                        sim > best_sim + 1e-6 || ((sim - best_sim).abs() <= 1e-6 && day_diff < best_days)
+                    }
+                };
+                if is_better {
+                    best_pending = Some((ex, sim, day_diff));
+                }
+            }
+
+            if let Some((ex, _, _)) = best_pending {
+                matched_existing_ids.insert(ex.id.clone());
+                summary.promoted_pending += 1;
+                decisions.push(ReconcileDecision {
+                    incoming: inc.clone(),
+                    action: ReconcileAction::PromotePending {
+                        existing_id: ex.id.clone(),
+                        fingerprint: fp,
+                    },
+                });
+                continue;
+            }
+        }
+
+        // Stage 3a: Exact cross-connector / CSV-overlap fingerprint match.
+        let raw_fp = compute_fingerprint(account_id, &inc.posted_date, inc.amount_cents, &inc.raw_name);
+        if let Some(ex) = existing.iter().find(|t| {
+            t.account_id == account_id
+                && !matched_existing_ids.contains(&t.id)
+                && (t.fingerprint == fp
+                    || t.fingerprint == raw_fp
+                    || compute_fingerprint(account_id, &t.posted_date, t.amount_cents, &t.merchant_name) == fp
+                    || compute_fingerprint(account_id, &t.posted_date, t.amount_cents, &t.raw_name) == raw_fp)
+        }) {
+            matched_existing_ids.insert(ex.id.clone());
+            summary.skipped_duplicates += 1;
+            decisions.push(ReconcileDecision {
+                incoming: inc.clone(),
+                action: ReconcileAction::SkipDuplicate {
+                    existing_id: ex.id.clone(),
+                    stage: MatchStage::FingerprintOverlap,
+                },
+            });
+            continue;
+        }
+
+        // Stage 3b: Cross-connector fuzzy overlap (same account, same posted_date, exact amount,
+        // high merchant similarity — handles e.g. Plaid vs SimpleFIN slightly different merchant strings).
+        if let Some(ex) = existing.iter().find(|t| {
+            if t.account_id != account_id
+                || matched_existing_ids.contains(&t.id)
+                || t.posted_date != inc.posted_date
+                || t.amount_cents != inc.amount_cents
+            {
+                return false;
+            }
+            let sim = merchant_similarity(&t.merchant_name, &inc.merchant_name)
+                .max(merchant_similarity(&t.raw_name, &inc.raw_name))
+                .max(merchant_similarity(&t.merchant_name, &inc.raw_name));
+            sim >= config.min_cross_connector_similarity
+        }) {
+            matched_existing_ids.insert(ex.id.clone());
+            summary.skipped_duplicates += 1;
+            decisions.push(ReconcileDecision {
+                incoming: inc.clone(),
+                action: ReconcileAction::SkipDuplicate {
+                    existing_id: ex.id.clone(),
+                    stage: MatchStage::CrossConnectorFuzzy,
+                },
+            });
+            continue;
+        }
+
+        // No match -> Insert new transaction.
+        summary.inserted += 1;
+        decisions.push(ReconcileDecision {
+            incoming: inc.clone(),
+            action: ReconcileAction::Insert { fingerprint: fp },
+        });
+    }
+
+    ReconcilePlan { decisions, summary }
+}
+
+/// Applies a batch of incoming transactions to SQLCipher for `account_id`, preserving all
+/// user edits (`category_id`, `notes`, `tag_ids`, splits, `is_reviewed`, `user_locked_category`)
+/// on in-place updates and pending-to-posted promotions.
+pub fn apply_reconciliation_to_db(
+    conn: &Connection,
+    account_id: &str,
+    incoming: &[ConnectorTransaction],
+    removed_external_ids: &[String],
+    config: &ReconcileConfig,
+) -> Result<ReconcileSummary, ConnectorError> {
+    let existing = load_account_transactions(conn, account_id)?;
+    let plan = plan_reconciliation(account_id, &existing, incoming, config);
+    let now = Utc::now().to_rfc3339();
+
+    for decision in &plan.decisions {
+        match &decision.action {
+            ReconcileAction::Insert { fingerprint } => {
+                let id = format!("tx-{}", Uuid::new_v4());
+                let merchant = if decision.incoming.merchant_name.trim().is_empty() {
+                    decision.incoming.raw_name.clone()
+                } else {
+                    decision.incoming.merchant_name.clone()
+                };
+                let notes = decision.incoming.notes.clone().unwrap_or_default();
+
+                conn.execute(
+                    "INSERT INTO transactions (
+                        id, account_id, external_id, fingerprint, posted_date, authorized_date,
+                        amount_cents, currency, raw_name, merchant_name, category_id, notes,
+                        is_pending, is_reviewed, is_hidden, is_transfer, transfer_pair_id,
+                        parent_transaction_id, ai_confidence, ai_provider_id,
+                        ai_suggested_category_id, user_locked_category, created_at, updated_at
+                     ) VALUES (
+                        ?1, ?2, ?3, ?4, ?5, ?6,
+                        ?7, ?8, ?9, ?10, NULL, ?11,
+                        ?12, 0, 0, 0, NULL,
+                        NULL, NULL, NULL,
+                        NULL, 0, ?13, ?13
+                     )",
+                    rusqlite::params![
+                        id,
+                        account_id,
+                        decision.incoming.external_id,
+                        fingerprint,
+                        decision.incoming.posted_date,
+                        decision.incoming.authorized_date,
+                        decision.incoming.amount_cents,
+                        decision.incoming.currency,
+                        decision.incoming.raw_name,
+                        merchant,
+                        notes,
+                        i32::from(decision.incoming.is_pending),
+                        now,
+                    ],
+                )?;
+            }
+            ReconcileAction::UpdateInPlace {
+                existing_id,
+                fingerprint,
+            } => {
+                // Preserve category_id, notes, tags, splits, is_reviewed, is_hidden,
+                // user_locked_category, and user-edited merchant_name.
+                conn.execute(
+                    "UPDATE transactions
+                     SET posted_date = ?1,
+                         authorized_date = COALESCE(?2, authorized_date),
+                         amount_cents = ?3,
+                         raw_name = ?4,
+                         is_pending = ?5,
+                         fingerprint = ?6,
+                         updated_at = ?7
+                     WHERE id = ?8",
+                    rusqlite::params![
+                        decision.incoming.posted_date,
+                        decision.incoming.authorized_date,
+                        decision.incoming.amount_cents,
+                        decision.incoming.raw_name,
+                        i32::from(decision.incoming.is_pending),
+                        fingerprint,
+                        now,
+                        existing_id,
+                    ],
+                )?;
+            }
+            ReconcileAction::PromotePending {
+                existing_id,
+                fingerprint,
+            } => {
+                // Promote pending -> posted while strictly preserving user category_id,
+                // notes, tag_ids, splits (parent_transaction_id children), is_reviewed,
+                // and user_locked_category!
+                conn.execute(
+                    "UPDATE transactions
+                     SET external_id = COALESCE(?1, external_id),
+                         posted_date = ?2,
+                         authorized_date = COALESCE(?3, authorized_date),
+                         amount_cents = ?4,
+                         raw_name = ?5,
+                         is_pending = 0,
+                         fingerprint = ?6,
+                         updated_at = ?7
+                     WHERE id = ?8",
+                    rusqlite::params![
+                        decision.incoming.external_id,
+                        decision.incoming.posted_date,
+                        decision.incoming.authorized_date,
+                        decision.incoming.amount_cents,
+                        decision.incoming.raw_name,
+                        fingerprint,
+                        now,
+                        existing_id,
+                    ],
+                )?;
+            }
+            ReconcileAction::SkipDuplicate { .. } => {}
+        }
+    }
+
+    let mut summary = plan.summary;
+    for rem_ext_id in removed_external_ids {
+        // Only delete pending transactions that upstream explicitly removed (never delete
+        // posted historical rows or rows with user edits silently if already posted).
+        let deleted = conn.execute(
+            "DELETE FROM transactions
+             WHERE account_id = ?1 AND external_id = ?2 AND is_pending = 1",
+            rusqlite::params![account_id, rem_ext_id],
+        )?;
+        summary.removed += deleted;
+    }
+
+    Ok(summary)
+}
+
+/// Loads all non-split transactions for `account_id` from SQLCipher for reconciliation.
+pub fn load_account_transactions(
+    conn: &Connection,
+    account_id: &str,
+) -> Result<Vec<Transaction>, ConnectorError> {
+    let mut stmt = conn.prepare(
+        "SELECT id, account_id, external_id, fingerprint, posted_date, authorized_date,
+                amount_cents, currency, raw_name, merchant_name, category_id, notes,
+                is_pending, is_reviewed, is_hidden, is_transfer, transfer_pair_id,
+                parent_transaction_id, ai_confidence, ai_provider_id,
+                ai_suggested_category_id, user_locked_category, created_at, updated_at
+         FROM transactions
+         WHERE account_id = ?1 AND parent_transaction_id IS NULL
+         ORDER BY posted_date DESC, created_at DESC",
+    )?;
+
+    let rows = stmt
+        .query_map([account_id], |r| {
+            Ok(Transaction {
+                id: r.get(0)?,
+                account_id: r.get(1)?,
+                external_id: r.get(2)?,
+                fingerprint: r.get(3)?,
+                posted_date: r.get(4)?,
+                authorized_date: r.get(5)?,
+                amount_cents: r.get(6)?,
+                currency: r.get(7)?,
+                raw_name: r.get(8)?,
+                merchant_name: r.get(9)?,
+                category_id: r.get(10)?,
+                notes: r.get(11)?,
+                is_pending: r.get::<_, i32>(12)? != 0,
+                is_reviewed: r.get::<_, i32>(13)? != 0,
+                is_hidden: r.get::<_, i32>(14)? != 0,
+                is_transfer: r.get::<_, i32>(15)? != 0,
+                transfer_pair_id: r.get(16)?,
+                parent_transaction_id: r.get(17)?,
+                ai_confidence: r.get(18)?,
+                ai_provider_id: r.get(19)?,
+                ai_suggested_category_id: r.get(20)?,
+                user_locked_category: r.get::<_, i32>(21)? != 0,
+                tag_ids: Vec::new(),
+                created_at: r.get(22)?,
+                updated_at: r.get(23)?,
+            })
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+
+    Ok(rows)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use hearth_core::db::{Database, MasterKey};
+
+    fn setup_db_with_account() -> Database {
+        let db = Database::open_in_memory(&MasterKey::from_bytes([0x33; 32])).unwrap();
+        let conn = db.conn();
+        let now = "2026-12-01T00:00:00Z";
+        conn.execute(
+            "INSERT INTO users (id, email, display_name, role, password_hash, created_at, updated_at)
+             VALUES ('u1', 'alex@hearth.local', 'Alex', 'admin', 'hash', ?1, ?1)",
+            [now],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO accounts (
+                id, connection_id, owner_user_id, visibility, external_id, name, mask,
+                institution_name, account_type, currency, current_balance_cents, is_manual,
+                is_hidden, created_at, updated_at
+             ) VALUES (
+                'acct-1', NULL, 'u1', 'shared', 'ext-acct-1', 'Sapphire', '9012',
+                'Chase', 'credit', 'USD', -100000, 0, 0, ?1, ?1
+             )",
+            [now],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO categories (id, group_name, name) VALUES ('cat-dining', 'Food', 'Dining')",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO tags (id, name) VALUES ('tag-date', 'Date Night')",
+            [],
+        )
+        .unwrap();
+        db
+    }
+
+    #[test]
+    fn normalizes_merchants_and_scores_similarity() {
+        assert_eq!(normalize_merchant("SQ *BLUE BOTTLE COFFEE #402"), "blue bottle coffee");
+        assert_eq!(normalize_merchant("TST* OSTERIA MOZZA 90210"), "osteria mozza");
+        assert!(merchant_similarity("SQ *BLUE BOTTLE", "Blue Bottle Coffee SF") >= 0.75);
+        assert!(merchant_similarity("Osteria Mozza", "TST* OSTERIA MOZZA") >= 0.99);
+        assert!(merchant_similarity("Trader Joe's", "Netflix") < 0.3);
+    }
+
+    #[test]
+    fn pending_to_posted_with_tip_preserves_user_edits_and_splits() {
+        let db = setup_db_with_account();
+        let conn = db.conn();
+        let cfg = ReconcileConfig::default();
+
+        // 1. Insert pending restaurant charge ($80.00).
+        let pending_tx = ConnectorTransaction {
+            external_id: Some("pend-100".to_string()),
+            account_external_id: "ext-acct-1".to_string(),
+            posted_date: "2026-12-10".to_string(),
+            authorized_date: Some("2026-12-10".to_string()),
+            amount_cents: -8000,
+            currency: "USD".to_string(),
+            raw_name: "TST* OSTERIA MOZZA PENDING".to_string(),
+            merchant_name: "Osteria Mozza".to_string(),
+            is_pending: true,
+            category_hint: None,
+            notes: None,
+            tags: vec![],
+        };
+        let res1 = apply_reconciliation_to_db(conn, "acct-1", &[pending_tx], &[], &cfg).unwrap();
+        assert_eq!(res1.inserted, 1);
+
+        // 2. User edits category, notes, tags, locks category, and attaches a split child.
+        let tx_id: String = conn
+            .query_row("SELECT id FROM transactions WHERE external_id = 'pend-100'", [], |r| r.get(0))
+            .unwrap();
+        conn.execute(
+            "UPDATE transactions
+             SET category_id = 'cat-dining',
+                 notes = 'Anniversary dinner',
+                 is_reviewed = 1,
+                 user_locked_category = 1
+             WHERE id = ?1",
+            [&tx_id],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO transaction_tags (transaction_id, tag_id) VALUES (?1, 'tag-date')",
+            [&tx_id],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO transactions (
+                id, account_id, external_id, fingerprint, posted_date, amount_cents,
+                currency, raw_name, merchant_name, category_id, notes, is_pending,
+                is_reviewed, is_hidden, is_transfer, parent_transaction_id,
+                user_locked_category, created_at, updated_at
+             ) VALUES (
+                'split-child-1', 'acct-1', NULL, 'fp-split-1', '2026-12-10', -4000,
+                'USD', 'Split 1', 'Osteria Mozza', 'cat-dining', 'Half', 0,
+                1, 0, 0, ?1, 1, '2026-12-10T00:00:00Z', '2026-12-10T00:00:00Z'
+             )",
+            [&tx_id],
+        )
+        .unwrap();
+
+        // 3. Posted settlement arrives 2 days later with a NEW external_id and 20% tip ($96.00).
+        let posted_tx = ConnectorTransaction {
+            external_id: Some("post-999".to_string()),
+            account_external_id: "ext-acct-1".to_string(),
+            posted_date: "2026-12-12".to_string(),
+            authorized_date: Some("2026-12-10".to_string()),
+            amount_cents: -9600,
+            currency: "USD".to_string(),
+            raw_name: "OSTERIA MOZZA LOS ANGELES CA".to_string(),
+            merchant_name: "Osteria Mozza".to_string(),
+            is_pending: false,
+            category_hint: None,
+            notes: None,
+            tags: vec![],
+        };
+        let res2 = apply_reconciliation_to_db(conn, "acct-1", &[posted_tx], &[], &cfg).unwrap();
+        assert_eq!(res2.promoted_pending, 1);
+        assert_eq!(res2.inserted, 0);
+
+        // Verify single parent row promoted to posted, preserving all user edits & split child.
+        let parent_count: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM transactions WHERE parent_transaction_id IS NULL",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(parent_count, 1);
+
+        let (ext_id, amount, is_pending, cat_id, notes, locked): (
+            Option<String>,
+            i64,
+            i32,
+            Option<String>,
+            String,
+            i32,
+        ) = conn
+            .query_row(
+                "SELECT external_id, amount_cents, is_pending, category_id, notes, user_locked_category
+                 FROM transactions WHERE id = ?1",
+                [&tx_id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)),
+            )
+            .unwrap();
+
+        assert_eq!(ext_id.as_deref(), Some("post-999"));
+        assert_eq!(amount, -9600);
+        assert_eq!(is_pending, 0);
+        assert_eq!(cat_id.as_deref(), Some("cat-dining"));
+        assert_eq!(notes, "Anniversary dinner");
+        assert_eq!(locked, 1);
+
+        let tag_count: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM transaction_tags WHERE transaction_id = ?1",
+                [&tx_id],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(tag_count, 1);
+
+        let split_count: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM transactions WHERE parent_transaction_id = ?1",
+                [&tx_id],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(split_count, 1);
+    }
+
+    #[test]
+    fn cross_connector_and_csv_reimport_produce_zero_duplicates() {
+        let db = setup_db_with_account();
+        let conn = db.conn();
+        let cfg = ReconcileConfig::default();
+
+        // Synced from Plaid first
+        let plaid_tx = ConnectorTransaction {
+            external_id: Some("plaid-tx-1".to_string()),
+            account_external_id: "ext-acct-1".to_string(),
+            posted_date: "2026-12-05".to_string(),
+            authorized_date: None,
+            amount_cents: -6420,
+            currency: "USD".to_string(),
+            raw_name: "TRADER JOE'S #142 SAN FRANCISCO".to_string(),
+            merchant_name: "Trader Joe's".to_string(),
+            is_pending: false,
+            category_hint: None,
+            notes: None,
+            tags: vec![],
+        };
+        let r1 = apply_reconciliation_to_db(conn, "acct-1", &[plaid_tx], &[], &cfg).unwrap();
+        assert_eq!(r1.inserted, 1);
+
+        // User switches to SimpleFIN -> different external_id, slightly different raw_name
+        let simplefin_tx = ConnectorTransaction {
+            external_id: Some("sfin-98765".to_string()),
+            account_external_id: "ext-acct-1".to_string(),
+            posted_date: "2026-12-05".to_string(),
+            authorized_date: None,
+            amount_cents: -6420,
+            currency: "USD".to_string(),
+            raw_name: "TRADER JOE S #142".to_string(),
+            merchant_name: "Trader Joe's".to_string(),
+            is_pending: false,
+            category_hint: None,
+            notes: None,
+            tags: vec![],
+        };
+        let r2 = apply_reconciliation_to_db(conn, "acct-1", &[simplefin_tx], &[], &cfg).unwrap();
+        assert_eq!(r2.inserted, 0);
+        assert_eq!(r2.skipped_duplicates, 1);
+
+        // User also imports historical CSV -> external_id = None
+        let csv_tx = ConnectorTransaction {
+            external_id: None,
+            account_external_id: "ext-acct-1".to_string(),
+            posted_date: "2026-12-05".to_string(),
+            authorized_date: None,
+            amount_cents: -6420,
+            currency: "USD".to_string(),
+            raw_name: "TRADER JOES".to_string(),
+            merchant_name: "Trader Joe's".to_string(),
+            is_pending: false,
+            category_hint: Some("Groceries".to_string()),
+            notes: None,
+            tags: vec![],
+        };
+        let r3 = apply_reconciliation_to_db(conn, "acct-1", &[csv_tx], &[], &cfg).unwrap();
+        assert_eq!(r3.inserted, 0);
+        assert_eq!(r3.skipped_duplicates, 1);
+
+        let total: i64 = conn
+            .query_row("SELECT COUNT(*) FROM transactions", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(total, 1);
+    }
+}
