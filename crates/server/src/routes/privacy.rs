@@ -1,0 +1,260 @@
+//! Privacy ("What Left My Server" `network_log`, `local_only_mode` toggle),
+//! JSON/CSV data export, and `/api/v1/events` SSE stream.
+
+use crate::auth::AuthUser;
+use crate::db_helpers::{
+    load_all_categories, load_all_rules, load_visible_transactions, require_admin,
+    row_to_account, row_to_recurring, row_to_tag,
+};
+use crate::error::{ApiError, ApiResult};
+use crate::state::AppState;
+use axum::extract::{Query, State};
+use axum::http::header::{CONTENT_DISPOSITION, CONTENT_TYPE};
+use axum::http::HeaderMap;
+use axum::response::sse::{Event, KeepAlive, Sse};
+use axum::response::IntoResponse;
+use axum::routing::{get, patch};
+use axum::{Json, Router};
+use futures_util::stream::{self, Stream};
+use hearth_core::privacy::{NetworkLogFilter, NetworkLogger};
+use hearth_core::types::{NetworkLogEntry, NetworkPurpose, PrivacyScope};
+use serde::{Deserialize, Serialize};
+use std::convert::Infallible;
+use std::time::Duration;
+
+pub fn router() -> Router<AppState> {
+    Router::new()
+        .route("/privacy/network-log", get(list_network_log))
+        .route("/privacy/local-only", patch(set_local_only_mode))
+        .route("/export/json", get(export_json))
+        .route("/export/csv", get(export_csv))
+        .route("/events", get(sse_events))
+}
+
+#[derive(Debug, Deserialize)]
+struct NetworkLogQuery {
+    scope: Option<PrivacyScope>,
+    purpose: Option<NetworkPurpose>,
+    limit: Option<usize>,
+}
+
+async fn list_network_log(
+    State(state): State<AppState>,
+    AuthUser(_user): AuthUser,
+    Query(q): Query<NetworkLogQuery>,
+) -> ApiResult<Json<Vec<NetworkLogEntry>>> {
+    let db = state.lock_db()?;
+    let filter = NetworkLogFilter {
+        scope: q.scope,
+        purpose: q.purpose,
+        limit: q.limit,
+    };
+    let logs = NetworkLogger::list(db.conn(), &filter)?;
+    Ok(Json(logs))
+}
+
+#[derive(Debug, Deserialize)]
+struct SetLocalOnlyRequest {
+    local_only_mode: bool,
+}
+
+#[derive(Debug, Serialize)]
+struct SetLocalOnlyResponse {
+    local_only_mode: bool,
+}
+
+async fn set_local_only_mode(
+    State(state): State<AppState>,
+    AuthUser(user): AuthUser,
+    Json(req): Json<SetLocalOnlyRequest>,
+) -> ApiResult<Json<SetLocalOnlyResponse>> {
+    require_admin(&user)?;
+    {
+        let mut cfg = state
+            .config
+            .write()
+            .map_err(|_| ApiError::internal("config lock poisoned"))?;
+        cfg.privacy.local_only_mode = req.local_only_mode;
+    }
+    state.rebuild_ai_providers()?;
+    state.emit_event(
+        "privacy_updated",
+        serde_json::json!({ "local_only_mode": req.local_only_mode }),
+    );
+    Ok(Json(SetLocalOnlyResponse {
+        local_only_mode: req.local_only_mode,
+    }))
+}
+
+async fn export_json(
+    State(state): State<AppState>,
+    AuthUser(user): AuthUser,
+) -> ApiResult<impl IntoResponse> {
+    let payload = {
+        let db = state.lock_db()?;
+        let conn = db.conn();
+
+        let mut acct_stmt = conn.prepare(
+            "SELECT id, connection_id, owner_user_id, visibility, external_id, name, mask,
+                    institution_name, account_type, account_subtype, currency,
+                    current_balance_cents, available_balance_cents, is_manual, is_hidden,
+                    created_at, updated_at
+             FROM accounts
+             WHERE visibility = 'shared' OR owner_user_id = ?1",
+        )?;
+        let accounts = acct_stmt
+            .query_map([&user.id], row_to_account)?
+            .collect::<Result<Vec<_>, _>>()?;
+
+        let categories = load_all_categories(conn)?;
+        let mut tag_stmt = conn.prepare("SELECT id, name, color FROM tags ORDER BY name ASC")?;
+        let tags = tag_stmt
+            .query_map([], row_to_tag)?
+            .collect::<Result<Vec<_>, _>>()?;
+        let transactions = load_visible_transactions(conn, &user.id)?;
+        let rules = load_all_rules(conn)?;
+        let mut rec_stmt = conn.prepare(
+            "SELECT r.id, r.merchant_name, r.category_id, r.account_id, r.cadence,
+                    r.expected_amount_cents, r.last_amount_cents, r.next_expected_date,
+                    r.status, r.price_change_pct, r.created_at, r.updated_at
+             FROM recurring_series r
+             LEFT JOIN accounts a ON a.id = r.account_id
+             WHERE r.account_id IS NULL OR a.visibility = 'shared' OR a.owner_user_id = ?1",
+        )?;
+        let recurring = rec_stmt
+            .query_map([&user.id], row_to_recurring)?
+            .collect::<Result<Vec<_>, _>>()?;
+
+        serde_json::to_string_pretty(&serde_json::json!({
+            "exported_at": chrono::Utc::now().to_rfc3339(),
+            "user": user,
+            "accounts": accounts,
+            "categories": categories,
+            "tags": tags,
+            "transactions": transactions,
+            "rules": rules,
+            "recurring": recurring,
+        }))?
+    };
+
+    let mut headers = HeaderMap::new();
+    headers.insert(CONTENT_TYPE, "application/json; charset=utf-8".parse().unwrap());
+    headers.insert(
+        CONTENT_DISPOSITION,
+        "attachment; filename=\"hearth-export.json\"".parse().unwrap(),
+    );
+    Ok((headers, payload))
+}
+
+async fn export_csv(
+    State(state): State<AppState>,
+    AuthUser(user): AuthUser,
+) -> ApiResult<impl IntoResponse> {
+    let csv_body = {
+        let db = state.lock_db()?;
+        let conn = db.conn();
+        let categories = load_all_categories(conn)?;
+        let cat_map: std::collections::HashMap<String, String> = categories
+            .into_iter()
+            .map(|c| (c.id, c.name))
+            .collect();
+
+        let mut acct_stmt = conn.prepare(
+            "SELECT id, name FROM accounts WHERE visibility = 'shared' OR owner_user_id = ?1",
+        )?;
+        let acct_map: std::collections::HashMap<String, String> = acct_stmt
+            .query_map([&user.id], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+            })?
+            .collect::<Result<std::collections::HashMap<_, _>, _>>()?;
+
+        let txs = load_visible_transactions(conn, &user.id)?;
+
+        let mut wtr = csv::Writer::from_writer(Vec::new());
+        wtr.write_record([
+            "Date",
+            "Merchant",
+            "Category",
+            "Account",
+            "Original Statement",
+            "Notes",
+            "Amount",
+            "Pending",
+            "Reviewed",
+        ])
+        .map_err(|e| ApiError::internal(format!("csv header error: {e}")))?;
+
+        for tx in txs {
+            if tx.is_hidden {
+                continue;
+            }
+            let cat_name = tx
+                .category_id
+                .as_deref()
+                .and_then(|id| cat_map.get(id))
+                .cloned()
+                .unwrap_or_default();
+            let acct_name = acct_map
+                .get(&tx.account_id)
+                .cloned()
+                .unwrap_or_else(|| tx.account_id.clone());
+            let sign = if tx.amount_cents < 0 { "-" } else { "" };
+            let abs = tx.amount_cents.unsigned_abs();
+            let amount_str = format!("{sign}{}.{:02}", abs / 100, abs % 100);
+
+            wtr.write_record([
+                tx.posted_date.as_str(),
+                tx.merchant_name.as_str(),
+                cat_name.as_str(),
+                acct_name.as_str(),
+                tx.raw_name.as_str(),
+                tx.notes.as_str(),
+                amount_str.as_str(),
+                if tx.is_pending { "true" } else { "false" },
+                if tx.is_reviewed { "true" } else { "false" },
+            ])
+            .map_err(|e| ApiError::internal(format!("csv write error: {e}")))?;
+        }
+
+        let bytes = wtr
+            .into_inner()
+            .map_err(|e| ApiError::internal(format!("csv flush error: {e}")))?;
+        String::from_utf8(bytes)
+            .map_err(|e| ApiError::internal(format!("csv utf8 error: {e}")))?
+    };
+
+    let mut headers = HeaderMap::new();
+    headers.insert(CONTENT_TYPE, "text/csv; charset=utf-8".parse().unwrap());
+    headers.insert(
+        CONTENT_DISPOSITION,
+        "attachment; filename=\"hearth-transactions.csv\""
+            .parse()
+            .unwrap(),
+    );
+    Ok((headers, csv_body))
+}
+
+async fn sse_events(
+    State(state): State<AppState>,
+    AuthUser(_user): AuthUser,
+) -> Sse<impl Stream<Item = Result<Event, Infallible>>> {
+    let rx = state.events_tx.subscribe();
+    let stream = stream::unfold(rx, |mut rx| async move {
+        loop {
+            match rx.recv().await {
+                Ok(ev) => {
+                    let payload =
+                        serde_json::to_string(&ev.data).unwrap_or_else(|_| "{}".to_string());
+                    return Some((Ok(Event::default().event(ev.event).data(payload)), rx));
+                }
+                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                Err(tokio::sync::broadcast::error::RecvError::Closed) => return None,
+            }
+        }
+    });
+    Sse::new(stream).keep_alive(
+        KeepAlive::new()
+            .interval(Duration::from_secs(15))
+            .text("keep-alive"),
+    )
+}

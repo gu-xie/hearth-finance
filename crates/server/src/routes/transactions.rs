@@ -1,0 +1,833 @@
+//! Transactions listing (FTS5 + structured query parser), triage updates,
+//! sum-validated splits, bulk edits, and `POST /api/v1/undo` via `op_log`.
+
+use crate::auth::AuthUser;
+use crate::db_helpers::{
+    attach_tags_to_transactions, is_account_visible, load_visible_transaction_by_id,
+    record_op_log, row_to_transaction,
+};
+use crate::error::{ApiError, ApiResult};
+use crate::state::AppState;
+use axum::extract::{Path, Query, State};
+use axum::routing::{get, patch, post};
+use axum::{Json, Router};
+use chrono::Utc;
+use hearth_connectors::reconcile::compute_fingerprint;
+use hearth_core::types::{Transaction, TransactionSplitInput};
+use rusqlite::{Connection, OptionalExtension};
+use serde::{Deserialize, Serialize};
+use uuid::Uuid;
+
+pub fn router() -> Router<AppState> {
+    Router::new()
+        .route("/transactions", get(list_transactions).post(create_transaction))
+        .route("/transactions/bulk", post(bulk_update_transactions))
+        .route(
+            "/transactions/{id}",
+            patch(update_transaction).delete(delete_transaction),
+        )
+        .route("/transactions/{id}/split", post(split_transaction))
+        .route("/undo", post(undo_last_operation))
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct ListTransactionsQuery {
+    q: Option<String>,
+    unreviewed_only: Option<bool>,
+    account_id: Option<String>,
+    category_id: Option<String>,
+    limit: Option<usize>,
+    offset: Option<usize>,
+}
+
+#[derive(Debug, Default)]
+struct ParsedSearch {
+    fts_terms: Vec<String>,
+    amount_min_abs_cents: Option<i64>,
+    amount_max_abs_cents: Option<i64>,
+    category_filter: Option<String>,
+    account_filter: Option<String>,
+    tag_filter: Option<String>,
+    is_unreviewed: Option<bool>,
+    is_pending: Option<bool>,
+    is_hidden: Option<bool>,
+    is_transfer: Option<bool>,
+}
+
+fn parse_dollars_to_cents(s: &str) -> Option<i64> {
+    let trimmed = s.trim().trim_start_matches('$');
+    let f: f64 = trimmed.parse().ok()?;
+    Some((f.abs() * 100.0).round() as i64)
+}
+
+fn tokenize_query(input: &str) -> Vec<String> {
+    let mut tokens = Vec::new();
+    let mut cur = String::new();
+    let mut in_quotes = false;
+    for ch in input.chars() {
+        match ch {
+            '"' => in_quotes = !in_quotes,
+            c if c.is_whitespace() && !in_quotes => {
+                if !cur.is_empty() {
+                    tokens.push(std::mem::take(&mut cur));
+                }
+            }
+            c => cur.push(c),
+        }
+    }
+    if !cur.is_empty() {
+        tokens.push(cur);
+    }
+    tokens
+}
+
+fn parse_search_query(raw: &str) -> ParsedSearch {
+    let mut parsed = ParsedSearch::default();
+    for token in tokenize_query(raw) {
+        let lower = token.to_ascii_lowercase();
+        if let Some(rest) = lower.strip_prefix("amount:") {
+            if let Some(v) = rest.strip_prefix(">=") {
+                parsed.amount_min_abs_cents = parse_dollars_to_cents(v);
+            } else if let Some(v) = rest.strip_prefix('>') {
+                parsed.amount_min_abs_cents = parse_dollars_to_cents(v).map(|c| c + 1);
+            } else if let Some(v) = rest.strip_prefix("<=") {
+                parsed.amount_max_abs_cents = parse_dollars_to_cents(v);
+            } else if let Some(v) = rest.strip_prefix('<') {
+                parsed.amount_max_abs_cents = parse_dollars_to_cents(v).map(|c| c.saturating_sub(1));
+            } else if let Some(c) = parse_dollars_to_cents(rest) {
+                parsed.amount_min_abs_cents = Some(c);
+                parsed.amount_max_abs_cents = Some(c);
+            }
+        } else if let Some(rest) = lower.strip_prefix("category:") {
+            if !rest.is_empty() {
+                parsed.category_filter = Some(rest.to_string());
+            }
+        } else if let Some(rest) = lower.strip_prefix("account:") {
+            if !rest.is_empty() {
+                parsed.account_filter = Some(rest.to_string());
+            }
+        } else if let Some(rest) = lower.strip_prefix("tag:") {
+            if !rest.is_empty() {
+                parsed.tag_filter = Some(rest.to_string());
+            }
+        } else if let Some(rest) = lower.strip_prefix("is:") {
+            match rest {
+                "unreviewed" => parsed.is_unreviewed = Some(true),
+                "reviewed" => parsed.is_unreviewed = Some(false),
+                "pending" => parsed.is_pending = Some(true),
+                "posted" => parsed.is_pending = Some(false),
+                "hidden" => parsed.is_hidden = Some(true),
+                "transfer" => parsed.is_transfer = Some(true),
+                _ => {}
+            }
+        } else {
+            let cleaned: String = token
+                .chars()
+                .filter(|c| c.is_alphanumeric() || matches!(c, ' ' | '-' | '_'))
+                .collect();
+            if !cleaned.trim().is_empty() {
+                parsed.fts_terms.push(cleaned);
+            }
+        }
+    }
+    parsed
+}
+
+async fn list_transactions(
+    State(state): State<AppState>,
+    AuthUser(user): AuthUser,
+    Query(q): Query<ListTransactionsQuery>,
+) -> ApiResult<Json<Vec<Transaction>>> {
+    let parsed = q
+        .q
+        .as_deref()
+        .map(parse_search_query)
+        .unwrap_or_default();
+
+    let mut sql = String::from(
+        "SELECT t.id, t.account_id, t.external_id, t.fingerprint, t.posted_date,
+                t.authorized_date, t.amount_cents, t.currency, t.raw_name, t.merchant_name,
+                t.category_id, t.notes, t.is_pending, t.is_reviewed, t.is_hidden,
+                t.is_transfer, t.transfer_pair_id, t.parent_transaction_id,
+                t.ai_confidence, t.ai_provider_id, t.ai_suggested_category_id,
+                t.user_locked_category, t.created_at, t.updated_at
+         FROM transactions t
+         JOIN accounts a ON a.id = t.account_id
+         LEFT JOIN categories c ON c.id = t.category_id",
+    );
+
+    if !parsed.fts_terms.is_empty() {
+        sql.push_str(" JOIN transactions_fts f ON t.rowid = f.rowid");
+    }
+
+    sql.push_str(" WHERE (a.visibility = 'shared' OR a.owner_user_id = ?)");
+    let mut params: Vec<rusqlite::types::Value> = vec![user.id.clone().into()];
+
+    if !parsed.fts_terms.is_empty() {
+        // Quote each token with prefix wildcard for safe FTS5 matching.
+        let fts_query = parsed
+            .fts_terms
+            .iter()
+            .map(|term| format!("\"{}\"*", term.replace('"', "")))
+            .collect::<Vec<_>>()
+            .join(" ");
+        sql.push_str(" AND transactions_fts MATCH ?");
+        params.push(fts_query.into());
+    }
+
+    if q.unreviewed_only == Some(true) || parsed.is_unreviewed == Some(true) {
+        sql.push_str(" AND t.is_reviewed = 0");
+    } else if parsed.is_unreviewed == Some(false) {
+        sql.push_str(" AND t.is_reviewed = 1");
+    }
+
+    if let Some(pending) = parsed.is_pending {
+        sql.push_str(" AND t.is_pending = ?");
+        params.push(i64::from(pending).into());
+    }
+
+    if let Some(hidden) = parsed.is_hidden {
+        sql.push_str(" AND t.is_hidden = ?");
+        params.push(i64::from(hidden).into());
+    } else {
+        // By default, exclude split-parent hidden rows unless explicitly searching `is:hidden`.
+        sql.push_str(" AND t.is_hidden = 0");
+    }
+
+    if let Some(xfer) = parsed.is_transfer {
+        sql.push_str(" AND t.is_transfer = ?");
+        params.push(i64::from(xfer).into());
+    }
+
+    if let Some(acct_id) = q.account_id.as_deref().filter(|s| !s.is_empty()) {
+        sql.push_str(" AND t.account_id = ?");
+        params.push(acct_id.to_string().into());
+    }
+
+    if let Some(cat_id) = q.category_id.as_deref().filter(|s| !s.is_empty()) {
+        sql.push_str(" AND t.category_id = ?");
+        params.push(cat_id.to_string().into());
+    }
+
+    if let Some(min_c) = parsed.amount_min_abs_cents {
+        sql.push_str(" AND ABS(t.amount_cents) >= ?");
+        params.push(min_c.into());
+    }
+    if let Some(max_c) = parsed.amount_max_abs_cents {
+        sql.push_str(" AND ABS(t.amount_cents) <= ?");
+        params.push(max_c.into());
+    }
+
+    if let Some(cat_f) = parsed.category_filter {
+        sql.push_str(" AND (lower(COALESCE(c.name, '')) LIKE ? OR lower(COALESCE(t.category_id, '')) = ?)");
+        params.push(format!("%{cat_f}%").into());
+        params.push(cat_f.into());
+    }
+
+    if let Some(acct_f) = parsed.account_filter {
+        sql.push_str(" AND (lower(a.name) LIKE ? OR lower(a.institution_name) LIKE ? OR a.id = ?)");
+        params.push(format!("%{acct_f}%").into());
+        params.push(format!("%{acct_f}%").into());
+        params.push(acct_f.into());
+    }
+
+    if let Some(tag_f) = parsed.tag_filter {
+        sql.push_str(
+            " AND EXISTS (
+                SELECT 1 FROM transaction_tags tt
+                JOIN tags tg ON tg.id = tt.tag_id
+                WHERE tt.transaction_id = t.id AND lower(tg.name) LIKE ?
+            )",
+        );
+        params.push(format!("%{tag_f}%").into());
+    }
+
+    sql.push_str(" ORDER BY t.posted_date DESC, t.created_at DESC");
+
+    if let Some(limit) = q.limit {
+        sql.push_str(" LIMIT ?");
+        params.push((limit.min(2000) as i64).into());
+        if let Some(offset) = q.offset {
+            sql.push_str(" OFFSET ?");
+            params.push((offset as i64).into());
+        }
+    }
+
+    let db = state.lock_db()?;
+    let mut stmt = db.conn().prepare(&sql)?;
+    let mut txs = stmt
+        .query_map(rusqlite::params_from_iter(params.iter()), row_to_transaction)?
+        .collect::<Result<Vec<_>, _>>()?;
+    attach_tags_to_transactions(db.conn(), &mut txs)?;
+
+    Ok(Json(txs))
+}
+
+#[derive(Debug, Deserialize)]
+struct CreateTransactionRequest {
+    account_id: String,
+    posted_date: String,
+    amount_cents: i64,
+    merchant_name: String,
+    raw_name: Option<String>,
+    category_id: Option<String>,
+    #[serde(default)]
+    notes: String,
+    #[serde(default)]
+    is_pending: bool,
+    #[serde(default)]
+    is_reviewed: bool,
+    #[serde(default)]
+    tag_ids: Vec<String>,
+}
+
+async fn create_transaction(
+    State(state): State<AppState>,
+    AuthUser(user): AuthUser,
+    Json(req): Json<CreateTransactionRequest>,
+) -> ApiResult<Json<Transaction>> {
+    let merchant_name = req.merchant_name.trim().to_string();
+    if merchant_name.is_empty() {
+        return Err(ApiError::bad_request("merchant_name is required"));
+    }
+
+    let db = state.lock_db()?;
+    if !is_account_visible(db.conn(), &req.account_id, &user.id)? {
+        return Err(ApiError::not_found(format!(
+            "account '{}' not found",
+            req.account_id
+        )));
+    }
+
+    let now = Utc::now().to_rfc3339();
+    let raw_name = req.raw_name.unwrap_or_else(|| merchant_name.clone());
+    let fingerprint = compute_fingerprint(
+        &req.account_id,
+        &req.posted_date,
+        req.amount_cents,
+        &merchant_name,
+    );
+    let tx = Transaction {
+        id: format!("tx-{}", Uuid::new_v4()),
+        account_id: req.account_id,
+        external_id: None,
+        fingerprint,
+        posted_date: req.posted_date,
+        authorized_date: None,
+        amount_cents: req.amount_cents,
+        currency: "USD".to_string(),
+        raw_name,
+        merchant_name,
+        category_id: req.category_id.clone(),
+        notes: req.notes,
+        is_pending: req.is_pending,
+        is_reviewed: req.is_reviewed,
+        is_hidden: false,
+        is_transfer: false,
+        transfer_pair_id: None,
+        parent_transaction_id: None,
+        ai_confidence: None,
+        ai_provider_id: None,
+        ai_suggested_category_id: None,
+        user_locked_category: req.category_id.is_some(),
+        tag_ids: req.tag_ids.clone(),
+        created_at: now.clone(),
+        updated_at: now,
+    };
+
+    insert_transaction_row(db.conn(), &tx)?;
+    record_op_log(
+        db.conn(),
+        &user.id,
+        "transaction",
+        &tx.id,
+        "create",
+        None,
+        Some(serde_json::to_string(&tx)?),
+    )?;
+
+    Ok(Json(tx))
+}
+
+#[derive(Debug, Deserialize)]
+struct UpdateTransactionRequest {
+    category_id: Option<Option<String>>,
+    merchant_name: Option<String>,
+    notes: Option<String>,
+    is_reviewed: Option<bool>,
+    is_hidden: Option<bool>,
+    tag_ids: Option<Vec<String>>,
+    user_locked_category: Option<bool>,
+}
+
+async fn update_transaction(
+    State(state): State<AppState>,
+    AuthUser(user): AuthUser,
+    Path(id): Path<String>,
+    Json(req): Json<UpdateTransactionRequest>,
+) -> ApiResult<Json<Transaction>> {
+    let updated = {
+        let db = state.lock_db()?;
+        let before = load_visible_transaction_by_id(db.conn(), &id, &user.id)?
+            .ok_or_else(|| ApiError::not_found(format!("transaction '{id}' not found")))?;
+
+        let mut after = before.clone();
+        if let Some(cat_opt) = req.category_id {
+            after.category_id = cat_opt;
+            if req.user_locked_category.is_none() {
+                after.user_locked_category = after.category_id.is_some();
+            }
+        }
+        if let Some(locked) = req.user_locked_category {
+            after.user_locked_category = locked;
+        }
+        if let Some(merchant) = req.merchant_name {
+            let trimmed = merchant.trim().to_string();
+            if !trimmed.is_empty() {
+                after.merchant_name = trimmed;
+            }
+        }
+        if let Some(notes) = req.notes {
+            after.notes = notes;
+        }
+        if let Some(reviewed) = req.is_reviewed {
+            after.is_reviewed = reviewed;
+        }
+        if let Some(hidden) = req.is_hidden {
+            after.is_hidden = hidden;
+        }
+        if let Some(tags) = req.tag_ids {
+            after.tag_ids = tags;
+        }
+        after.updated_at = Utc::now().to_rfc3339();
+
+        db.conn().execute(
+            "UPDATE transactions
+             SET category_id = ?1, merchant_name = ?2, notes = ?3,
+                 is_reviewed = ?4, is_hidden = ?5, user_locked_category = ?6,
+                 updated_at = ?7
+             WHERE id = ?8",
+            rusqlite::params![
+                after.category_id,
+                after.merchant_name,
+                after.notes,
+                i32::from(after.is_reviewed),
+                i32::from(after.is_hidden),
+                i32::from(after.user_locked_category),
+                after.updated_at,
+                after.id,
+            ],
+        )?;
+
+        replace_transaction_tags(db.conn(), &after.id, &after.tag_ids)?;
+
+        record_op_log(
+            db.conn(),
+            &user.id,
+            "transaction",
+            &after.id,
+            "update",
+            Some(serde_json::to_string(&before)?),
+            Some(serde_json::to_string(&after)?),
+        )?;
+
+        after
+    };
+
+    state.emit_event(
+        "transaction_updated",
+        serde_json::json!({ "id": updated.id, "is_reviewed": updated.is_reviewed }),
+    );
+    Ok(Json(updated))
+}
+
+async fn delete_transaction(
+    State(state): State<AppState>,
+    AuthUser(user): AuthUser,
+    Path(id): Path<String>,
+) -> ApiResult<Json<serde_json::Value>> {
+    let db = state.lock_db()?;
+    let before = load_visible_transaction_by_id(db.conn(), &id, &user.id)?
+        .ok_or_else(|| ApiError::not_found(format!("transaction '{id}' not found")))?;
+
+    db.conn()
+        .execute("DELETE FROM transactions WHERE id = ?1", [&id])?;
+    record_op_log(
+        db.conn(),
+        &user.id,
+        "transaction",
+        &id,
+        "delete",
+        Some(serde_json::to_string(&before)?),
+        None,
+    )?;
+
+    Ok(Json(serde_json::json!({ "deleted": true, "id": id })))
+}
+
+#[derive(Debug, Deserialize)]
+struct SplitTransactionRequest {
+    splits: Vec<TransactionSplitInput>,
+}
+
+async fn split_transaction(
+    State(state): State<AppState>,
+    AuthUser(user): AuthUser,
+    Path(id): Path<String>,
+    Json(req): Json<SplitTransactionRequest>,
+) -> ApiResult<Json<Vec<Transaction>>> {
+    if req.splits.len() < 2 {
+        return Err(ApiError::bad_request(
+            "at least 2 split rows are required",
+        ));
+    }
+
+    let db = state.lock_db()?;
+    let parent = load_visible_transaction_by_id(db.conn(), &id, &user.id)?
+        .ok_or_else(|| ApiError::not_found(format!("transaction '{id}' not found")))?;
+
+    let split_sum: i64 = req.splits.iter().map(|s| s.amount_cents).sum();
+    if split_sum != parent.amount_cents {
+        return Err(ApiError::bad_request(format!(
+            "split amounts ({split_sum}) must sum exactly to parent amount ({})",
+            parent.amount_cents
+        )));
+    }
+
+    let now = Utc::now().to_rfc3339();
+    let mut children = Vec::with_capacity(req.splits.len());
+
+    // Hide & mark parent reviewed; insert child splits.
+    db.conn().execute(
+        "UPDATE transactions SET is_hidden = 1, is_reviewed = 1, updated_at = ?1 WHERE id = ?2",
+        rusqlite::params![now, parent.id],
+    )?;
+
+    for (idx, sp) in req.splits.iter().enumerate() {
+        let merchant = sp
+            .merchant_name
+            .clone()
+            .filter(|m| !m.trim().is_empty())
+            .unwrap_or_else(|| parent.merchant_name.clone());
+        let child = Transaction {
+            id: format!("tx-{}", Uuid::new_v4()),
+            account_id: parent.account_id.clone(),
+            external_id: None,
+            fingerprint: format!("{}-split-{idx}", parent.fingerprint),
+            posted_date: parent.posted_date.clone(),
+            authorized_date: parent.authorized_date.clone(),
+            amount_cents: sp.amount_cents,
+            currency: parent.currency.clone(),
+            raw_name: parent.raw_name.clone(),
+            merchant_name: merchant,
+            category_id: sp.category_id.clone(),
+            notes: sp.notes.clone().unwrap_or_else(|| parent.notes.clone()),
+            is_pending: parent.is_pending,
+            is_reviewed: true,
+            is_hidden: false,
+            is_transfer: parent.is_transfer,
+            transfer_pair_id: None,
+            parent_transaction_id: Some(parent.id.clone()),
+            ai_confidence: None,
+            ai_provider_id: None,
+            ai_suggested_category_id: None,
+            user_locked_category: sp.category_id.is_some(),
+            tag_ids: sp.tag_ids.clone(),
+            created_at: now.clone(),
+            updated_at: now.clone(),
+        };
+        insert_transaction_row(db.conn(), &child)?;
+        children.push(child);
+    }
+
+    let child_ids: Vec<String> = children.iter().map(|c| c.id.clone()).collect();
+    record_op_log(
+        db.conn(),
+        &user.id,
+        "transaction",
+        &parent.id,
+        "split",
+        Some(serde_json::to_string(&parent)?),
+        Some(serde_json::to_string(&child_ids)?),
+    )?;
+
+    Ok(Json(children))
+}
+
+#[derive(Debug, Deserialize)]
+struct BulkUpdateRequest {
+    ids: Vec<String>,
+    is_reviewed: Option<bool>,
+    category_id: Option<Option<String>>,
+    tag_ids: Option<Vec<String>>,
+}
+
+async fn bulk_update_transactions(
+    State(state): State<AppState>,
+    AuthUser(user): AuthUser,
+    Json(req): Json<BulkUpdateRequest>,
+) -> ApiResult<Json<usize>> {
+    if req.ids.is_empty() {
+        return Ok(Json(0));
+    }
+
+    let db = state.lock_db()?;
+    let now = Utc::now().to_rfc3339();
+    let mut before_list: Vec<Transaction> = Vec::new();
+
+    for id in &req.ids {
+        let Some(before) = load_visible_transaction_by_id(db.conn(), id, &user.id)? else {
+            continue;
+        };
+        let mut after = before.clone();
+        if let Some(reviewed) = req.is_reviewed {
+            after.is_reviewed = reviewed;
+        }
+        if let Some(ref cat_opt) = req.category_id {
+            after.category_id = cat_opt.clone();
+            after.user_locked_category = after.category_id.is_some();
+        }
+        if let Some(ref tags) = req.tag_ids {
+            after.tag_ids = tags.clone();
+        }
+
+        db.conn().execute(
+            "UPDATE transactions
+             SET is_reviewed = ?1, category_id = ?2, user_locked_category = ?3, updated_at = ?4
+             WHERE id = ?5",
+            rusqlite::params![
+                i32::from(after.is_reviewed),
+                after.category_id,
+                i32::from(after.user_locked_category),
+                now,
+                after.id,
+            ],
+        )?;
+        if req.tag_ids.is_some() {
+            replace_transaction_tags(db.conn(), &after.id, &after.tag_ids)?;
+        }
+        before_list.push(before);
+    }
+
+    let count = before_list.len();
+    if count > 0 {
+        record_op_log(
+            db.conn(),
+            &user.id,
+            "transaction",
+            "bulk",
+            "bulk_update",
+            Some(serde_json::to_string(&before_list)?),
+            None,
+        )?;
+    }
+
+    Ok(Json(count))
+}
+
+#[derive(Debug, Serialize)]
+pub struct UndoResponse {
+    pub undone: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+}
+
+async fn undo_last_operation(
+    State(state): State<AppState>,
+    AuthUser(user): AuthUser,
+) -> ApiResult<Json<UndoResponse>> {
+    let db = state.lock_db()?;
+    let conn = db.conn();
+
+    struct OpLogRow {
+        id: String,
+        entity_type: String,
+        entity_id: String,
+        op_kind: String,
+        before_json: Option<String>,
+        after_json: Option<String>,
+    }
+
+    let row: Option<OpLogRow> = conn
+        .query_row(
+            "SELECT id, entity_type, entity_id, op_kind, before_json, after_json
+             FROM op_log
+             WHERE user_id = ?1 AND undone_at IS NULL
+             ORDER BY created_at DESC, rowid DESC
+             LIMIT 1",
+            [&user.id],
+            |r| {
+                Ok(OpLogRow {
+                    id: r.get(0)?,
+                    entity_type: r.get(1)?,
+                    entity_id: r.get(2)?,
+                    op_kind: r.get(3)?,
+                    before_json: r.get(4)?,
+                    after_json: r.get(5)?,
+                })
+            },
+        )
+        .optional()?;
+
+    let Some(OpLogRow {
+        id: op_id,
+        entity_type,
+        entity_id,
+        op_kind,
+        before_json,
+        after_json,
+    }) = row
+    else {
+        return Ok(Json(UndoResponse {
+            undone: false,
+            description: None,
+        }));
+    };
+
+    let description = match (entity_type.as_str(), op_kind.as_str()) {
+        ("transaction", "update") => {
+            if let Some(raw) = before_json {
+                let prev: Transaction = serde_json::from_str(&raw)?;
+                restore_transaction_fields(conn, &prev)?;
+                format!("Reverted edit on {}", prev.merchant_name)
+            } else {
+                "Reverted transaction edit".to_string()
+            }
+        }
+        ("transaction", "bulk_update") | ("transaction", "rule_apply") => {
+            if let Some(raw) = before_json {
+                let prev_list: Vec<Transaction> = serde_json::from_str(&raw)?;
+                let n = prev_list.len();
+                for prev in &prev_list {
+                    restore_transaction_fields(conn, prev)?;
+                }
+                format!("Reverted bulk update on {n} transactions")
+            } else {
+                "Reverted bulk update".to_string()
+            }
+        }
+        ("transaction", "split") => {
+            if let Some(raw_children) = after_json {
+                if let Ok(child_ids) = serde_json::from_str::<Vec<String>>(&raw_children) {
+                    for cid in child_ids {
+                        conn.execute("DELETE FROM transactions WHERE id = ?1", [&cid])?;
+                    }
+                }
+            }
+            if let Some(raw_parent) = before_json {
+                let parent: Transaction = serde_json::from_str(&raw_parent)?;
+                restore_transaction_fields(conn, &parent)?;
+                format!("Reverted split on {}", parent.merchant_name)
+            } else {
+                "Reverted transaction split".to_string()
+            }
+        }
+        ("transaction", "create") => {
+            conn.execute("DELETE FROM transactions WHERE id = ?1", [&entity_id])?;
+            "Deleted newly created transaction".to_string()
+        }
+        ("transaction", "delete") => {
+            if let Some(raw) = before_json {
+                let prev: Transaction = serde_json::from_str(&raw)?;
+                insert_transaction_row(conn, &prev)?;
+                format!("Restored deleted transaction {}", prev.merchant_name)
+            } else {
+                "Restored deleted transaction".to_string()
+            }
+        }
+        _ => format!("Undid {op_kind} on {entity_type}"),
+    };
+
+    let now = Utc::now().to_rfc3339();
+    conn.execute(
+        "UPDATE op_log SET undone_at = ?1 WHERE id = ?2",
+        rusqlite::params![now, op_id],
+    )?;
+
+    Ok(Json(UndoResponse {
+        undone: true,
+        description: Some(description),
+    }))
+}
+
+fn replace_transaction_tags(conn: &Connection, tx_id: &str, tag_ids: &[String]) -> ApiResult<()> {
+    conn.execute(
+        "DELETE FROM transaction_tags WHERE transaction_id = ?1",
+        [tx_id],
+    )?;
+    for tag_id in tag_ids {
+        conn.execute(
+            "INSERT OR IGNORE INTO transaction_tags (transaction_id, tag_id) VALUES (?1, ?2)",
+            rusqlite::params![tx_id, tag_id],
+        )?;
+    }
+    Ok(())
+}
+
+fn restore_transaction_fields(conn: &Connection, tx: &Transaction) -> ApiResult<()> {
+    conn.execute(
+        "UPDATE transactions
+         SET category_id = ?1, merchant_name = ?2, notes = ?3,
+             is_reviewed = ?4, is_hidden = ?5, user_locked_category = ?6,
+             updated_at = ?7
+         WHERE id = ?8",
+        rusqlite::params![
+            tx.category_id,
+            tx.merchant_name,
+            tx.notes,
+            i32::from(tx.is_reviewed),
+            i32::from(tx.is_hidden),
+            i32::from(tx.user_locked_category),
+            Utc::now().to_rfc3339(),
+            tx.id,
+        ],
+    )?;
+    replace_transaction_tags(conn, &tx.id, &tx.tag_ids)?;
+    Ok(())
+}
+
+fn insert_transaction_row(conn: &Connection, tx: &Transaction) -> ApiResult<()> {
+    conn.execute(
+        "INSERT INTO transactions (
+            id, account_id, external_id, fingerprint, posted_date, authorized_date,
+            amount_cents, currency, raw_name, merchant_name, category_id, notes,
+            is_pending, is_reviewed, is_hidden, is_transfer, transfer_pair_id,
+            parent_transaction_id, ai_confidence, ai_provider_id,
+            ai_suggested_category_id, user_locked_category, created_at, updated_at
+         ) VALUES (
+            ?1, ?2, ?3, ?4, ?5, ?6,
+            ?7, ?8, ?9, ?10, ?11, ?12,
+            ?13, ?14, ?15, ?16, ?17,
+            ?18, ?19, ?20,
+            ?21, ?22, ?23, ?24
+         )",
+        rusqlite::params![
+            tx.id,
+            tx.account_id,
+            tx.external_id,
+            tx.fingerprint,
+            tx.posted_date,
+            tx.authorized_date,
+            tx.amount_cents,
+            tx.currency,
+            tx.raw_name,
+            tx.merchant_name,
+            tx.category_id,
+            tx.notes,
+            i32::from(tx.is_pending),
+            i32::from(tx.is_reviewed),
+            i32::from(tx.is_hidden),
+            i32::from(tx.is_transfer),
+            tx.transfer_pair_id,
+            tx.parent_transaction_id,
+            tx.ai_confidence,
+            tx.ai_provider_id,
+            tx.ai_suggested_category_id,
+            i32::from(tx.user_locked_category),
+            tx.created_at,
+            tx.updated_at,
+        ],
+    )?;
+    replace_transaction_tags(conn, &tx.id, &tx.tag_ids)?;
+    Ok(())
+}
