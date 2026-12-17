@@ -8,7 +8,7 @@ import type { AppEnv } from "./routes/auth";
 import { createAuthRouter, requireSession } from "./routes/auth";
 import { createCloudAiRouter, type UpstreamFetch } from "./routes/cloudAi";
 import { createHouseholdRouter } from "./routes/household";
-import { isVaultProxiedPath, vaultProxyHandler } from "./routes/vaultProxy";
+import { createVaultProxyHandler, isVaultProxiedPath, type CloudVaultFetch } from "./routes/vaultProxy";
 import { createVaultsRouter, createVaultTunnelRouter } from "./routes/vaults";
 import { createWaitlistRouter } from "./routes/waitlist";
 import { csrfOriginMiddleware, securityHeadersMiddleware } from "./security";
@@ -29,6 +29,8 @@ export interface CreateAppOptions {
   emailSender?: EmailSender;
   /** Optional upstream fetch override for Managed AI Proxy tests. */
   aiUpstreamFetch?: UpstreamFetch;
+  /** Optional upstream fetch override for Phase 2 Cloud Vault routing tests. */
+  cloudVaultFetch?: CloudVaultFetch;
 }
 
 export function createApp(options: CreateAppOptions = {}) {
@@ -75,6 +77,10 @@ export function createApp(options: CreateAppOptions = {}) {
     const defaultTrialDays = Number(c.env?.DEFAULT_TRIAL_DAYS ?? "14") || 14;
     const maxHouseholdMembers = Number(c.env?.MAX_HOUSEHOLD_MEMBERS ?? "4") || 4;
 
+    const storageModes = c.env?.CLOUD_VAULT_ORIGIN?.trim()
+      ? ["privacy_vault", "cloud_vault"]
+      : ["privacy_vault"];
+
     return c.json({
       name: "Hearth Money",
       edition,
@@ -82,7 +88,7 @@ export function createApp(options: CreateAppOptions = {}) {
       public_url: publicUrl,
       auth_mode: "google_oauth",
       invite_only: true,
-      storage_modes: ["privacy_vault"],
+      storage_modes: storageModes,
       default_trial_days: defaultTrialDays,
       max_household_members: maxHouseholdMembers,
     });
@@ -141,6 +147,7 @@ export function createApp(options: CreateAppOptions = {}) {
       return mw(c, next);
     };
 
+  const vaultProxyHandler = createVaultProxyHandler(options.cloudVaultFetch);
   app.all(
     "/api/v1/*",
     onlyVaultProxied(bindStore),

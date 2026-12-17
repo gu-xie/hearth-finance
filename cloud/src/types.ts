@@ -172,6 +172,8 @@ export interface Env {
   TRIAL_AI_INSIGHTS_QUOTA?: string;
   PAID_AI_DECIDE_QUOTA?: string;
   PAID_AI_INSIGHTS_QUOTA?: string;
+  CLOUD_VAULT_ORIGIN?: string;
+  CLOUD_VAULT_SHARED_SECRET?: string;
 }
 
 export interface VaultAuthContext {

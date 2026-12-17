@@ -131,6 +131,39 @@ export function createHouseholdRouter(emailSender: EmailSender) {
     return c.json({ ok: true });
   });
 
+  router.patch("/storage-mode", enforceWritableEntitlement, async (c) => {
+    const session = c.get("session")!;
+    if (session.household_role !== "admin") {
+      return c.json({ error: "household admin privileges required" }, 403);
+    }
+    let body: { storage_mode?: unknown };
+    try {
+      body = (await c.req.json()) as { storage_mode?: unknown };
+    } catch {
+      return c.json({ error: "invalid JSON body" }, 400);
+    }
+    const mode =
+      body.storage_mode === "cloud_vault"
+        ? "cloud_vault"
+        : body.storage_mode === "privacy_vault"
+          ? "privacy_vault"
+          : null;
+    if (!mode) {
+      return c.json({ error: "storage_mode must be 'privacy_vault' or 'cloud_vault'" }, 400);
+    }
+    if (mode === "cloud_vault" && !c.env?.CLOUD_VAULT_ORIGIN?.trim()) {
+      return c.json(
+        { error: "Managed Cloud Vault is not enabled on this deployment yet", code: "cloud_vault_unconfigured" },
+        503,
+      );
+    }
+    const updated = await c.get("store").setHouseholdStorageMode(session.household.id, mode);
+    if (!updated) {
+      return c.json({ error: "household not found" }, 404);
+    }
+    return c.json({ ok: true, storage_mode: updated.storage_mode });
+  });
+
   // Always allowed even when trial is expired so users are never locked out of deleting their account.
   router.delete("/", async (c) => {
     const session = c.get("session")!;

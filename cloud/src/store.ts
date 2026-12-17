@@ -12,6 +12,7 @@ import type {
   PlatformInviteRecord,
   PlatformRole,
   SessionContext,
+  StorageMode,
   VaultAuthContext,
   VaultOs,
   VaultRecord,
@@ -103,6 +104,7 @@ export interface ControlPlaneStore {
   listHouseholdsOverview(): Promise<AdminHouseholdOverview[]>;
   extendHouseholdTrial(householdId: string, addDays: number): Promise<HouseholdRecord | null>;
   setHouseholdComped(householdId: string, comped: boolean): Promise<HouseholdRecord | null>;
+  setHouseholdStorageMode(householdId: string, mode: StorageMode): Promise<HouseholdRecord | null>;
   softDeleteHousehold(householdId: string): Promise<boolean>;
 
   // Privacy Vault pairing & registry
@@ -748,6 +750,19 @@ export class PostgresControlPlaneStore implements ControlPlaneStore {
        WHERE id = $1 AND deleted_at IS NULL
        RETURNING *`,
       [householdId, comped],
+    );
+    return res.rows[0] ? mapHousehold(res.rows[0]) : null;
+  }
+
+  async setHouseholdStorageMode(
+    householdId: string,
+    mode: StorageMode,
+  ): Promise<HouseholdRecord | null> {
+    const res = await this.db.query(
+      `UPDATE households SET storage_mode = $2, updated_at = NOW()
+       WHERE id = $1 AND deleted_at IS NULL
+       RETURNING *`,
+      [householdId, mode],
     );
     return res.rows[0] ? mapHousehold(res.rows[0]) : null;
   }
@@ -1478,6 +1493,17 @@ export class InMemoryControlPlaneStore implements ControlPlaneStore {
     h.trial_ends_at = comped
       ? null
       : new Date(Math.max(h.trial_ends_at ? Date.parse(h.trial_ends_at) : 0, Date.now() + 14 * 86_400_000)).toISOString();
+    h.updated_at = new Date().toISOString();
+    return { ...h };
+  }
+
+  async setHouseholdStorageMode(
+    householdId: string,
+    mode: StorageMode,
+  ): Promise<HouseholdRecord | null> {
+    const h = this.households.get(householdId);
+    if (!h || h.deleted_at) return null;
+    h.storage_mode = mode;
     h.updated_at = new Date().toISOString();
     return { ...h };
   }
