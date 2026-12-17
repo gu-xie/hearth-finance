@@ -1,6 +1,6 @@
 # Hearth Finance — Visual Mockups & Design System
 
-This document packages the approved visual direction, high-resolution screen mockups, and implementation-ready design token specification for **Hearth Finance**. It aligns directly with `hearth-mail`'s smoked-graphite / frosted-glass aesthetic while introducing finance-specific semantics (**Spend Pulse variance**, **Connection Health**, **Household visibility**, and **Privacy Blur**).
+This document packages the approved visual direction, high-resolution screen mockups, and implementation-ready design token specification for **Hearth Finance**. It aligns directly with `hearth-mail`'s smoked-graphite / frosted-glass aesthetic while introducing finance-specific semantics (**Spend Pulse variance**, **Connection Health**, **Household visibility**, and **Privacy Blur**). For the Hearth Finance logo, sibling brand architecture, favicons, and `HearthEmblem` construction specification, see [`docs/BRAND_IDENTITY.md`](./BRAND_IDENTITY.md).
 
 ---
 
@@ -207,6 +207,7 @@ This document packages the approved visual direction, high-resolution screen moc
 
 ## 7. Core Reusable Primitives (`src/ui/shared/`)
 
+- `HearthEmblem` (sibling faceted smoked-graphite treasury chalice + emerald-jade & champagne-gold twisting S-ribbon SVG with `React.useId()`-scoped gradients; see [`docs/BRAND_IDENTITY.md`](./BRAND_IDENTITY.md))
 - `AppShell` (unified 44px topbar + responsive sidebar + mobile drawer + command palette + toast stack)
 - `MoneyCell` (integer cents -> formatted currency with `.tabular-nums`, optional sign coloring, and automatic `.privacy-blur` support)
 - `PrivacyBadge` (`on_this_host` | `on_your_network` | `external_host` | `blocked`)

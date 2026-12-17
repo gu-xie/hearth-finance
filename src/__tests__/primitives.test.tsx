@@ -1,5 +1,6 @@
 import { render, screen } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
+import { HearthEmblem } from "../ui/shared/HearthEmblem";
 import { MoneyCell } from "../ui/shared/MoneyCell";
 import { PrivacyBadge } from "../ui/shared/PrivacyBadge";
 import { VariancePill } from "../ui/shared/VariancePill";
@@ -58,5 +59,28 @@ describe("MoneyCell", () => {
     rerender(<MoneyCell cents={325000} showSign blurOverride={true} />);
     expect(cell).toHaveTextContent("+$3,250.00");
     expect(cell).toHaveClass("privacy-blur");
+  });
+});
+
+describe("HearthEmblem", () => {
+  it("renders crisp geometric SVG at requested sizes with unique scoped gradient IDs across instances", () => {
+    const { container } = render(
+      <div>
+        <HearthEmblem />
+        <HearthEmblem size={24} className="auth-mark" />
+      </div>,
+    );
+
+    const svgs = container.querySelectorAll("svg.hearth-emblem");
+    expect(svgs).toHaveLength(2);
+    expect(svgs[0]).toHaveAttribute("width", "20");
+    expect(svgs[0]).toHaveAttribute("height", "20");
+    expect(svgs[1]).toHaveAttribute("width", "24");
+    expect(svgs[1]).toHaveAttribute("height", "24");
+    expect(svgs[1]).toHaveClass("auth-mark");
+
+    const gradientIds = Array.from(container.querySelectorAll("linearGradient")).map((g) => g.getAttribute("id"));
+    expect(gradientIds.length).toBeGreaterThanOrEqual(20);
+    expect(new Set(gradientIds).size).toBe(gradientIds.length);
   });
 });
