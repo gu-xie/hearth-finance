@@ -7,18 +7,33 @@ import { KeyboardHint } from "../shared/KeyboardHint";
 import { MoneyCell } from "../shared/MoneyCell";
 import { PrivacyBadge } from "../shared/PrivacyBadge";
 
+const QUICK_FILTER_CHIPS = [
+  { token: "is:unreviewed", label: "is:unreviewed" },
+  { token: "is:pending", label: "is:pending" },
+  { token: "amount:>100", label: "amount:>100" },
+  { token: "is:transfer", label: "is:transfer" },
+] as const;
+
 export const TransactionsPage: React.FC = () => {
   const {
     refreshTick,
     triggerRefresh,
     pushToast,
+    setRoute,
+    demoMode,
+    currentUser,
+    sandboxBusy,
+    loadSampleData,
+    setNewTxModalOpen,
     transactionSearchSeed,
     consumeTransactionSearchSeed,
   } = useApp();
+
   const [transactions, setTransactions] = useState<Transaction[]>([]);
   const [categories, setCategories] = useState<Category[]>([]);
   const [accounts, setAccounts] = useState<Account[]>([]);
   const [tags, setTags] = useState<Tag[]>([]);
+  const [loaded, setLoaded] = useState(false);
 
   const [filterMode, setFilterMode] = useState<"triage" | "all">(() =>
     transactionSearchSeed ? transactionSearchSeed.mode : "triage",
@@ -26,6 +41,24 @@ export const TransactionsPage: React.FC = () => {
   const [search, setSearch] = useState(() => transactionSearchSeed?.query ?? "");
   const [focusedIndex, setFocusedIndex] = useState(0);
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
+  // Mobile/tablet (<1280px) inspector drawer starts closed; desktop (>=1280px) always shows side pane
+  const [mobileInspectorOpen, setMobileInspectorOpen] = useState(false);
+
+  // Inline popovers / modals
+  const [catPickerOpen, setCatPickerOpen] = useState(false);
+  const [catFilter, setCatFilter] = useState("");
+  const [tagPickerOpen, setTagPickerOpen] = useState(false);
+  const [splitModalOpen, setSplitModalOpen] = useState(false);
+  const [splitAmounts, setSplitAmounts] = useState<
+    Array<{ amount: string; category_id: string; merchant_name: string }>
+  >([]);
+
+  // Inline Inspector edit fields
+  const [editMerchant, setEditMerchant] = useState("");
+  const [editNotes, setEditNotes] = useState("");
+
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
+  const rowRefs = useRef<Map<number, HTMLDivElement>>(new Map());
 
   useEffect(() => {
     if (!transactionSearchSeed) return;
@@ -35,31 +68,28 @@ export const TransactionsPage: React.FC = () => {
     consumeTransactionSearchSeed();
   }, [transactionSearchSeed, consumeTransactionSearchSeed]);
 
-  // Inline popovers / modals
-  const [catPickerOpen, setCatPickerOpen] = useState(false);
-  const [catFilter, setCatFilter] = useState("");
-  const [tagPickerOpen, setTagPickerOpen] = useState(false);
-  const [splitModalOpen, setSplitModalOpen] = useState(false);
-  const [splitAmounts, setSplitAmounts] = useState<Array<{ amount: string; category_id: string; merchant_name: string }>>([]);
-
-  const searchInputRef = useRef<HTMLInputElement | null>(null);
-
   const loadData = useCallback(async () => {
-    const [txs, cats, accts, tgs] = await Promise.all([
-      api.getTransactions({
-        q: search.trim() || undefined,
-        unreviewed_only: filterMode === "triage",
-      }),
-      api.getCategories(),
-      api.getAccounts(),
-      api.getTags(),
-    ]);
-    setTransactions(txs);
-    setCategories(cats);
-    setAccounts(accts);
-    setTags(tgs);
-    setFocusedIndex((idx) => (txs.length === 0 ? 0 : Math.min(idx, txs.length - 1)));
-  }, [search, filterMode]);
+    try {
+      const [txs, cats, accts, tgs] = await Promise.all([
+        api.getTransactions({
+          q: search.trim() || undefined,
+          unreviewed_only: filterMode === "triage",
+        }),
+        api.getCategories(),
+        api.getAccounts(),
+        api.getTags(),
+      ]);
+      setTransactions(txs);
+      setCategories(cats);
+      setAccounts(accts);
+      setTags(tgs);
+      setFocusedIndex((idx) => (txs.length === 0 ? 0 : Math.min(idx, txs.length - 1)));
+      setLoaded(true);
+    } catch (err) {
+      setLoaded(true);
+      pushToast(err instanceof Error ? err.message : "Failed to load transactions");
+    }
+  }, [search, filterMode, pushToast]);
 
   useEffect(() => {
     void loadData();
@@ -70,6 +100,25 @@ export const TransactionsPage: React.FC = () => {
   const tagById = useMemo(() => new Map(tags.map((t) => [t.id, t])), [tags]);
 
   const focusedTx = transactions[focusedIndex] ?? null;
+
+  // Sync inline Inspector edit fields when focused transaction changes
+  useEffect(() => {
+    setEditMerchant(focusedTx?.merchant_name ?? "");
+    setEditNotes(focusedTx?.notes ?? "");
+  }, [focusedTx?.id, focusedTx?.merchant_name, focusedTx?.notes]);
+
+  // Smooth scroll-into-view on keyboard focus navigation
+  useEffect(() => {
+    const el = rowRefs.current.get(focusedIndex);
+    if (el && typeof el.scrollIntoView === "function") {
+      el.scrollIntoView({ block: "nearest" });
+    }
+  }, [focusedIndex]);
+
+  const sortedAiScores = useMemo(() => {
+    if (!focusedTx?.ai_scores) return [];
+    return Object.entries(focusedTx.ai_scores).sort((a, b) => b[1] - a[1]);
+  }, [focusedTx?.ai_scores]);
 
   const markReviewed = useCallback(
     async (tx: Transaction) => {
@@ -85,6 +134,21 @@ export const TransactionsPage: React.FC = () => {
       );
     },
     [pushToast, triggerRefresh],
+  );
+
+  const acceptAiSuggestion = useCallback(
+    async (tx: Transaction) => {
+      if (!tx.ai_suggested_category_id) return;
+      const suggestedName = catById.get(tx.ai_suggested_category_id)?.name ?? "Suggested Category";
+      await api.updateTransaction(tx.id, {
+        category_id: tx.ai_suggested_category_id,
+        user_locked_category: true,
+        is_reviewed: true,
+      });
+      triggerRefresh();
+      pushToast(`Accepted AI suggestion: ${tx.merchant_name} -> ${suggestedName}`, true);
+    },
+    [catById, pushToast, triggerRefresh],
   );
 
   const assignCategory = useCallback(
@@ -109,6 +173,48 @@ export const TransactionsPage: React.FC = () => {
       await api.updateTransaction(tx.id, { tag_ids: next });
       triggerRefresh();
       pushToast(`Updated tags on ${tx.merchant_name}`, true);
+    },
+    [pushToast, triggerRefresh],
+  );
+
+  const commitInlineMerchant = useCallback(async () => {
+    if (!focusedTx) return;
+    const trimmed = editMerchant.trim();
+    if (!trimmed || trimmed === focusedTx.merchant_name) {
+      setEditMerchant(focusedTx.merchant_name);
+      return;
+    }
+    try {
+      await api.updateTransaction(focusedTx.id, { merchant_name: trimmed });
+      triggerRefresh();
+      pushToast(`Renamed merchant to "${trimmed}"`, true);
+    } catch (err) {
+      pushToast(err instanceof Error ? err.message : "Failed to update merchant name");
+    }
+  }, [editMerchant, focusedTx, pushToast, triggerRefresh]);
+
+  const commitInlineNotes = useCallback(async () => {
+    if (!focusedTx) return;
+    if (editNotes === focusedTx.notes) return;
+    try {
+      await api.updateTransaction(focusedTx.id, { notes: editNotes });
+      triggerRefresh();
+      pushToast(`Saved notes on ${focusedTx.merchant_name}`, true);
+    } catch (err) {
+      pushToast(err instanceof Error ? err.message : "Failed to save notes");
+    }
+  }, [editNotes, focusedTx, pushToast, triggerRefresh]);
+
+  const handleDeleteFocused = useCallback(
+    async (tx: Transaction) => {
+      try {
+        await api.deleteTransaction(tx.id);
+        setMobileInspectorOpen(false);
+        triggerRefresh();
+        pushToast(`Deleted ${tx.merchant_name}`, true);
+      } catch (err) {
+        pushToast(err instanceof Error ? err.message : "Failed to delete transaction");
+      }
     },
     [pushToast, triggerRefresh],
   );
@@ -140,10 +246,14 @@ export const TransactionsPage: React.FC = () => {
       notes: focusedTx.notes,
       tag_ids: focusedTx.tag_ids,
     }));
-    await api.splitTransaction(focusedTx.id, splits);
-    setSplitModalOpen(false);
-    triggerRefresh();
-    pushToast(`Split ${focusedTx.merchant_name} into ${splits.length} rows`, true);
+    try {
+      await api.splitTransaction(focusedTx.id, splits);
+      setSplitModalOpen(false);
+      triggerRefresh();
+      pushToast(`Split ${focusedTx.merchant_name} into ${splits.length} rows`, true);
+    } catch (err) {
+      pushToast(err instanceof Error ? err.message : "Failed to split transaction");
+    }
   };
 
   const handleBulkReview = async () => {
@@ -175,7 +285,20 @@ export const TransactionsPage: React.FC = () => {
     pushToast(`Saved deterministic rule for "${focusedTx.merchant_name}"`);
   };
 
-  // Keyboard-first triage shortcuts: J/K, ↑/↓, V, C, T, S, X, /
+  const toggleQuickFilter = (token: string) => {
+    const parts = search.trim().split(/\s+/).filter(Boolean);
+    const has = parts.some((p) => p.toLowerCase() === token.toLowerCase());
+    if (has) {
+      setSearch(parts.filter((p) => p.toLowerCase() !== token.toLowerCase()).join(" "));
+    } else {
+      if (token === "is:transfer" && filterMode === "triage") {
+        setFilterMode("all");
+      }
+      setSearch([...parts, token].join(" "));
+    }
+  };
+
+  // Keyboard-first triage shortcuts: J/K, ↑/↓, V, A, C, T, S, X, /
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null;
@@ -190,6 +313,7 @@ export const TransactionsPage: React.FC = () => {
         setCatPickerOpen(false);
         setTagPickerOpen(false);
         setSplitModalOpen(false);
+        setMobileInspectorOpen(false);
         return;
       }
 
@@ -213,6 +337,9 @@ export const TransactionsPage: React.FC = () => {
       } else if (key === "v" && focusedTx) {
         e.preventDefault();
         void markReviewed(focusedTx);
+      } else if (key === "a" && focusedTx?.ai_suggested_category_id) {
+        e.preventDefault();
+        void acceptAiSuggestion(focusedTx);
       } else if (key === "c" && focusedTx) {
         e.preventDefault();
         setCatFilter("");
@@ -236,7 +363,7 @@ export const TransactionsPage: React.FC = () => {
 
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [transactions.length, focusedTx, markReviewed, openSplitFor]);
+  }, [transactions.length, focusedTx, markReviewed, acceptAiSuggestion, openSplitFor]);
 
   const filteredCategories = useMemo(() => {
     const q = catFilter.trim().toLowerCase();
@@ -245,6 +372,12 @@ export const TransactionsPage: React.FC = () => {
       (c) => c.name.toLowerCase().includes(q) || c.group_name.toLowerCase().includes(q),
     );
   }, [categories, catFilter]);
+
+  const isEmptyVault = loaded && accounts.length === 0 && !search.trim();
+  const canSeedSample = demoMode || currentUser?.role === "admin";
+  const suggestedCat = focusedTx?.ai_suggested_category_id
+    ? catById.get(focusedTx.ai_suggested_category_id) ?? null
+    : null;
 
   return (
     <div className="triage-layout">
@@ -272,7 +405,7 @@ export const TransactionsPage: React.FC = () => {
             </button>
           </div>
 
-          <div style={{ position: "relative", flex: 1, minWidth: 220 }}>
+          <div style={{ position: "relative", flex: 1, minWidth: 200 }}>
             <input
               ref={searchInputRef}
               type="text"
@@ -290,16 +423,61 @@ export const TransactionsPage: React.FC = () => {
             </button>
           )}
 
-          <div style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 11, color: "var(--text-muted)" }}>
-            <KeyboardHint keys="J/K" /> Move
-            <KeyboardHint keys="V" /> Review
-            <KeyboardHint keys="C" /> Category
-            <KeyboardHint keys="S" /> Split
+          <button
+            type="button"
+            className="btn btn-primary btn-sm"
+            onClick={() => setNewTxModalOpen(true)}
+          >
+            <Icon name="plus" size={12} /> Add Transaction
+          </button>
+
+          {/* Quick Filter Chips */}
+          <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap", width: "100%" }}>
+            {QUICK_FILTER_CHIPS.map((chip) => {
+              const active = search
+                .trim()
+                .toLowerCase()
+                .split(/\s+/)
+                .includes(chip.token.toLowerCase());
+              return (
+                <button
+                  key={chip.token}
+                  type="button"
+                  className={`filter-chip ${active ? "active" : ""}`}
+                  aria-pressed={active}
+                  onClick={() => toggleQuickFilter(chip.token)}
+                >
+                  {chip.label}
+                </button>
+              );
+            })}
+            {search.trim() && (
+              <button
+                type="button"
+                className="btn btn-sm btn-ghost"
+                onClick={() => setSearch("")}
+                style={{ fontSize: 11, padding: "2px 7px" }}
+              >
+                Clear
+              </button>
+            )}
           </div>
         </div>
 
-        {/* Transaction Rows */}
+        {/* Transaction Rows with Sticky Column Header */}
         <div className="triage-list" role="listbox" aria-label="Transactions list">
+          {transactions.length > 0 && (
+            <div className="tx-header-row" aria-hidden="true">
+              <span />
+              <span className="tx-row-hide-sm">Date</span>
+              <span>Merchant</span>
+              <span className="tx-row-hide-sm">Category</span>
+              <span className="tx-row-hide-sm">Account</span>
+              <span style={{ textAlign: "right" }}>Amount</span>
+              <span className="tx-row-hide-sm" />
+            </div>
+          )}
+
           {transactions.map((tx, idx) => {
             const isFocused = idx === focusedIndex;
             const isChecked = selectedIds.has(tx.id);
@@ -310,12 +488,19 @@ export const TransactionsPage: React.FC = () => {
             return (
               <div
                 key={tx.id}
+                ref={(el) => {
+                  if (el) rowRefs.current.set(idx, el);
+                  else rowRefs.current.delete(idx);
+                }}
                 role="option"
                 aria-selected={isFocused}
                 data-testid={`tx-row-${idx}`}
                 data-focused={isFocused ? "true" : "false"}
                 className={`tx-row ${isFocused ? "focused" : ""} ${!tx.is_reviewed ? "unreviewed" : ""}`}
-                onClick={() => setFocusedIndex(idx)}
+                onClick={() => {
+                  setFocusedIndex(idx);
+                  setMobileInspectorOpen(true);
+                }}
               >
                 <input
                   type="checkbox"
@@ -355,12 +540,20 @@ export const TransactionsPage: React.FC = () => {
                       ) : null;
                     })}
                   </div>
-                  <div style={{ fontSize: 11, color: "var(--text-faint)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                  <div
+                    style={{
+                      fontSize: 11,
+                      color: "var(--text-faint)",
+                      overflow: "hidden",
+                      textOverflow: "ellipsis",
+                      whiteSpace: "nowrap",
+                    }}
+                  >
                     {tx.raw_name}
                   </div>
                 </div>
 
-                <div className="tx-row-hide-sm" style={{ display: "flex", alignItems: "center", gap: 5 }}>
+                <div className="tx-cell-cat tx-row-hide-sm">
                   {cat ? (
                     <span className="badge chip-shared">{cat.name}</span>
                   ) : suggested ? (
@@ -368,7 +561,9 @@ export const TransactionsPage: React.FC = () => {
                       <Icon name="sparkles" size={10} /> {suggested.name}
                     </span>
                   ) : (
-                    <span className="badge" style={{ color: "var(--text-muted)" }}>Uncategorized</span>
+                    <span className="badge" style={{ color: "var(--text-muted)" }}>
+                      Uncategorized
+                    </span>
                   )}
                   {tx.ai_confidence != null && !tx.user_locked_category && (
                     <span className="tabular-nums" style={{ fontSize: 10, color: "var(--text-muted)" }}>
@@ -377,7 +572,7 @@ export const TransactionsPage: React.FC = () => {
                   )}
                 </div>
 
-                <div className="tx-row-hide-sm" style={{ display: "flex", alignItems: "center", gap: 5, fontSize: 11, color: "var(--text-muted)" }}>
+                <div className="tx-cell-acct tx-row-hide-sm">
                   <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
                     {acct?.name ?? "Account"}
                   </span>
@@ -394,7 +589,7 @@ export const TransactionsPage: React.FC = () => {
 
                 <button
                   type="button"
-                  className={`btn btn-icon ${tx.is_reviewed ? "btn-ghost" : ""}`}
+                  className={`btn btn-icon tx-row-hide-sm ${tx.is_reviewed ? "btn-ghost" : ""}`}
                   title={tx.is_reviewed ? "Reviewed" : "Mark Reviewed (V)"}
                   onClick={(e) => {
                     e.stopPropagation();
@@ -407,48 +602,146 @@ export const TransactionsPage: React.FC = () => {
             );
           })}
 
-          {transactions.length === 0 && (
-            <div style={{ padding: 36, textAlign: "center", color: "var(--text-muted)" }}>
-              <div style={{ fontSize: 14, fontWeight: 500, color: "var(--text-primary)", marginBottom: 4 }}>
-                {filterMode === "triage" ? "Inbox Zero — All transactions reviewed" : "No matching transactions"}
-              </div>
-              <div style={{ fontSize: 12 }}>
-                Press <KeyboardHint keys="Z" /> to undo or switch to All Transactions.
-              </div>
+          {loaded && transactions.length === 0 && (
+            <div style={{ padding: 24 }}>
+              {isEmptyVault ? (
+                <div className="empty-state" data-testid="triage-empty-vault">
+                  <div className="empty-state-icon">
+                    <Icon name="inbox" size={18} />
+                  </div>
+                  <div className="empty-state-title">No transactions yet</div>
+                  <div className="empty-state-desc">
+                    Load the reversible 12-month sample dataset, log a manual transaction, or import a Monarch/bank CSV to start triaging.
+                  </div>
+                  <div className="empty-state-actions">
+                    {canSeedSample && (
+                      <button
+                        type="button"
+                        className="btn btn-primary btn-sm"
+                        onClick={() => void loadSampleData()}
+                        disabled={sandboxBusy}
+                      >
+                        <Icon name="database" size={12} />
+                        {sandboxBusy ? "Seeding..." : "Load 12-Month Sample Data"}
+                      </button>
+                    )}
+                    <button type="button" className="btn btn-sm" onClick={() => setNewTxModalOpen(true)}>
+                      <Icon name="plus" size={12} /> Add Transaction
+                    </button>
+                    <button type="button" className="btn btn-sm btn-ghost" onClick={() => setRoute("import")}>
+                      <Icon name="import" size={12} /> Import CSV
+                    </button>
+                  </div>
+                </div>
+              ) : search.trim() ? (
+                <div className="empty-state">
+                  <div className="empty-state-icon">
+                    <Icon name="search" size={16} />
+                  </div>
+                  <div className="empty-state-title">No matching transactions</div>
+                  <div className="empty-state-desc">
+                    No rows matched <code>{search.trim()}</code> in{" "}
+                    {filterMode === "triage" ? "Triage Inbox" : "All Transactions"}.
+                  </div>
+                  <div className="empty-state-actions">
+                    <button type="button" className="btn btn-sm" onClick={() => setSearch("")}>
+                      Clear Filter
+                    </button>
+                    {filterMode === "triage" && (
+                      <button type="button" className="btn btn-sm btn-ghost" onClick={() => setFilterMode("all")}>
+                        Search All Transactions
+                      </button>
+                    )}
+                  </div>
+                </div>
+              ) : (
+                <div className="empty-state" data-testid="triage-inbox-zero">
+                  <div className="empty-state-icon" style={{ background: "var(--green-soft)", color: "var(--green)" }}>
+                    <Icon name="check" size={18} />
+                  </div>
+                  <div className="empty-state-title">Inbox Zero — All transactions reviewed</div>
+                  <div className="empty-state-desc">
+                    Press <KeyboardHint keys="Z" /> to undo your last review or switch to All Transactions.
+                  </div>
+                  <div className="empty-state-actions">
+                    <button type="button" className="btn btn-sm" onClick={() => setFilterMode("all")}>
+                      View All Transactions
+                    </button>
+                  </div>
+                </div>
+              )}
             </div>
           )}
         </div>
       </div>
 
+      {/* Mobile Inspector Backdrop (<1280px) */}
+      <div
+        className={`triage-inspector-backdrop ${mobileInspectorOpen ? "open" : ""}`}
+        onClick={() => setMobileInspectorOpen(false)}
+      />
+
       {/* Right Inspector Drawer */}
-      <aside className="triage-inspector" aria-label="Transaction Inspector">
+      <aside
+        className={`triage-inspector ${mobileInspectorOpen ? "" : "closed-mobile"}`}
+        aria-label="Transaction Inspector"
+      >
+        <div className="triage-inspector-handle" aria-hidden="true" />
+
+        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
+          <span className="section-label">Transaction Inspector</span>
+          <button
+            type="button"
+            className="btn btn-ghost btn-icon inspector-close-btn"
+            onClick={() => setMobileInspectorOpen(false)}
+            aria-label="Close inspector"
+          >
+            <Icon name="x" size={14} />
+          </button>
+        </div>
+
         {focusedTx ? (
           <>
-            <div>
-              <div className="section-label">Selected Transaction</div>
-              <div style={{ fontSize: 15, fontWeight: 600, marginTop: 4 }}>{focusedTx.merchant_name}</div>
-              <div className="mono" style={{ fontSize: 11, color: "var(--text-muted)", marginTop: 2 }}>
-                {focusedTx.raw_name}
-              </div>
-              <div className="kpi-figure" style={{ marginTop: 8 }}>
-                <MoneyCell cents={focusedTx.amount_cents} colorize showSign={focusedTx.amount_cents > 0} />
-              </div>
-              <div style={{ display: "flex", gap: 6, marginTop: 8, flexWrap: "wrap" }}>
-                <span className="badge chip-shared">{focusedTx.posted_date}</span>
-                {acctById.get(focusedTx.account_id)?.visibility === "private" ? (
-                  <span className="badge chip-private">
-                    <Icon name="lock" size={10} /> Private
-                  </span>
-                ) : (
-                  <span className="badge chip-shared">
-                    <Icon name="users" size={10} /> Shared
-                  </span>
-                )}
-                {focusedTx.is_reviewed ? (
-                  <span className="badge badge-local">Reviewed</span>
-                ) : (
-                  <span className="badge badge-cloud">Needs Review</span>
-                )}
+            {/* Inline Editable Merchant & Amount Header */}
+            <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+              <label style={{ display: "flex", flexDirection: "column", gap: 4 }}>
+                <span className="section-label">Merchant Name</span>
+                <input
+                  type="text"
+                  className="input"
+                  style={{ fontWeight: 600, fontSize: 14 }}
+                  value={editMerchant}
+                  onChange={(e) => setEditMerchant(e.target.value)}
+                  onBlur={() => void commitInlineMerchant()}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") {
+                      e.currentTarget.blur();
+                    }
+                  }}
+                  aria-label="Edit merchant name"
+                />
+              </label>
+
+              <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
+                <div className="kpi-figure">
+                  <MoneyCell cents={focusedTx.amount_cents} colorize showSign={focusedTx.amount_cents > 0} />
+                </div>
+                <div style={{ display: "flex", gap: 5, flexWrap: "wrap", justifyContent: "flex-end" }}>
+                  {acctById.get(focusedTx.account_id)?.visibility === "private" ? (
+                    <span className="badge chip-private">
+                      <Icon name="lock" size={10} /> Private
+                    </span>
+                  ) : (
+                    <span className="badge chip-shared">
+                      <Icon name="users" size={10} /> Shared
+                    </span>
+                  )}
+                  {focusedTx.is_reviewed ? (
+                    <span className="badge badge-local">Reviewed</span>
+                  ) : (
+                    <span className="badge badge-cloud">Needs Review</span>
+                  )}
+                </div>
               </div>
             </div>
 
@@ -459,7 +752,8 @@ export const TransactionsPage: React.FC = () => {
                 className="btn btn-primary btn-sm"
                 onClick={() => void markReviewed(focusedTx)}
               >
-                <Icon name="check" size={12} /> {focusedTx.is_reviewed ? "Unreview" : "Review"} <KeyboardHint keys="V" />
+                <Icon name="check" size={12} /> {focusedTx.is_reviewed ? "Unreview" : "Review"}{" "}
+                <KeyboardHint keys="V" />
               </button>
               <button
                 type="button"
@@ -531,33 +825,95 @@ export const TransactionsPage: React.FC = () => {
               </div>
             )}
 
-            {/* AI Decision Breakdown */}
-            {focusedTx.ai_scores && (
-              <div className="card card-compact" style={{ background: "var(--bg-canvas)" }}>
+            {/* AI Decision Breakdown (P1-2) */}
+            {(sortedAiScores.length > 0 || suggestedCat) && (
+              <div className="card card-compact" style={{ background: "var(--bg-canvas)" }} data-testid="ai-breakdown">
                 <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 6, marginBottom: 8 }}>
                   <span className="section-label">AI Decision Breakdown</span>
                   <PrivacyBadge scope={focusedTx.ai_privacy_scope ?? "on_this_host"} />
                 </div>
-                <div style={{ display: "flex", flexDirection: "column", gap: 7 }}>
-                  {Object.entries(focusedTx.ai_scores).map(([label, score]) => (
-                    <div key={label}>
-                      <div style={{ display: "flex", justifyContent: "space-between", fontSize: 12, marginBottom: 3 }}>
-                        <span>{label}</span>
-                        <span className="tabular-nums mono" style={{ color: "var(--text-muted)" }}>
-                          {Math.round(score * 100)}%
-                        </span>
+
+                {sortedAiScores.length > 0 && (
+                  <div style={{ display: "flex", flexDirection: "column", gap: 7 }}>
+                    {sortedAiScores.map(([label, score], idx) => (
+                      <div key={label}>
+                        <div style={{ display: "flex", justifyContent: "space-between", fontSize: 12, marginBottom: 3 }}>
+                          <span style={{ fontWeight: idx === 0 ? 600 : 400 }}>{label}</span>
+                          <span className="tabular-nums mono" style={{ color: "var(--text-muted)" }}>
+                            {Math.round(score * 100)}%
+                          </span>
+                        </div>
+                        <div className="prob-bar-track">
+                          <div
+                            className="prob-bar-fill"
+                            style={{
+                              width: `${Math.round(score * 100)}%`,
+                              opacity: idx === 0 ? 1 : 0.45,
+                            }}
+                          />
+                        </div>
                       </div>
-                      <div className="prob-bar-track">
-                        <div className="prob-bar-fill" style={{ width: `${Math.round(score * 100)}%` }} />
-                      </div>
-                    </div>
-                  ))}
-                </div>
+                    ))}
+                  </div>
+                )}
+
+                {suggestedCat && (
+                  <div style={{ marginTop: 10 }}>
+                    <button
+                      type="button"
+                      className="btn btn-primary btn-sm"
+                      style={{ width: "100%" }}
+                      onClick={() => void acceptAiSuggestion(focusedTx)}
+                    >
+                      <Icon name="sparkles" size={12} />
+                      Accept {suggestedCat.name}
+                      <KeyboardHint keys="A" />
+                    </button>
+                  </div>
+                )}
+
                 <div className="mono tabular-nums" style={{ fontSize: 11, color: "var(--text-muted)", marginTop: 8 }}>
                   {focusedTx.ai_provider_id ?? "local-clef"} · {focusedTx.ai_latency_ms ?? 14}ms · human-in-the-loop
                 </div>
               </div>
             )}
+
+            {/* Inline Editable Notes */}
+            <label style={{ display: "flex", flexDirection: "column", gap: 4 }}>
+              <span className="section-label">Notes</span>
+              <textarea
+                rows={2}
+                className="textarea"
+                style={{ fontSize: 12, resize: "vertical" }}
+                placeholder="Add memo or reimbursement context..."
+                value={editNotes}
+                onChange={(e) => setEditNotes(e.target.value)}
+                onBlur={() => void commitInlineNotes()}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" && !e.shiftKey) {
+                    e.preventDefault();
+                    e.currentTarget.blur();
+                  }
+                }}
+                aria-label="Edit transaction notes"
+              />
+            </label>
+
+            {/* Raw Statement Metadata */}
+            <div className="raw-statement-card">
+              <div className="section-label" style={{ fontFamily: "var(--font-sans)", marginBottom: 2 }}>
+                Raw Statement Metadata
+              </div>
+              <div style={{ wordBreak: "break-word", color: "var(--text-primary)" }}>{focusedTx.raw_name}</div>
+              <div style={{ display: "flex", justifyContent: "space-between", color: "var(--text-muted)" }}>
+                <span>Posted {focusedTx.posted_date}</span>
+                <span>{acctById.get(focusedTx.account_id)?.name ?? "Account"}</span>
+              </div>
+              <div style={{ color: "var(--text-faint)", fontSize: 10 }}>
+                ID: {focusedTx.id.slice(0, 18)} · {focusedTx.is_pending ? "Pending" : "Posted"}
+                {focusedTx.is_transfer ? " · Transfer" : ""}
+              </div>
+            </div>
 
             {/* Deterministic Rule Suggestion */}
             <div className="card card-compact" style={{ background: "var(--bg-canvas)" }}>
@@ -574,13 +930,56 @@ export const TransactionsPage: React.FC = () => {
                 <Icon name="rules" size={12} /> Save Deterministic Rule
               </button>
             </div>
+
+            {/* Delete Transaction (Undoable via Z) */}
+            <div style={{ paddingTop: 4, borderTop: "1px solid var(--border-hairline)" }}>
+              <button
+                type="button"
+                className="btn btn-sm btn-danger"
+                style={{ width: "100%" }}
+                onClick={() => void handleDeleteFocused(focusedTx)}
+              >
+                <Icon name="trash" size={12} /> Delete Transaction
+              </button>
+            </div>
           </>
         ) : (
           <div style={{ color: "var(--text-muted)", fontSize: 12 }}>
-            Select a transaction to inspect AI scores, account visibility, and rule suggestions.
+            Select a transaction to inspect AI scores, edit details, or create deterministic rules.
           </div>
         )}
       </aside>
+
+      {/* Floating Bottom Glass Shortcut Bar (Desktop) */}
+      <div className="shortcut-bar" aria-label="Triage keyboard shortcuts">
+        <span>
+          <KeyboardHint keys="J/K" /> navigate
+        </span>
+        <span>·</span>
+        <span>
+          <KeyboardHint keys="V" /> review
+        </span>
+        <span>·</span>
+        <span>
+          <KeyboardHint keys="A" /> accept AI
+        </span>
+        <span>·</span>
+        <span>
+          <KeyboardHint keys="C" /> category
+        </span>
+        <span>·</span>
+        <span>
+          <KeyboardHint keys="S" /> split
+        </span>
+        <span>·</span>
+        <span>
+          <KeyboardHint keys="Z" /> undo
+        </span>
+        <span>·</span>
+        <span>
+          <KeyboardHint keys="⌘K" /> commands
+        </span>
+      </div>
 
       {/* Split Modal (S) */}
       {splitModalOpen && focusedTx && (

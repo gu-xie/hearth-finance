@@ -1413,3 +1413,40 @@ fn cli_seed_and_clear_sample_data_on_encrypted_file_db() {
         assert_eq!(remaining_users, 1);
     }
 }
+
+#[tokio::test]
+async fn transactions_category_filter_matches_category_group_name() {
+    let app = build_router(AppState::new_in_memory_demo().unwrap());
+
+    // Sankey group drilldown: "Food & Drink" matches Groceries / Dining / Coffee categories
+    let (status, _, food_txs) = send_json(
+        &app,
+        Method::GET,
+        "/api/v1/transactions?q=category%3A%22Food%20%26%20Drink%22",
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let food_arr = food_txs.as_array().unwrap();
+    assert!(
+        !food_arr.is_empty(),
+        "category:\"Food & Drink\" should match transactions in Food & Drink group"
+    );
+
+    // Sankey group drilldown: "Housing" matches Mortgage & Utilities categories
+    let (status, _, housing_txs) = send_json(
+        &app,
+        Method::GET,
+        "/api/v1/transactions?q=category%3AHousing",
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let housing_arr = housing_txs.as_array().unwrap();
+    assert!(
+        !housing_arr.is_empty(),
+        "category:Housing should match transactions in Housing group"
+    );
+}

@@ -220,7 +220,10 @@ async fn list_transactions(
     }
 
     if let Some(cat_f) = parsed.category_filter {
-        sql.push_str(" AND (lower(COALESCE(c.name, '')) LIKE ? OR lower(COALESCE(t.category_id, '')) = ?)");
+        sql.push_str(
+            " AND (lower(COALESCE(c.name, '')) LIKE ? OR lower(COALESCE(c.group_name, '')) LIKE ? OR lower(COALESCE(t.category_id, '')) = ?)",
+        );
+        params.push(format!("%{cat_f}%").into());
         params.push(format!("%{cat_f}%").into());
         params.push(cat_f.into());
     }

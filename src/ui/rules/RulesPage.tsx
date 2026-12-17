@@ -1,23 +1,65 @@
 import React, { useEffect, useMemo, useState } from "react";
 import { api } from "../../contracts/api";
-import type { AiStatus, Category, DraftRuleResponse, Rule, RuleDryRunResult } from "../../contracts/types";
+import type {
+  AiStatus,
+  Category,
+  DraftRuleResponse,
+  Rule,
+  RuleConditions,
+  RuleDirection,
+  RuleDryRunResult,
+} from "../../contracts/types";
 import { useApp } from "../../state/AppContext";
 import { Icon } from "../shared/Icon";
-import { MoneyCell } from "../shared/MoneyCell";
+import { formatCents, MoneyCell } from "../shared/MoneyCell";
 import { PrivacyBadge } from "../shared/PrivacyBadge";
+
+function formatRuleConditions(cond: RuleConditions): string {
+  const parts: string[] = [];
+  if (cond.merchant_contains) parts.push(`merchant ~ "${cond.merchant_contains}"`);
+  if (cond.merchant_regex) parts.push(`merchant /${cond.merchant_regex}/`);
+  if (cond.raw_name_contains) parts.push(`raw ~ "${cond.raw_name_contains}"`);
+  if (cond.amount_min_cents != null && cond.amount_max_cents != null) {
+    parts.push(`${formatCents(cond.amount_min_cents)}–${formatCents(cond.amount_max_cents)}`);
+  } else if (cond.amount_min_cents != null) {
+    parts.push(`>= ${formatCents(cond.amount_min_cents)}`);
+  } else if (cond.amount_max_cents != null) {
+    parts.push(`<= ${formatCents(cond.amount_max_cents)}`);
+  }
+  if (cond.direction && cond.direction !== "any") {
+    parts.push(cond.direction);
+  }
+  return parts.length > 0 ? parts.join(" · ") : "Any transaction";
+}
+
+function parseOptionalDollarsToCents(val: string): number | null {
+  const trimmed = val.trim();
+  if (!trimmed) return null;
+  const num = Number.parseFloat(trimmed.replace(/[$,\s]/g, ""));
+  if (!Number.isFinite(num) || num < 0) return null;
+  return Math.round(num * 100);
+}
 
 export const RulesPage: React.FC = () => {
   const { refreshTick, triggerRefresh, pushToast } = useApp();
   const [rules, setRules] = useState<Rule[]>([]);
   const [categories, setCategories] = useState<Category[]>([]);
   const [aiStatus, setAiStatus] = useState<AiStatus | null>(null);
+  const [exampleMerchants, setExampleMerchants] = useState<string[]>([]);
 
-  // Rule builder state
-  const [ruleName, setRuleName] = useState("DoorDash -> Dining");
-  const [merchantContains, setMerchantContains] = useState("DoorDash");
-  const [categoryId, setCategoryId] = useState("cat-dining");
+  // Full deterministic rule builder state (clean empty default — P1-4)
+  const [ruleName, setRuleName] = useState("");
+  const [merchantContains, setMerchantContains] = useState("");
+  const [rawNameContains, setRawNameContains] = useState("");
+  const [amountMinStr, setAmountMinStr] = useState("");
+  const [amountMaxStr, setAmountMaxStr] = useState("");
+  const [direction, setDirection] = useState<RuleDirection>("outflow");
+  const [renameMerchant, setRenameMerchant] = useState("");
+  const [categoryId, setCategoryId] = useState("");
   const [markReviewed, setMarkReviewed] = useState(true);
   const [dryRun, setDryRun] = useState<RuleDryRunResult | null>(null);
+  const [applyingAll, setApplyingAll] = useState(false);
+  const [reordering, setReordering] = useState(false);
 
   // Plain-English AI Rule Drafter
   const [aiPrompt, setAiPrompt] = useState("");
@@ -28,19 +70,31 @@ export const RulesPage: React.FC = () => {
     let cancelled = false;
     (async () => {
       try {
-        const [rs, cats, ai] = await Promise.all([
+        const [rs, cats, ai, txs] = await Promise.all([
           api.getRules(),
           api.getCategories(),
           api.getAiStatus(),
+          api.getTransactions(),
         ]);
-        if (!cancelled) {
-          setRules(rs);
-          setCategories(cats);
-          setAiStatus(ai);
-          if (cats.length > 0 && !cats.some((c) => c.id === categoryId)) {
-            setCategoryId(cats[0].id);
-          }
+        if (cancelled) return;
+        setRules(rs);
+        setCategories(cats);
+        setAiStatus(ai);
+        if (cats.length > 0) {
+          setCategoryId((prev) => (prev && cats.some((c) => c.id === prev) ? prev : cats[0].id));
         }
+
+        // Derive top distinct merchant examples from real ledger transactions
+        const counts = new Map<string, number>();
+        for (const tx of txs) {
+          if (tx.is_transfer || !tx.merchant_name.trim()) continue;
+          counts.set(tx.merchant_name, (counts.get(tx.merchant_name) ?? 0) + 1);
+        }
+        const top = Array.from(counts.entries())
+          .sort((a, b) => b[1] - a[1])
+          .slice(0, 5)
+          .map(([name]) => name);
+        setExampleMerchants(top.length > 0 ? top : ["Whole Foods", "Blue Bottle", "Netflix"]);
       } catch (err) {
         if (!cancelled) {
           pushToast(err instanceof Error ? err.message : "Failed to load rules");
@@ -52,18 +106,41 @@ export const RulesPage: React.FC = () => {
     };
   }, [refreshTick, pushToast]);
 
+  const currentConditions = useMemo<RuleConditions>(() => {
+    const cond: RuleConditions = {};
+    if (merchantContains.trim()) cond.merchant_contains = merchantContains.trim();
+    if (rawNameContains.trim()) cond.raw_name_contains = rawNameContains.trim();
+    const minC = parseOptionalDollarsToCents(amountMinStr);
+    const maxC = parseOptionalDollarsToCents(amountMaxStr);
+    if (minC != null) cond.amount_min_cents = minC;
+    if (maxC != null) cond.amount_max_cents = maxC;
+    if (direction !== "any") cond.direction = direction;
+    return cond;
+  }, [merchantContains, rawNameContains, amountMinStr, amountMaxStr, direction]);
+
+  const hasMatchCriteria = Boolean(
+    currentConditions.merchant_contains ||
+      currentConditions.raw_name_contains ||
+      currentConditions.amount_min_cents != null ||
+      currentConditions.amount_max_cents != null,
+  );
+
   // Live dry-run preview whenever builder fields change
   useEffect(() => {
     let cancelled = false;
-    if (!merchantContains.trim()) {
+    if (!hasMatchCriteria) {
       setDryRun({ matched_count: 0, previews: [] });
       return;
     }
     (async () => {
       try {
         const res = await api.dryRunRule({
-          conditions: { merchant_contains: merchantContains.trim(), direction: "outflow" },
-          actions: { set_category_id: categoryId, mark_reviewed: markReviewed },
+          conditions: currentConditions,
+          actions: {
+            set_category_id: categoryId || null,
+            rename_merchant: renameMerchant.trim() || null,
+            mark_reviewed: markReviewed,
+          },
         });
         if (!cancelled) setDryRun(res);
       } catch {
@@ -73,24 +150,46 @@ export const RulesPage: React.FC = () => {
     return () => {
       cancelled = true;
     };
-  }, [merchantContains, categoryId, markReviewed, refreshTick]);
+  }, [hasMatchCriteria, currentConditions, categoryId, renameMerchant, markReviewed, refreshTick]);
 
   const catById = useMemo(() => new Map(categories.map((c) => [c.id, c])), [categories]);
 
+  const applyExampleChip = (merchant: string) => {
+    setMerchantContains(merchant);
+    const catName = catById.get(categoryId)?.name ?? "Category";
+    setRuleName(`${merchant} -> ${catName}`);
+  };
+
   const handleSaveRule = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!ruleName.trim() || !merchantContains.trim()) return;
+    if (!hasMatchCriteria) {
+      pushToast("Enter at least one match condition (merchant, raw statement, or amount range)");
+      return;
+    }
+    const finalName =
+      ruleName.trim() ||
+      `${merchantContains.trim() || rawNameContains.trim() || "Rule"} -> ${catById.get(categoryId)?.name ?? "Action"}`;
     try {
       await api.createRule({
-        name: ruleName.trim(),
+        name: finalName,
         priority: (rules.length + 1) * 10,
         is_enabled: true,
-        conditions: { merchant_contains: merchantContains.trim(), direction: "outflow" },
-        actions: { set_category_id: categoryId, mark_reviewed: markReviewed },
+        conditions: currentConditions,
+        actions: {
+          set_category_id: categoryId || null,
+          rename_merchant: renameMerchant.trim() || null,
+          mark_reviewed: markReviewed,
+        },
         stop_processing: true,
       });
+      setRuleName("");
+      setMerchantContains("");
+      setRawNameContains("");
+      setAmountMinStr("");
+      setAmountMaxStr("");
+      setRenameMerchant("");
       triggerRefresh();
-      pushToast(`Saved deterministic rule "${ruleName.trim()}"`);
+      pushToast(`Saved deterministic rule "${finalName}"`);
     } catch (err) {
       pushToast(err instanceof Error ? err.message : "Failed to save rule");
     }
@@ -105,6 +204,9 @@ export const RulesPage: React.FC = () => {
       setDraftResult(res);
       setRuleName(res.rule.name);
       setMerchantContains(res.rule.conditions.merchant_contains ?? "");
+      setRawNameContains(res.rule.conditions.raw_name_contains ?? "");
+      setDirection(res.rule.conditions.direction ?? "outflow");
+      setRenameMerchant(res.rule.actions.rename_merchant ?? "");
       if (res.rule.actions.set_category_id) setCategoryId(res.rule.actions.set_category_id);
       setMarkReviewed(Boolean(res.rule.actions.mark_reviewed));
     } catch (err) {
@@ -120,6 +222,43 @@ export const RulesPage: React.FC = () => {
       triggerRefresh();
     } catch (err) {
       pushToast(err instanceof Error ? err.message : "Failed to update rule");
+    }
+  };
+
+  const moveRule = async (idx: number, delta: -1 | 1) => {
+    const targetIdx = idx + delta;
+    if (targetIdx < 0 || targetIdx >= rules.length) return;
+    const next = [...rules];
+    const [moved] = next.splice(idx, 1);
+    next.splice(targetIdx, 0, moved);
+    setReordering(true);
+    try {
+      const updated = await api.reorderRules(next.map((r) => r.id));
+      setRules(updated);
+      triggerRefresh();
+      pushToast(`Updated rule priority for "${moved.name}"`);
+    } catch (err) {
+      pushToast(err instanceof Error ? err.message : "Failed to reorder rules");
+    } finally {
+      setReordering(false);
+    }
+  };
+
+  const handleApplyRetroactively = async () => {
+    setApplyingAll(true);
+    try {
+      const res = await api.applyRules();
+      triggerRefresh();
+      pushToast(
+        res.updated_count > 0
+          ? `Applied rules retroactively to ${res.updated_count} transactions`
+          : "All transactions already match active rules (0 updated)",
+        res.updated_count > 0,
+      );
+    } catch (err) {
+      pushToast(err instanceof Error ? err.message : "Failed to apply rules");
+    } finally {
+      setApplyingAll(false);
     }
   };
 
@@ -171,41 +310,127 @@ export const RulesPage: React.FC = () => {
             <h2 className="card-title">Deterministic Rule Builder</h2>
             <span className="badge badge-local">Runs before AI</span>
           </div>
+
+          {exampleMerchants.length > 0 && (
+            <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap", marginBottom: 12 }}>
+              <span style={{ fontSize: 11, color: "var(--text-muted)" }}>Quick examples:</span>
+              {exampleMerchants.map((m) => (
+                <button
+                  key={m}
+                  type="button"
+                  className="filter-chip"
+                  style={{ fontFamily: "var(--font-sans)", fontSize: 11 }}
+                  onClick={() => applyExampleChip(m)}
+                >
+                  {m}
+                </button>
+              ))}
+            </div>
+          )}
+
           <form onSubmit={handleSaveRule} style={{ display: "flex", flexDirection: "column", gap: 10 }}>
             <label style={{ display: "flex", flexDirection: "column", gap: 4, fontSize: 12 }}>
               <span className="section-label">Rule Name</span>
               <input
                 type="text"
                 className="input"
+                placeholder="e.g., Coffee Roasters -> Coffee & Cafes"
                 value={ruleName}
                 onChange={(e) => setRuleName(e.target.value)}
-                required
               />
             </label>
 
-            <label style={{ display: "flex", flexDirection: "column", gap: 4, fontSize: 12 }}>
-              <span className="section-label">If Merchant Contains</span>
-              <input
-                type="text"
-                className="input"
-                value={merchantContains}
-                onChange={(e) => setMerchantContains(e.target.value)}
-                required
-              />
-            </label>
+            <div className="grid-2" style={{ gap: 8 }}>
+              <label style={{ display: "flex", flexDirection: "column", gap: 4, fontSize: 12 }}>
+                <span className="section-label">If Merchant Contains</span>
+                <input
+                  type="text"
+                  className="input"
+                  placeholder="e.g., Blue Bottle"
+                  value={merchantContains}
+                  onChange={(e) => setMerchantContains(e.target.value)}
+                />
+              </label>
 
-            <label style={{ display: "flex", flexDirection: "column", gap: 4, fontSize: 12 }}>
-              <span className="section-label">Then Set Category</span>
-              <select className="select" value={categoryId} onChange={(e) => setCategoryId(e.target.value)}>
-                {categories.map((c) => (
-                  <option key={c.id} value={c.id}>
-                    {c.name} ({c.group_name})
-                  </option>
-                ))}
-              </select>
-            </label>
+              <label style={{ display: "flex", flexDirection: "column", gap: 4, fontSize: 12 }}>
+                <span className="section-label">If Raw Statement Contains</span>
+                <input
+                  type="text"
+                  className="input mono"
+                  placeholder="e.g., SQ *BLUE BOTTLE"
+                  value={rawNameContains}
+                  onChange={(e) => setRawNameContains(e.target.value)}
+                />
+              </label>
+            </div>
 
-            <label style={{ display: "inline-flex", alignItems: "center", gap: 8, fontSize: 12 }}>
+            <div className="grid-3" style={{ gap: 8 }}>
+              <label style={{ display: "flex", flexDirection: "column", gap: 4, fontSize: 12 }}>
+                <span className="section-label">Min Amount ($)</span>
+                <input
+                  type="number"
+                  step="0.01"
+                  min="0"
+                  className="input tabular-nums"
+                  placeholder="0.00"
+                  value={amountMinStr}
+                  onChange={(e) => setAmountMinStr(e.target.value)}
+                />
+              </label>
+
+              <label style={{ display: "flex", flexDirection: "column", gap: 4, fontSize: 12 }}>
+                <span className="section-label">Max Amount ($)</span>
+                <input
+                  type="number"
+                  step="0.01"
+                  min="0"
+                  className="input tabular-nums"
+                  placeholder="Any"
+                  value={amountMaxStr}
+                  onChange={(e) => setAmountMaxStr(e.target.value)}
+                />
+              </label>
+
+              <label style={{ display: "flex", flexDirection: "column", gap: 4, fontSize: 12 }}>
+                <span className="section-label">Direction</span>
+                <select
+                  className="select"
+                  value={direction}
+                  onChange={(e) => setDirection(e.target.value as RuleDirection)}
+                >
+                  <option value="outflow">Outflow (−)</option>
+                  <option value="inflow">Inflow (+)</option>
+                  <option value="any">Any</option>
+                </select>
+              </label>
+            </div>
+
+            <div className="grid-2" style={{ gap: 8 }}>
+              <label style={{ display: "flex", flexDirection: "column", gap: 4, fontSize: 12 }}>
+                <span className="section-label">Then Set Category</span>
+                <select className="select" value={categoryId} onChange={(e) => setCategoryId(e.target.value)}>
+                  <option value="">Keep existing category</option>
+                  {categories.map((c) => (
+                    <option key={c.id} value={c.id}>
+                      {c.name} ({c.group_name})
+                    </option>
+                  ))}
+                </select>
+              </label>
+
+              <label style={{ display: "flex", flexDirection: "column", gap: 4, fontSize: 12 }}>
+                <span className="section-label">Rename Merchant (Optional)</span>
+                <input
+                  type="text"
+                  className="input"
+                  placeholder="Clean display name..."
+                  value={renameMerchant}
+                  onChange={(e) => setRenameMerchant(e.target.value)}
+                />
+              </label>
+            </div>
+
+            <label style={{ display: "inline-flex", alignItems: "center", gap: 8, fontSize: 12, cursor: "pointer" }}>
               <input
                 type="checkbox"
                 checked={markReviewed}
@@ -215,7 +440,7 @@ export const RulesPage: React.FC = () => {
             </label>
 
             <div style={{ marginTop: 4 }}>
-              <button type="submit" className="btn btn-primary">
+              <button type="submit" className="btn btn-primary" disabled={!hasMatchCriteria}>
                 Save Rule
               </button>
             </div>
@@ -229,90 +454,171 @@ export const RulesPage: React.FC = () => {
               {dryRun?.matched_count ?? 0} matches
             </span>
           </div>
-          <div style={{ maxHeight: 240, overflowY: "auto" }}>
-            <table className="data-table">
-              <thead>
-                <tr>
-                  <th>Date</th>
-                  <th>Merchant</th>
-                  <th className="num">Amount</th>
-                </tr>
-              </thead>
-              <tbody>
-                {(dryRun?.previews ?? []).map((p) => (
-                  <tr key={p.transaction_id}>
-                    <td className="tabular-nums" style={{ color: "var(--text-muted)", fontSize: 12 }}>
-                      {p.posted_date}
-                    </td>
-                    <td>{p.after_merchant}</td>
-                    <td className="num">
-                      <MoneyCell cents={p.amount_cents} />
-                    </td>
-                  </tr>
-                ))}
-                {(dryRun?.previews.length ?? 0) === 0 && (
+          {!hasMatchCriteria ? (
+            <div className="empty-state" style={{ padding: "24px 14px" }}>
+              <div className="empty-state-icon">
+                <Icon name="rules" size={16} />
+              </div>
+              <div className="empty-state-title">Enter a match condition to preview</div>
+              <div className="empty-state-desc">
+                Pick a quick example chip or type a merchant, raw statement text, or amount range to see matching transactions live.
+              </div>
+            </div>
+          ) : (
+            <div style={{ maxHeight: 280, overflowY: "auto" }}>
+              <table className="data-table">
+                <thead>
                   <tr>
-                    <td colSpan={3} style={{ color: "var(--text-muted)", fontSize: 12 }}>
-                      No transactions match this condition.
-                    </td>
+                    <th>Date</th>
+                    <th>Merchant</th>
+                    <th className="num">Amount</th>
                   </tr>
-                )}
-              </tbody>
-            </table>
-          </div>
+                </thead>
+                <tbody>
+                  {(dryRun?.previews ?? []).map((p) => (
+                    <tr key={p.transaction_id}>
+                      <td className="tabular-nums" style={{ color: "var(--text-muted)", fontSize: 12 }}>
+                        {p.posted_date}
+                      </td>
+                      <td>
+                        {p.after_merchant}
+                        {p.after_merchant !== p.before_merchant && (
+                          <span style={{ fontSize: 10, color: "var(--text-muted)", marginLeft: 5 }}>
+                            (was {p.before_merchant})
+                          </span>
+                        )}
+                      </td>
+                      <td className="num">
+                        <MoneyCell cents={p.amount_cents} />
+                      </td>
+                    </tr>
+                  ))}
+                  {(dryRun?.previews.length ?? 0) === 0 && (
+                    <tr>
+                      <td colSpan={3} style={{ color: "var(--text-muted)", fontSize: 12 }}>
+                        No transactions match this condition yet.
+                      </td>
+                    </tr>
+                  )}
+                </tbody>
+              </table>
+            </div>
+          )}
         </div>
       </div>
 
       {/* Ordered Rules Table */}
       <div className="card" style={{ padding: 0, overflow: "hidden" }}>
-        <div className="card-header" style={{ padding: "14px 16px 8px", marginBottom: 0 }}>
-          <h2 className="card-title">Ordered Rules ({rules.length})</h2>
+        <div className="card-header" style={{ padding: "14px 16px 10px", marginBottom: 0 }}>
+          <div>
+            <h2 className="card-title">Ordered Rules ({rules.length})</h2>
+            <div style={{ fontSize: 11, color: "var(--text-muted)" }}>
+              Evaluated top-to-bottom before AI categorization
+            </div>
+          </div>
+          <button
+            type="button"
+            className="btn btn-sm btn-primary"
+            onClick={() => void handleApplyRetroactively()}
+            disabled={applyingAll || rules.length === 0}
+          >
+            <Icon name="check" size={12} />
+            {applyingAll ? "Applying..." : "Apply Rules Retroactively"}
+          </button>
         </div>
-        <table className="data-table">
-          <thead>
-            <tr>
-              <th>Priority</th>
-              <th>Rule</th>
-              <th>Condition</th>
-              <th>Action</th>
-              <th>Status</th>
-              <th className="num">Actions</th>
-            </tr>
-          </thead>
-          <tbody>
-            {rules.map((r) => (
-              <tr key={r.id}>
-                <td className="mono tabular-nums" style={{ color: "var(--text-muted)" }}>
-                  #{r.priority}
-                </td>
-                <td style={{ fontWeight: 500 }}>{r.name}</td>
-                <td className="mono" style={{ fontSize: 11, color: "var(--text-secondary)" }}>
-                  merchant ~ &quot;{r.conditions.merchant_contains ?? "*"}&quot;
-                </td>
-                <td>
-                  <span className="badge chip-shared">
-                    {catById.get(r.actions.set_category_id ?? "")?.name ?? "None"}
-                  </span>
-                </td>
-                <td>
-                  <button
-                    type="button"
-                    className={`badge ${r.is_enabled ? "badge-local" : "chip-shared"}`}
-                    style={{ border: "none", cursor: "pointer" }}
-                    onClick={() => void toggleRule(r)}
-                  >
-                    {r.is_enabled ? "Enabled" : "Paused"}
-                  </button>
-                </td>
-                <td className="num">
-                  <button type="button" className="btn btn-sm btn-ghost" onClick={() => void deleteRule(r.id)}>
-                    Delete
-                  </button>
-                </td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
+
+        {rules.length === 0 ? (
+          <div style={{ padding: 16 }}>
+            <div className="empty-state">
+              <div className="empty-state-title">No deterministic rules yet</div>
+              <div className="empty-state-desc">
+                Create a rule above or draft one in plain English to categorize recurring merchants automatically.
+              </div>
+            </div>
+          </div>
+        ) : (
+          <div style={{ overflowX: "auto" }}>
+            <table className="data-table">
+              <thead>
+                <tr>
+                  <th>Priority</th>
+                  <th>Rule</th>
+                  <th>Conditions</th>
+                  <th>Action</th>
+                  <th>Status</th>
+                  <th className="num">Actions</th>
+                </tr>
+              </thead>
+              <tbody>
+                {rules.map((r, idx) => (
+                  <tr key={r.id}>
+                    <td className="mono tabular-nums" style={{ color: "var(--text-muted)", whiteSpace: "nowrap" }}>
+                      <div style={{ display: "inline-flex", alignItems: "center", gap: 4 }}>
+                        <span>#{r.priority}</span>
+                        <button
+                          type="button"
+                          className="btn btn-ghost btn-sm"
+                          style={{ padding: "1px 5px" }}
+                          disabled={idx === 0 || reordering}
+                          onClick={() => void moveRule(idx, -1)}
+                          aria-label={`Move ${r.name} up`}
+                          title="Increase priority"
+                        >
+                          ↑
+                        </button>
+                        <button
+                          type="button"
+                          className="btn btn-ghost btn-sm"
+                          style={{ padding: "1px 5px" }}
+                          disabled={idx === rules.length - 1 || reordering}
+                          onClick={() => void moveRule(idx, 1)}
+                          aria-label={`Move ${r.name} down`}
+                          title="Decrease priority"
+                        >
+                          ↓
+                        </button>
+                      </div>
+                    </td>
+                    <td style={{ fontWeight: 500 }}>{r.name}</td>
+                    <td className="mono" style={{ fontSize: 11, color: "var(--text-secondary)" }}>
+                      {formatRuleConditions(r.conditions)}
+                    </td>
+                    <td>
+                      <div style={{ display: "flex", gap: 4, flexWrap: "wrap" }}>
+                        {r.actions.set_category_id && (
+                          <span className="badge chip-shared">
+                            {catById.get(r.actions.set_category_id)?.name ?? r.actions.set_category_id}
+                          </span>
+                        )}
+                        {r.actions.rename_merchant && (
+                          <span className="badge chip-private">→ {r.actions.rename_merchant}</span>
+                        )}
+                        {r.actions.mark_reviewed && (
+                          <span className="badge badge-local">Auto-review</span>
+                        )}
+                      </div>
+                    </td>
+                    <td>
+                      <button
+                        type="button"
+                        className={`badge ${r.is_enabled ? "badge-local" : "chip-shared"}`}
+                        style={{ border: "none", cursor: "pointer" }}
+                        onClick={() => void toggleRule(r)}
+                      >
+                        {r.is_enabled ? "Enabled" : "Paused"}
+                      </button>
+                    </td>
+                    <td className="num">
+                      <button type="button" className="btn btn-sm btn-ghost" onClick={() => void deleteRule(r.id)}>
+                        Delete
+                      </button>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
       </div>
     </div>
   );

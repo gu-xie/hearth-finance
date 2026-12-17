@@ -54,3 +54,15 @@ export function formatYearMonth(ym: string, style: "long" | "short" = "long"): s
   const names = style === "long" ? MONTH_NAMES_LONG : MONTH_NAMES_SHORT;
   return `${names[m - 1]} ${yStr}`;
 }
+
+/** Shifts a `YYYY-MM` string by `deltaMonths` (positive or negative) in UTC. */
+export function shiftYearMonth(ym: string, deltaMonths: number): string {
+  const [yStr, mStr] = ym.split("-");
+  const y = Number(yStr);
+  const m = Number(mStr);
+  if (!Number.isFinite(y) || !Number.isFinite(m) || m < 1 || m > 12) {
+    return ym;
+  }
+  const d = new Date(Date.UTC(y, m - 1 + deltaMonths, 1));
+  return `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, "0")}`;
+}
