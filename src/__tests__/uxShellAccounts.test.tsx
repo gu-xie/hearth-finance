@@ -127,10 +127,18 @@ describe("Issue #24 UX Polish: Command Palette, Onboarding, Charts, Accounts & M
           seedCalls += 1;
           seeded = true;
           return jsonResponse({
-            has_sample_data: true,
-            sample_accounts: 1,
-            sample_transactions: 42,
-            sample_connections: 1,
+            connections: 1,
+            accounts: 1,
+            categories: 13,
+            tags: 5,
+            transactions: 42,
+            unreviewed_transactions: 6,
+            pending_transactions: 2,
+            rules: 3,
+            recurring_series: 4,
+            saved_reports: 2,
+            balance_snapshots: 12,
+            network_logs: 4,
           });
         }
         if (path === "/api/v1/accounts") return jsonResponse(seeded ? seededAccounts : []);

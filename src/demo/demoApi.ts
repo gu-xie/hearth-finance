@@ -25,6 +25,8 @@ import type {
   Rule,
   RuleDryRunResult,
   RuleMatchPreview,
+  SandboxClearSummary,
+  SandboxSeedSummary,
   SandboxStatus,
   SavedReport,
   SpendPulseReport,
@@ -1471,27 +1473,41 @@ export const demoApi = {
     };
   },
 
-  async seedSampleData(): Promise<SandboxStatus> {
+  async seedSampleData(): Promise<SandboxSeedSummary> {
     state = buildInitialState();
     return {
-      has_sample_data: true,
-      sample_accounts: state.accounts.length,
-      sample_transactions: state.transactions.length,
-      sample_connections: state.connections.length,
+      connections: state.connections.length,
+      accounts: state.accounts.length,
+      categories: state.categories.length,
+      tags: state.tags.length,
+      transactions: state.transactions.length,
+      unreviewed_transactions: state.transactions.filter((t) => !t.is_reviewed).length,
+      pending_transactions: state.transactions.filter((t) => t.is_pending).length,
+      rules: state.rules.length,
+      recurring_series: state.recurring.length,
+      saved_reports: state.savedReports.length,
+      balance_snapshots: state.accounts.length * 12,
+      network_logs: state.networkLog.length,
     };
   },
 
-  async clearSampleData(): Promise<SandboxStatus> {
+  async clearSampleData(): Promise<SandboxClearSummary> {
+    const summary: SandboxClearSummary = {
+      deleted_transactions: state.transactions.length,
+      deleted_balance_snapshots: state.accounts.length * 12,
+      deleted_recurring_series: state.recurring.length,
+      deleted_accounts: state.accounts.length,
+      deleted_connections: state.connections.length,
+      deleted_rules: state.rules.length,
+      deleted_saved_reports: state.savedReports.length,
+      deleted_tags: 0,
+      deleted_network_logs: state.networkLog.length,
+    };
     state.accounts = [];
     state.connections = [];
     state.transactions = [];
     state.recurring = [];
-    return {
-      has_sample_data: false,
-      sample_accounts: 0,
-      sample_transactions: 0,
-      sample_connections: 0,
-    };
+    return summary;
   },
 
   async getAuthStatus(): Promise<AuthStatus> {

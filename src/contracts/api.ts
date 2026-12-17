@@ -24,6 +24,8 @@ import type {
   RecurringSeries,
   Rule,
   RuleDryRunResult,
+  SandboxClearSummary,
+  SandboxSeedSummary,
   SandboxStatus,
   SavedReport,
   SpendPulseReport,
@@ -178,15 +180,15 @@ export const api = {
       () => demoApi.getSandboxStatus(),
     ),
 
-  seedSampleData: (): Promise<SandboxStatus> =>
+  seedSampleData: (): Promise<SandboxSeedSummary> =>
     withFallback(
-      () => fetchJson<SandboxStatus>("/sandbox/seed", { method: "POST" }),
+      () => fetchJson<SandboxSeedSummary>("/sandbox/seed", { method: "POST" }),
       () => demoApi.seedSampleData(),
     ),
 
-  clearSampleData: (): Promise<SandboxStatus> =>
+  clearSampleData: (): Promise<SandboxClearSummary> =>
     withFallback(
-      () => fetchJson<SandboxStatus>("/sandbox/clear", { method: "POST" }),
+      () => fetchJson<SandboxClearSummary>("/sandbox/clear", { method: "POST" }),
       () => demoApi.clearSampleData(),
     ),
 

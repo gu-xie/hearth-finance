@@ -467,6 +467,33 @@ export interface SandboxStatus {
   sample_connections: number;
 }
 
+export interface SandboxSeedSummary {
+  connections: number;
+  accounts: number;
+  categories: number;
+  tags: number;
+  transactions: number;
+  unreviewed_transactions: number;
+  pending_transactions: number;
+  rules: number;
+  recurring_series: number;
+  saved_reports: number;
+  balance_snapshots: number;
+  network_logs: number;
+}
+
+export interface SandboxClearSummary {
+  deleted_transactions: number;
+  deleted_balance_snapshots: number;
+  deleted_recurring_series: number;
+  deleted_accounts: number;
+  deleted_connections: number;
+  deleted_rules: number;
+  deleted_saved_reports: number;
+  deleted_tags: number;
+  deleted_network_logs: number;
+}
+
 export interface CreateTransactionInput {
   account_id: string;
   posted_date: string;

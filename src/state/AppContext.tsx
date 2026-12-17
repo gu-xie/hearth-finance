@@ -386,10 +386,17 @@ export const AppProvider: React.FC<{ children: React.ReactNode; initialRoute?: R
   const loadSampleData = useCallback(async () => {
     setSandboxBusy(true);
     try {
-      const status = await api.seedSampleData();
-      setSandboxStatus(status);
+      const summary = await api.seedSampleData();
+      setSandboxStatus({
+        has_sample_data: summary.accounts > 0 || summary.transactions > 0,
+        sample_accounts: summary.accounts,
+        sample_transactions: summary.transactions,
+        sample_connections: summary.connections,
+      });
       triggerRefresh();
-      pushToast("Loaded 12-month sample household dataset");
+      pushToast(
+        `Loaded 12-month sample dataset (${summary.accounts} accounts, ${summary.transactions} transactions)`,
+      );
     } catch (err) {
       pushToast(err instanceof Error ? err.message : "Failed to load sample dataset");
     } finally {
@@ -400,8 +407,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode; initialRoute?: R
   const clearSampleData = useCallback(async () => {
     setSandboxBusy(true);
     try {
-      const status = await api.clearSampleData();
-      setSandboxStatus(status);
+      await api.clearSampleData();
+      setSandboxStatus({
+        has_sample_data: false,
+        sample_accounts: 0,
+        sample_transactions: 0,
+        sample_connections: 0,
+      });
       triggerRefresh();
       pushToast("Cleared sample dataset — real accounts untouched");
     } catch (err) {
