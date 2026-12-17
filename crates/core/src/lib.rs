@@ -8,6 +8,8 @@ pub mod config;
 pub mod db;
 pub mod demo;
 pub mod privacy;
+pub mod ssrf;
+pub mod tenant;
 pub mod types;
 pub mod vault;
 

@@ -26,18 +26,52 @@ export function isVaultProxiedPath(pathname: string): boolean {
   );
 }
 
+export type CloudVaultFetch = (input: Request) => Promise<Response>;
+
 /**
  * Forwards authenticated browser API requests for `privacy_vault` households
- * into the household's `VaultRelayDO` Durable Object (after `requireSession` and
- * `enforceWritableEntitlement`).
+ * into `VaultRelayDO`, or for `cloud_vault` households to the stateless Rust
+ * Cloud Vault container (after `requireSession` and `enforceWritableEntitlement`).
  */
-export const vaultProxyHandler: MiddlewareHandler<AppEnv> = async (c, next) => {
-  const url = new URL(c.req.url);
-  if (!isVaultProxiedPath(url.pathname)) {
-    return next();
-  }
+export function createVaultProxyHandler(
+  cloudVaultFetch: CloudVaultFetch = (req) => fetch(req),
+): MiddlewareHandler<AppEnv> {
+  return async (c, next) => {
+    const url = new URL(c.req.url);
+    if (!isVaultProxiedPath(url.pathname)) {
+      return next();
+    }
 
-  const session = c.get("session")!;
+    const session = c.get("session")!;
+
+    if (session.household.storage_mode === "cloud_vault") {
+      const origin = c.env?.CLOUD_VAULT_ORIGIN?.trim().replace(/\/+$/, "");
+      if (!origin) {
+        return c.json(
+          { error: "Managed Cloud Vault is not configured", code: "cloud_vault_unconfigured" },
+          503,
+        );
+      }
+      const targetUrl = `${origin}${url.pathname}${url.search}`;
+      const forwardHeaders = new Headers(c.req.raw.headers);
+      forwardHeaders.delete("cookie");
+      forwardHeaders.set("x-hearth-household-id", session.household.id);
+      forwardHeaders.set("x-hearth-user-id", session.user.id);
+      forwardHeaders.set("x-hearth-user-email", session.user.email);
+      forwardHeaders.set("x-hearth-user-name", session.user.display_name);
+      forwardHeaders.set("x-hearth-user-role", session.household_role);
+      if (c.env?.CLOUD_VAULT_SHARED_SECRET?.trim()) {
+        forwardHeaders.set("x-hearth-tunnel-secret", c.env.CLOUD_VAULT_SHARED_SECRET.trim());
+      }
+      const hasBody = !["GET", "HEAD"].includes(c.req.method.toUpperCase());
+      return cloudVaultFetch(
+        new Request(targetUrl, {
+          method: c.req.method,
+          headers: forwardHeaders,
+          body: hasBody ? await c.req.raw.arrayBuffer() : undefined,
+        }),
+      );
+    }
   const primaryVault = await c.get("store").findPrimaryVault(session.household.id);
   if (!primaryVault) {
     return c.json(
@@ -106,4 +140,5 @@ export const vaultProxyHandler: MiddlewareHandler<AppEnv> = async (c, next) => {
   }
 
   return resp;
-};
+  };
+}
