@@ -163,6 +163,63 @@ fn resolve_user_from_headers(headers: &HeaderMap, state: &AppState) -> ApiResult
     let db = state.lock_db()?;
     let now = Utc::now().to_rfc3339();
 
+    // Strictly opt-in trusted tunnel identity for embedded `hearth-vault` dispatch.
+    if let Some(expected_secret) = state.tunnel_auth_secret.as_deref() {
+        let provided = headers
+            .get("x-hearth-tunnel-secret")
+            .and_then(|v| v.to_str().ok());
+        if provided == Some(expected_secret) {
+            let user_id = headers
+                .get("x-hearth-user-id")
+                .and_then(|v| v.to_str().ok())
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            let email = headers
+                .get("x-hearth-user-email")
+                .and_then(|v| v.to_str().ok())
+                .map(|s| s.trim().to_ascii_lowercase())
+                .filter(|s| !s.is_empty());
+            if let (Some(user_id), Some(email)) = (user_id, email) {
+                let display_name = headers
+                    .get("x-hearth-user-name")
+                    .and_then(|v| v.to_str().ok())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or(&email)
+                    .to_string();
+                let role_str = match headers
+                    .get("x-hearth-user-role")
+                    .and_then(|v| v.to_str().ok())
+                    .map(str::trim)
+                {
+                    Some("admin") => "admin",
+                    _ => "member",
+                };
+                db.conn().execute(
+                    "INSERT INTO users (id, email, display_name, role, password_hash, created_at, updated_at)
+                     VALUES (?1, ?2, ?3, ?4, '!tunnel-managed!', ?5, ?5)
+                     ON CONFLICT(id) DO UPDATE SET
+                       email = excluded.email,
+                       display_name = excluded.display_name,
+                       role = excluded.role,
+                       updated_at = excluded.updated_at",
+                    rusqlite::params![user_id, email, display_name, role_str, now],
+                )?;
+                seed_default_categories_if_empty(db.conn())?;
+                let user = db
+                    .conn()
+                    .query_row(
+                        "SELECT id, email, display_name, role, created_at, updated_at
+                         FROM users WHERE id = ?1",
+                        [user_id],
+                        row_to_user,
+                    )
+                    .optional()?;
+                return Ok(user);
+            }
+        }
+    }
+
     if let Some(token) = extract_cookie_token(headers) {
         let token_hash = hash_session_token(&token);
         let user = db
