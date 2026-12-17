@@ -1,7 +1,7 @@
 import { Hono, type MiddlewareHandler } from "hono";
 import { isValidEmail, normalizeEmail } from "../crypto";
 import { buildPlatformInviteMessage } from "../email";
-import type { EmailSender } from "../types";
+import type { EmailSender, Env } from "../types";
 import type { AppEnv } from "./auth";
 import { requireSession } from "./auth";
 
@@ -16,7 +16,7 @@ export const requireSuperadmin: MiddlewareHandler<AppEnv> = async (c, next) => {
   return next();
 };
 
-export function createAdminRouter(emailSender: EmailSender) {
+export function createAdminRouter(getEmailSender: (env?: Env) => EmailSender) {
   const router = new Hono<AppEnv>();
   router.use("*", requireSession, requireSuperadmin);
 
@@ -61,7 +61,7 @@ export function createAdminRouter(emailSender: EmailSender) {
     });
 
     const publicUrl = c.env?.PUBLIC_URL?.trim() || "https://hearthmoney.app";
-    await emailSender.sendPlatformInvite({
+    await getEmailSender(c.env).sendPlatformInvite({
       to: invite.email,
       publicUrl,
       trialDays: invite.trial_days,
@@ -128,7 +128,7 @@ export function createAdminRouter(emailSender: EmailSender) {
     await store.markWaitlistApprovedByEmail(email);
 
     const publicUrl = c.env?.PUBLIC_URL?.trim() || "https://hearthmoney.app";
-    await emailSender.sendPlatformInvite({
+    await getEmailSender(c.env).sendPlatformInvite({
       to: email,
       publicUrl,
       trialDays,

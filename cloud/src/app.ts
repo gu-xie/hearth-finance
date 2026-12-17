@@ -1,11 +1,12 @@
 import { Hono, type MiddlewareHandler } from "hono";
 import { defaultGoogleOAuthClient } from "./crypto";
 import { probeDatabase, resolveConnectionString, withDbClient } from "./db";
-import { noopEmailSender } from "./email";
+import { resolveEmailSender } from "./email";
 import { enforceWritableEntitlement } from "./entitlements";
 import { createAdminRouter } from "./routes/admin";
 import type { AppEnv } from "./routes/auth";
 import { createAuthRouter, requireSession } from "./routes/auth";
+import { createBillingRouter, createStripeWebhookRouter, type StripeFetch } from "./routes/billing";
 import { createCloudAiRouter, type UpstreamFetch } from "./routes/cloudAi";
 import { createHouseholdRouter } from "./routes/household";
 import { createVaultProxyHandler, isVaultProxiedPath, type CloudVaultFetch } from "./routes/vaultProxy";
@@ -14,7 +15,7 @@ import { createWaitlistRouter } from "./routes/waitlist";
 import { csrfOriginMiddleware, securityHeadersMiddleware } from "./security";
 import type { ControlPlaneStore } from "./store";
 import { PostgresControlPlaneStore } from "./store";
-import type { DbExecutor, EmailSender, GoogleOAuthClient } from "./types";
+import type { DbExecutor, EmailSender, Env, GoogleOAuthClient } from "./types";
 
 export const CLOUD_VERSION = "0.1.0";
 
@@ -31,12 +32,15 @@ export interface CreateAppOptions {
   aiUpstreamFetch?: UpstreamFetch;
   /** Optional upstream fetch override for Phase 2 Cloud Vault routing tests. */
   cloudVaultFetch?: CloudVaultFetch;
+  /** Optional upstream fetch override for Stripe API tests. */
+  stripeFetch?: StripeFetch;
 }
 
 export function createApp(options: CreateAppOptions = {}) {
   const app = new Hono<AppEnv>();
   const oauthClient = options.oauthClient ?? defaultGoogleOAuthClient;
-  const emailSender = options.emailSender ?? noopEmailSender;
+  const getEmailSender = (env?: Env): EmailSender =>
+    options.emailSender ?? resolveEmailSender(env);
 
   app.use("*", securityHeadersMiddleware);
   app.use("/api/v1/*", csrfOriginMiddleware);
@@ -128,14 +132,18 @@ export function createApp(options: CreateAppOptions = {}) {
   app.use("/api/v1/vaults/*", bindStore);
   app.use("/api/v1/vault-tunnel", bindStore);
   app.use("/api/v1/cloud-ai/*", bindStore);
+  app.use("/api/v1/billing/*", bindStore);
+  app.use("/api/v1/webhooks/stripe", bindStore);
 
   app.route("/api/v1/auth", createAuthRouter(oauthClient));
   app.route("/api/v1/waitlist", createWaitlistRouter());
-  app.route("/api/v1/household", createHouseholdRouter(emailSender));
-  app.route("/api/v1/admin", createAdminRouter(emailSender));
+  app.route("/api/v1/household", createHouseholdRouter(getEmailSender));
+  app.route("/api/v1/admin", createAdminRouter(getEmailSender));
   app.route("/api/v1/vaults", createVaultsRouter());
   app.route("/api/v1/vault-tunnel", createVaultTunnelRouter());
   app.route("/api/v1/cloud-ai", createCloudAiRouter(options.aiUpstreamFetch));
+  app.route("/api/v1/billing", createBillingRouter(options.stripeFetch));
+  app.route("/api/v1/webhooks/stripe", createStripeWebhookRouter());
 
   // Proxy all financial/domain routes through Session -> Trial Gate -> VaultRelayDO.
   const onlyVaultProxied =

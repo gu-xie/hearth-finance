@@ -174,6 +174,12 @@ export interface Env {
   PAID_AI_INSIGHTS_QUOTA?: string;
   CLOUD_VAULT_ORIGIN?: string;
   CLOUD_VAULT_SHARED_SECRET?: string;
+  STRIPE_SECRET_KEY?: string;
+  STRIPE_WEBHOOK_SECRET?: string;
+  STRIPE_PRICE_FOUNDING_MEMBER?: string;
+  STRIPE_PRICE_PRO_MANAGED_SYNC?: string;
+  RESEND_API_KEY?: string;
+  EMAIL_FROM?: string;
 }
 
 export interface VaultAuthContext {
