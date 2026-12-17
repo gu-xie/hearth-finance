@@ -2,10 +2,14 @@ import { Hono, type MiddlewareHandler } from "hono";
 import { defaultGoogleOAuthClient } from "./crypto";
 import { probeDatabase, resolveConnectionString, withDbClient } from "./db";
 import { noopEmailSender } from "./email";
+import { enforceWritableEntitlement } from "./entitlements";
 import { createAdminRouter } from "./routes/admin";
 import type { AppEnv } from "./routes/auth";
-import { createAuthRouter } from "./routes/auth";
+import { createAuthRouter, requireSession } from "./routes/auth";
+import { createCloudAiRouter, type UpstreamFetch } from "./routes/cloudAi";
 import { createHouseholdRouter } from "./routes/household";
+import { isVaultProxiedPath, vaultProxyHandler } from "./routes/vaultProxy";
+import { createVaultsRouter, createVaultTunnelRouter } from "./routes/vaults";
 import { createWaitlistRouter } from "./routes/waitlist";
 import { csrfOriginMiddleware, securityHeadersMiddleware } from "./security";
 import type { ControlPlaneStore } from "./store";
@@ -23,6 +27,8 @@ export interface CreateAppOptions {
   oauthClient?: GoogleOAuthClient;
   /** Optional transactional email sender (no-op in Phase 1). */
   emailSender?: EmailSender;
+  /** Optional upstream fetch override for Managed AI Proxy tests. */
+  aiUpstreamFetch?: UpstreamFetch;
 }
 
 export function createApp(options: CreateAppOptions = {}) {
@@ -112,11 +118,36 @@ export function createApp(options: CreateAppOptions = {}) {
   app.use("/api/v1/household", bindStore);
   app.use("/api/v1/household/*", bindStore);
   app.use("/api/v1/admin/*", bindStore);
+  app.use("/api/v1/vaults", bindStore);
+  app.use("/api/v1/vaults/*", bindStore);
+  app.use("/api/v1/vault-tunnel", bindStore);
+  app.use("/api/v1/cloud-ai/*", bindStore);
 
   app.route("/api/v1/auth", createAuthRouter(oauthClient));
   app.route("/api/v1/waitlist", createWaitlistRouter());
   app.route("/api/v1/household", createHouseholdRouter(emailSender));
   app.route("/api/v1/admin", createAdminRouter(emailSender));
+  app.route("/api/v1/vaults", createVaultsRouter());
+  app.route("/api/v1/vault-tunnel", createVaultTunnelRouter());
+  app.route("/api/v1/cloud-ai", createCloudAiRouter(options.aiUpstreamFetch));
+
+  // Proxy all financial/domain routes through Session -> Trial Gate -> VaultRelayDO.
+  const onlyVaultProxied =
+    (mw: MiddlewareHandler<AppEnv>): MiddlewareHandler<AppEnv> =>
+    async (c, next) => {
+      if (!isVaultProxiedPath(new URL(c.req.url).pathname)) {
+        return next();
+      }
+      return mw(c, next);
+    };
+
+  app.all(
+    "/api/v1/*",
+    onlyVaultProxied(bindStore),
+    onlyVaultProxied(requireSession),
+    onlyVaultProxied(enforceWritableEntitlement),
+    onlyVaultProxied(vaultProxyHandler),
+  );
 
   app.all("/api/v1/*", (c) => {
     return c.json({ error: "API endpoint not found" }, 404);

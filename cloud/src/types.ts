@@ -165,6 +165,25 @@ export interface Env {
   GOOGLE_OAUTH_CLIENT_ID?: string;
   GOOGLE_OAUTH_CLIENT_SECRET?: string;
   SESSION_SIGNING_SECRET?: string;
+  PLATFORM_AI_DECISION_URL?: string;
+  PLATFORM_AI_INSIGHTS_URL?: string;
+  PLATFORM_AI_API_KEY?: string;
+  TRIAL_AI_DECIDE_QUOTA?: string;
+  TRIAL_AI_INSIGHTS_QUOTA?: string;
+  PAID_AI_DECIDE_QUOTA?: string;
+  PAID_AI_INSIGHTS_QUOTA?: string;
+}
+
+export interface VaultAuthContext {
+  vault: VaultRecord;
+  household: HouseholdRecord;
+}
+
+export interface AiUsageRecord {
+  household_id: string;
+  year_month: string;
+  decision_calls: number;
+  insights_calls: number;
 }
 
 export interface QueryResultRow {

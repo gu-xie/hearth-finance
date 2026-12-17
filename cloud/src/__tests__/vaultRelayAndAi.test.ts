@@ -1,0 +1,313 @@
+import { describe, expect, it } from "vitest";
+import { createApp } from "../app";
+import { sha256Hex } from "../crypto";
+import { SESSION_COOKIE_NAME } from "../routes/auth";
+import { InMemoryControlPlaneStore } from "../store";
+import { base64ToBytes, bytesToBase64, normalizePairingCode } from "../tunnelProtocol";
+import type { Env } from "../types";
+
+function makeEnv(overrides: Partial<Env> = {}): Env {
+  return {
+    PUBLIC_URL: "https://hearthmoney.app",
+    EDITION: "saas",
+    DEFAULT_TRIAL_DAYS: "14",
+    MAX_HOUSEHOLD_MEMBERS: "4",
+    PLATFORM_AI_DECISION_URL: "https://ai.example.com/decide",
+    PLATFORM_AI_INSIGHTS_URL: "https://ai.example.com/insights",
+    PLATFORM_AI_API_KEY: "sk-platform-test",
+    TRIAL_AI_DECIDE_QUOTA: "2",
+    TRIAL_AI_INSIGHTS_QUOTA: "1",
+    ...overrides,
+  };
+}
+
+function makeFakeRelayNamespace(
+  handler: (req: Request, householdId: string) => Response | Promise<Response>,
+): DurableObjectNamespace {
+  return {
+    idFromName(name: string) {
+      return name as unknown as DurableObjectId;
+    },
+    get(id: DurableObjectId) {
+      return {
+        fetch(input: RequestInfo | URL, init?: RequestInit) {
+          const req = input instanceof Request ? input : new Request(String(input), init);
+          return Promise.resolve(handler(req, String(id)));
+        },
+      } as unknown as DurableObjectStub;
+    },
+  } as unknown as DurableObjectNamespace;
+}
+
+describe("Vault Pairing, Relay Proxy & Managed AI Proxy", () => {
+  it("encodes/decodes tunnel base64 payloads and normalizes pairing codes", () => {
+    const sample = new TextEncoder().encode("date,amount,merchant\n2026-12-17,-6.75,Blue Bottle");
+    const encoded = bytesToBase64(sample);
+    expect(new TextDecoder().decode(base64ToBytes(encoded))).toContain("Blue Bottle");
+    expect(normalizePairingCode("ab12 cd34")).toBe("AB12-CD34");
+    expect(normalizePairingCode("short")).toBe("");
+  });
+
+  it("completes the full device pairing lifecycle and mints the vault token only once", async () => {
+    const store = new InMemoryControlPlaneStore();
+    const { user, household } = await store.createUserWithNewHousehold({
+      googleSub: "sub-alex",
+      email: "alex@example.com",
+      displayName: "Alex",
+      avatarUrl: null,
+      platformRole: "user",
+      householdName: "Alex Household",
+      maxMembers: 4,
+      trialDays: 14,
+      comped: false,
+    });
+    await store.createSession({
+      userId: user.id,
+      activeHouseholdId: household.id,
+      tokenHash: await sha256Hex("sess-alex"),
+      expiresAt: new Date(Date.now() + 86_400_000).toISOString(),
+    });
+
+    const app = createApp({ store });
+    const env = makeEnv();
+    const userHeaders = {
+      host: "hearthmoney.app",
+      origin: "https://hearthmoney.app",
+      cookie: `${SESSION_COOKIE_NAME}=sess-alex`,
+      "content-type": "application/json",
+    };
+
+    // 1. Vault initiates pairing
+    const initRes = await app.request(
+      "https://hearthmoney.app/api/v1/vaults/pair/init",
+      {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ device_name: "Mac Mini", os: "macos", app_version: "0.1.0" }),
+      },
+      env,
+    );
+    expect(initRes.status).toBe(201);
+    const initBody = (await initRes.json()) as {
+      code: string;
+      poll_token: string;
+      verification_url: string;
+    };
+    expect(initBody.code).toMatch(/^[A-Z2-9]{4}-[A-Z2-9]{4}$/);
+    expect(initBody.verification_url).toContain("https://hearthmoney.app/#/vault/pair?code=");
+
+    // 2. Poll before confirm -> pending
+    const poll1 = await app.request(
+      "https://hearthmoney.app/api/v1/vaults/pair/poll",
+      {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ poll_token: initBody.poll_token }),
+      },
+      env,
+    );
+    expect(poll1.status).toBe(200);
+    expect(await poll1.json()).toEqual({ status: "pending" });
+
+    // 3. Admin confirms pairing in browser
+    const confirmRes = await app.request(
+      "https://hearthmoney.app/api/v1/vaults/pair/confirm",
+      {
+        method: "POST",
+        headers: userHeaders,
+        body: JSON.stringify({ code: initBody.code.toLowerCase(), device_name: "Home Mac Mini" }),
+      },
+      env,
+    );
+    expect(confirmRes.status).toBe(200);
+    const confirmBody = (await confirmRes.json()) as { vault: { id: string; device_name: string } };
+    expect(confirmBody.vault.device_name).toBe("Home Mac Mini");
+
+    // 4. Poll after confirm -> receives raw token ONCE + tunnel URL
+    const poll2 = await app.request(
+      "https://hearthmoney.app/api/v1/vaults/pair/poll",
+      {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ poll_token: initBody.poll_token }),
+      },
+      env,
+    );
+    expect(poll2.status).toBe(200);
+    const poll2Body = (await poll2.json()) as {
+      status: string;
+      vault_token: string;
+      tunnel_url: string;
+    };
+    expect(poll2Body.status).toBe("paired");
+    expect(poll2Body.vault_token).toHaveLength(64);
+    expect(poll2Body.tunnel_url).toBe("wss://hearthmoney.app/api/v1/vault-tunnel");
+
+    // 5. Second poll fails with 404 (token cannot be retrieved twice)
+    const poll3 = await app.request(
+      "https://hearthmoney.app/api/v1/vaults/pair/poll",
+      {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ poll_token: initBody.poll_token }),
+      },
+      env,
+    );
+    expect(poll3.status).toBe(404);
+  });
+
+  it("proxies browser API requests through trial gate into VaultRelayDO with verified user headers", async () => {
+    const store = new InMemoryControlPlaneStore();
+    const { user, household } = await store.createUserWithNewHousehold({
+      googleSub: "sub-alex",
+      email: "alex@example.com",
+      displayName: "Alex",
+      avatarUrl: null,
+      platformRole: "user",
+      householdName: "Alex Household",
+      maxMembers: 4,
+      trialDays: -1, // expired trial
+      comped: false,
+    });
+    await store.createSession({
+      userId: user.id,
+      activeHouseholdId: household.id,
+      tokenHash: await sha256Hex("sess-alex"),
+      expiresAt: new Date(Date.now() + 86_400_000).toISOString(),
+    });
+
+    const capturedHeaders: Array<Record<string, string>> = [];
+    const fakeRelay = makeFakeRelayNamespace((req) => {
+      capturedHeaders.push({
+        path: req.headers.get("x-hearth-target-path") ?? "",
+        method: req.headers.get("x-hearth-target-method") ?? "",
+        userId: req.headers.get("x-hearth-user-id") ?? "",
+        userRole: req.headers.get("x-hearth-user-role") ?? "",
+      });
+      return Response.json([{ id: "acct-1", name: "Checking" }]);
+    });
+
+    const app = createApp({ store });
+    const env = makeEnv({ VAULT_RELAY: fakeRelay });
+    const headers = {
+      host: "hearthmoney.app",
+      origin: "https://hearthmoney.app",
+      cookie: `${SESSION_COOKIE_NAME}=sess-alex`,
+    };
+
+    // Unpaired household gets 503 vault_not_paired on GET /accounts
+    const unpairedRes = await app.request("https://hearthmoney.app/api/v1/accounts", { headers }, env);
+    expect(unpairedRes.status).toBe(503);
+    expect(await unpairedRes.json()).toMatchObject({ code: "vault_not_paired" });
+
+    // Pair a vault
+    const codeHash = await sha256Hex("ABCD-2345");
+    await store.createPairingCode({
+      codeHash,
+      tempSecretHash: await sha256Hex("poll-1"),
+      deviceName: "Studio Mac",
+      os: "macos",
+      appVersion: "0.1.0",
+      expiresAt: new Date(Date.now() + 60_000).toISOString(),
+    });
+    await store.confirmPairingCode({
+      codeHash,
+      householdId: household.id,
+      userId: user.id,
+      nowIso: new Date().toISOString(),
+    });
+
+    // POST /accounts is blocked with 402 because trial is expired (never hits relay)
+    const mutRes = await app.request(
+      "https://hearthmoney.app/api/v1/accounts",
+      { method: "POST", headers, body: JSON.stringify({ name: "Savings" }) },
+      env,
+    );
+    expect(mutRes.status).toBe(402);
+    expect(capturedHeaders.length).toBe(0);
+
+    // GET /accounts is allowed during expired trial and forwarded with verified user headers
+    const getRes = await app.request("https://hearthmoney.app/api/v1/accounts", { headers }, env);
+    expect(getRes.status).toBe(200);
+    expect(await getRes.json()).toEqual([{ id: "acct-1", name: "Checking" }]);
+    expect(capturedHeaders[0]).toEqual({
+      path: "/api/v1/accounts",
+      method: "GET",
+      userId: user.id,
+      userRole: "admin",
+    });
+  });
+
+  it("enforces vault auth, trial state, and monthly quotas on /api/v1/cloud-ai/*", async () => {
+    const store = new InMemoryControlPlaneStore();
+    const { user, household } = await store.createUserWithNewHousehold({
+      googleSub: "sub-ai",
+      email: "ai@example.com",
+      displayName: "AI User",
+      avatarUrl: null,
+      platformRole: "user",
+      householdName: "AI Household",
+      maxMembers: 4,
+      trialDays: 14,
+      comped: false,
+    });
+    const codeHash = await sha256Hex("WXYZ-6789");
+    const pollHash = await sha256Hex("poll-ai");
+    await store.createPairingCode({
+      codeHash,
+      tempSecretHash: pollHash,
+      deviceName: "Mac",
+      os: "macos",
+      appVersion: "0.1.0",
+      expiresAt: new Date(Date.now() + 60_000).toISOString(),
+    });
+    await store.confirmPairingCode({
+      codeHash,
+      householdId: household.id,
+      userId: user.id,
+      nowIso: new Date().toISOString(),
+    });
+    const rawVaultToken = "vault-token-secret-123";
+    await store.pollAndConsumePairingCode({
+      tempSecretHash: pollHash,
+      newTokenHash: await sha256Hex(rawVaultToken),
+      nowIso: new Date().toISOString(),
+    });
+
+    const app = createApp({
+      store,
+      aiUpstreamFetch: async () => Response.json({ label: "Coffee & Cafes", confidence: 0.94 }),
+    });
+    const env = makeEnv({ TRIAL_AI_DECIDE_QUOTA: "2" });
+
+    // Missing/bad token -> 401
+    const unauth = await app.request(
+      "https://hearthmoney.app/api/v1/cloud-ai/decide",
+      { method: "POST", body: JSON.stringify({}) },
+      env,
+    );
+    expect(unauth.status).toBe(401);
+
+    const authHeaders = {
+      authorization: `Bearer ${rawVaultToken}`,
+      "content-type": "application/json",
+    };
+
+    // Calls 1 and 2 succeed (quota = 2)
+    expect(
+      (await app.request("https://hearthmoney.app/api/v1/cloud-ai/decide", { method: "POST", headers: authHeaders, body: "{}" }, env)).status,
+    ).toBe(200);
+    expect(
+      (await app.request("https://hearthmoney.app/api/v1/cloud-ai/decide", { method: "POST", headers: authHeaders, body: "{}" }, env)).status,
+    ).toBe(200);
+
+    // Call 3 hits 429 ai_quota_exceeded
+    const over = await app.request(
+      "https://hearthmoney.app/api/v1/cloud-ai/decide",
+      { method: "POST", headers: authHeaders, body: "{}" },
+      env,
+    );
+    expect(over.status).toBe(429);
+    expect(await over.json()).toMatchObject({ code: "ai_quota_exceeded" });
+  });
+});
