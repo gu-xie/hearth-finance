@@ -1,17 +1,33 @@
-import { Hono } from "hono";
-import { probeDatabase } from "./db";
+import { Hono, type MiddlewareHandler } from "hono";
+import { defaultGoogleOAuthClient } from "./crypto";
+import { probeDatabase, resolveConnectionString, withDbClient } from "./db";
+import { noopEmailSender } from "./email";
+import type { AppEnv } from "./routes/auth";
+import { createAuthRouter } from "./routes/auth";
+import { createHouseholdRouter } from "./routes/household";
+import { createWaitlistRouter } from "./routes/waitlist";
 import { csrfOriginMiddleware, securityHeadersMiddleware } from "./security";
-import type { DbExecutor, Env } from "./types";
+import type { ControlPlaneStore } from "./store";
+import { PostgresControlPlaneStore } from "./store";
+import type { DbExecutor, EmailSender, GoogleOAuthClient } from "./types";
 
 export const CLOUD_VERSION = "0.1.0";
 
 export interface CreateAppOptions {
-  /** Optional DB executor override for unit tests (`null` simulates unconfigured DB). */
+  /** Optional DB executor override for `/healthz` tests (`null` simulates unconfigured DB). */
   db?: DbExecutor | null;
+  /** Optional `ControlPlaneStore` override for deterministic tests. */
+  store?: ControlPlaneStore;
+  /** Optional Google OAuth code-exchange/ID-token verifier override for tests. */
+  oauthClient?: GoogleOAuthClient;
+  /** Optional transactional email sender (no-op in Phase 1). */
+  emailSender?: EmailSender;
 }
 
 export function createApp(options: CreateAppOptions = {}) {
-  const app = new Hono<{ Bindings: Env }>();
+  const app = new Hono<AppEnv>();
+  const oauthClient = options.oauthClient ?? defaultGoogleOAuthClient;
+  const emailSender = options.emailSender ?? noopEmailSender;
 
   app.use("*", securityHeadersMiddleware);
   app.use("/api/v1/*", csrfOriginMiddleware);
@@ -64,6 +80,39 @@ export function createApp(options: CreateAppOptions = {}) {
       max_household_members: maxHouseholdMembers,
     });
   });
+
+  // Explicitly block legacy self-hosted password endpoints in SaaS edition.
+  app.post("/api/v1/auth/setup", (c) =>
+    c.json({ error: "password setup is disabled in SaaS mode; sign in with Google" }, 403),
+  );
+  app.post("/api/v1/auth/login", (c) =>
+    c.json({ error: "password login is disabled in SaaS mode; sign in with Google" }, 403),
+  );
+
+  // Bind ControlPlaneStore for all control-plane API routes.
+  const bindStore: MiddlewareHandler<AppEnv> = async (c, next) => {
+    if (options.store) {
+      c.set("store", options.store);
+      await next();
+      return;
+    }
+    if (!resolveConnectionString(c.env ?? {})) {
+      return c.json({ error: "control plane database is not configured" }, 503);
+    }
+    return withDbClient(c.env ?? {}, async (db) => {
+      c.set("store", new PostgresControlPlaneStore(db));
+      await next();
+    });
+  };
+
+  app.use("/api/v1/auth/*", bindStore);
+  app.use("/api/v1/waitlist", bindStore);
+  app.use("/api/v1/waitlist/*", bindStore);
+  app.use("/api/v1/household/*", bindStore);
+
+  app.route("/api/v1/auth", createAuthRouter(oauthClient));
+  app.route("/api/v1/waitlist", createWaitlistRouter());
+  app.route("/api/v1/household", createHouseholdRouter(emailSender));
 
   app.all("/api/v1/*", (c) => {
     return c.json({ error: "API endpoint not found" }, 404);

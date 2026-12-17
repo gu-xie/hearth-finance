@@ -128,7 +128,7 @@ describe("CSRF Origin middleware", () => {
 
   it("allows same-origin mutating requests matching PUBLIC_URL or Host", async () => {
     const res = await app.request(
-      "https://hearthmoney.app/api/v1/waitlist",
+      "https://hearthmoney.app/api/v1/nonexistent-mutation",
       {
         method: "POST",
         headers: {

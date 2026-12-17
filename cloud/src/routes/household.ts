@@ -1,0 +1,134 @@
+import { Hono } from "hono";
+import { isValidEmail, normalizeEmail } from "../crypto";
+import { buildHouseholdInviteMessage } from "../email";
+import type { EmailSender, HouseholdRole } from "../types";
+import type { AppEnv } from "./auth";
+import { requireSession } from "./auth";
+
+const HOUSEHOLD_INVITE_TTL_DAYS = 14;
+
+export function createHouseholdRouter(emailSender: EmailSender) {
+  const router = new Hono<AppEnv>();
+  router.use("*", requireSession);
+
+  router.get("/users", async (c) => {
+    const session = c.get("session")!;
+    const members = await c.get("store").listHouseholdMembers(session.household.id);
+    return c.json(
+      members.map((m) => ({
+        id: m.user_id,
+        email: m.email,
+        display_name: m.display_name,
+        avatar_url: m.avatar_url,
+        role: m.role,
+        created_at: m.joined_at,
+        updated_at: m.joined_at,
+      })),
+    );
+  });
+
+  router.get("/invites", async (c) => {
+    const session = c.get("session")!;
+    const invites = await c.get("store").listHouseholdInvites(session.household.id);
+    const seatsUsed = await c
+      .get("store")
+      .countHouseholdSeatsUsed(session.household.id, new Date().toISOString());
+    return c.json({
+      invites,
+      seats_used: seatsUsed,
+      max_members: session.household.max_members,
+    });
+  });
+
+  router.post("/invites", async (c) => {
+    const session = c.get("session")!;
+    if (session.household_role !== "admin") {
+      return c.json({ error: "household admin privileges required" }, 403);
+    }
+
+    let body: { email?: unknown; role?: unknown };
+    try {
+      body = (await c.req.json()) as { email?: unknown; role?: unknown };
+    } catch {
+      return c.json({ error: "invalid JSON body" }, 400);
+    }
+
+    const rawEmail = typeof body.email === "string" ? body.email : "";
+    if (!isValidEmail(rawEmail)) {
+      return c.json({ error: "a valid email address is required" }, 400);
+    }
+    const email = normalizeEmail(rawEmail);
+    const role: HouseholdRole = body.role === "admin" ? "admin" : "member";
+    const store = c.get("store");
+    const nowIso = new Date().toISOString();
+
+    const members = await store.listHouseholdMembers(session.household.id);
+    if (members.some((m) => m.email === email)) {
+      return c.json({ error: "this email is already a member of your household" }, 409);
+    }
+
+    const seatsUsed = await store.countHouseholdSeatsUsed(session.household.id, nowIso);
+    if (seatsUsed >= session.household.max_members) {
+      return c.json(
+        {
+          error: `household member limit reached (${session.household.max_members} max including pending invites)`,
+        },
+        409,
+      );
+    }
+
+    const expiresAt = new Date(Date.now() + HOUSEHOLD_INVITE_TTL_DAYS * 86_400_000).toISOString();
+    let invite;
+    try {
+      invite = await store.createHouseholdInvite({
+        householdId: session.household.id,
+        email,
+        role,
+        invitedByUserId: session.user.id,
+        expiresAt,
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "failed to create invite";
+      if (msg.toLowerCase().includes("duplicate") || msg.toLowerCase().includes("unique") || msg.includes("pending invite")) {
+        return c.json({ error: "a pending invite already exists for this email" }, 409);
+      }
+      throw err;
+    }
+
+    const publicUrl = c.env?.PUBLIC_URL?.trim() || "https://hearthmoney.app";
+    await emailSender.sendHouseholdInvite({
+      to: email,
+      publicUrl,
+      householdName: session.household.name,
+      inviterName: session.user.display_name,
+    });
+
+    return c.json(
+      {
+        invite,
+        invite_message: buildHouseholdInviteMessage(
+          publicUrl,
+          session.household.name,
+          session.user.display_name,
+          email,
+        ),
+      },
+      201,
+    );
+  });
+
+  router.delete("/invites/:id", async (c) => {
+    const session = c.get("session")!;
+    if (session.household_role !== "admin") {
+      return c.json({ error: "household admin privileges required" }, 403);
+    }
+    const inviteId = c.req.param("id");
+    const revoked = await c.get("store").revokeHouseholdInvite(session.household.id, inviteId);
+    if (!revoked) {
+      return c.json({ error: "pending invite not found" }, 404);
+    }
+    return c.json({ ok: true });
+  });
+
+  return router;
+}

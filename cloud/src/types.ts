@@ -3,6 +3,8 @@ export type PlanCode = "beta_trial" | "founding_member" | "comped" | "pro_manage
 export type SubscriptionStatus = "trialing" | "active" | "past_due" | "canceled" | "comped";
 export type PlatformRole = "superadmin" | "user";
 export type HouseholdRole = "admin" | "member";
+export type InviteStatus = "pending" | "accepted" | "revoked";
+export type WaitlistStatus = "pending" | "approved" | "dismissed";
 export type VaultOs = "macos" | "windows" | "linux";
 
 export interface CloudUser {
@@ -24,9 +26,63 @@ export interface HouseholdRecord {
   plan_code: PlanCode;
   subscription_status: SubscriptionStatus;
   trial_ends_at: string | null;
+  stripe_customer_id: string | null;
+  stripe_subscription_id: string | null;
   max_members: number;
   created_at: string;
   updated_at: string;
+  deleted_at: string | null;
+}
+
+export interface HouseholdMemberView {
+  user_id: string;
+  email: string;
+  display_name: string;
+  avatar_url: string | null;
+  role: HouseholdRole;
+  joined_at: string;
+}
+
+export interface PlatformInviteRecord {
+  id: string;
+  email: string;
+  invited_by_user_id: string | null;
+  trial_days: number;
+  comped: boolean;
+  note: string;
+  status: InviteStatus;
+  created_at: string;
+  accepted_at: string | null;
+}
+
+export interface HouseholdInviteRecord {
+  id: string;
+  household_id: string;
+  email: string;
+  role: HouseholdRole;
+  invited_by_user_id: string;
+  status: InviteStatus;
+  expires_at: string;
+  created_at: string;
+}
+
+export interface WaitlistRequestRecord {
+  id: string;
+  email: string;
+  name: string;
+  note: string;
+  status: WaitlistStatus;
+  created_at: string;
+  reviewed_at: string | null;
+  reviewed_by_user_id: string | null;
+}
+
+export interface SessionContext {
+  session_id: string;
+  expires_at: string;
+  user: CloudUser;
+  household: HouseholdRecord;
+  household_role: HouseholdRole;
 }
 
 export interface VaultRecord {
@@ -39,6 +95,40 @@ export interface VaultRecord {
   last_seen_at: string | null;
   revoked_at: string | null;
   created_at: string;
+}
+
+export interface VerifiedGoogleIdentity {
+  sub: string;
+  email: string;
+  email_verified: boolean;
+  name: string;
+  picture: string | null;
+}
+
+export interface GoogleOAuthClient {
+  exchangeAndVerify(params: {
+    code: string;
+    codeVerifier: string;
+    redirectUri: string;
+    expectedNonce: string;
+    clientId: string;
+    clientSecret: string;
+  }): Promise<VerifiedGoogleIdentity>;
+}
+
+export interface EmailSender {
+  sendPlatformInvite(params: {
+    to: string;
+    publicUrl: string;
+    trialDays: number;
+    comped: boolean;
+  }): Promise<void>;
+  sendHouseholdInvite(params: {
+    to: string;
+    publicUrl: string;
+    householdName: string;
+    inviterName: string;
+  }): Promise<void>;
 }
 
 export interface Env {
