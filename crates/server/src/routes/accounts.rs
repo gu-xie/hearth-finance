@@ -1,0 +1,576 @@
+//! Accounts CRUD (with shared/private household isolation), Net Worth history,
+//! and Categories & Tags endpoints.
+
+use crate::auth::AuthUser;
+use crate::db_helpers::{load_all_categories, row_to_account, row_to_category, row_to_tag};
+use crate::error::{ApiError, ApiResult};
+use crate::state::AppState;
+use axum::extract::{Path, Query, State};
+use axum::routing::{get, patch};
+use axum::{Json, Router};
+use chrono::Utc;
+use hearth_core::types::{
+    Account, AccountType, AccountVisibility, Category, Tag, UserRole,
+};
+use rusqlite::OptionalExtension;
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+use uuid::Uuid;
+
+pub fn router() -> Router<AppState> {
+    Router::new()
+        .route("/accounts", get(list_accounts).post(create_account))
+        .route("/accounts/net-worth", get(get_net_worth))
+        .route(
+            "/accounts/{id}",
+            patch(update_account).delete(delete_account),
+        )
+        .route("/categories", get(list_categories).post(create_category))
+        .route("/categories/{id}", patch(update_category))
+        .route("/tags", get(list_tags).post(create_tag))
+}
+
+async fn list_accounts(
+    State(state): State<AppState>,
+    AuthUser(user): AuthUser,
+) -> ApiResult<Json<Vec<Account>>> {
+    let db = state.lock_db()?;
+    let mut stmt = db.conn().prepare(
+        "SELECT id, connection_id, owner_user_id, visibility, external_id, name, mask,
+                institution_name, account_type, account_subtype, currency,
+                current_balance_cents, available_balance_cents, is_manual, is_hidden,
+                created_at, updated_at
+         FROM accounts
+         WHERE visibility = 'shared' OR owner_user_id = ?1
+         ORDER BY is_hidden ASC, account_type ASC, name ASC",
+    )?;
+    let accounts = stmt
+        .query_map([&user.id], row_to_account)?
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(Json(accounts))
+}
+
+#[derive(Debug, Deserialize)]
+struct CreateAccountRequest {
+    name: String,
+    institution_name: String,
+    account_type: AccountType,
+    #[serde(default = "default_shared")]
+    visibility: AccountVisibility,
+    #[serde(default)]
+    current_balance_cents: i64,
+    available_balance_cents: Option<i64>,
+    mask: Option<String>,
+    account_subtype: Option<String>,
+    currency: Option<String>,
+    #[serde(default = "default_true")]
+    is_manual: bool,
+}
+
+fn default_shared() -> AccountVisibility {
+    AccountVisibility::Shared
+}
+
+fn default_true() -> bool {
+    true
+}
+
+async fn create_account(
+    State(state): State<AppState>,
+    AuthUser(user): AuthUser,
+    Json(req): Json<CreateAccountRequest>,
+) -> ApiResult<Json<Account>> {
+    let name = req.name.trim().to_string();
+    let institution_name = req.institution_name.trim().to_string();
+    if name.is_empty() {
+        return Err(ApiError::bad_request("account name is required"));
+    }
+    if institution_name.is_empty() {
+        return Err(ApiError::bad_request("institution_name is required"));
+    }
+
+    let now = Utc::now();
+    let now_str = now.to_rfc3339();
+    let today = now.format("%Y-%m-%d").to_string();
+    let account = Account {
+        id: format!("acct-{}", Uuid::new_v4()),
+        connection_id: None,
+        owner_user_id: user.id.clone(),
+        visibility: req.visibility,
+        external_id: None,
+        name,
+        mask: req.mask,
+        institution_name,
+        account_type: req.account_type,
+        account_subtype: req.account_subtype,
+        currency: req.currency.unwrap_or_else(|| "USD".to_string()),
+        current_balance_cents: req.current_balance_cents,
+        available_balance_cents: req.available_balance_cents,
+        is_manual: req.is_manual,
+        is_hidden: false,
+        created_at: now_str.clone(),
+        updated_at: now_str,
+    };
+
+    let db = state.lock_db()?;
+    db.conn().execute(
+        "INSERT INTO accounts (
+            id, connection_id, owner_user_id, visibility, external_id, name, mask,
+            institution_name, account_type, account_subtype, currency,
+            current_balance_cents, available_balance_cents, is_manual, is_hidden,
+            created_at, updated_at
+         ) VALUES (?1, NULL, ?2, ?3, NULL, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, 0, ?13, ?14)",
+        rusqlite::params![
+            account.id,
+            account.owner_user_id,
+            account.visibility.as_str(),
+            account.name,
+            account.mask,
+            account.institution_name,
+            account.account_type.as_str(),
+            account.account_subtype,
+            account.currency,
+            account.current_balance_cents,
+            account.available_balance_cents,
+            i32::from(account.is_manual),
+            account.created_at,
+            account.updated_at,
+        ],
+    )?;
+
+    db.conn().execute(
+        "INSERT INTO account_balances (id, account_id, as_of_date, balance_cents, source)
+         VALUES (?1, ?2, ?3, ?4, 'manual')
+         ON CONFLICT(account_id, as_of_date) DO UPDATE SET balance_cents = excluded.balance_cents",
+        rusqlite::params![
+            format!("bal-{}", Uuid::new_v4()),
+            account.id,
+            today,
+            account.current_balance_cents,
+        ],
+    )?;
+
+    Ok(Json(account))
+}
+
+#[derive(Debug, Deserialize)]
+struct UpdateAccountRequest {
+    name: Option<String>,
+    visibility: Option<AccountVisibility>,
+    is_hidden: Option<bool>,
+    current_balance_cents: Option<i64>,
+    available_balance_cents: Option<i64>,
+}
+
+async fn update_account(
+    State(state): State<AppState>,
+    AuthUser(user): AuthUser,
+    Path(id): Path<String>,
+    Json(req): Json<UpdateAccountRequest>,
+) -> ApiResult<Json<Account>> {
+    let db = state.lock_db()?;
+    let existing = db
+        .conn()
+        .query_row(
+            "SELECT id, connection_id, owner_user_id, visibility, external_id, name, mask,
+                    institution_name, account_type, account_subtype, currency,
+                    current_balance_cents, available_balance_cents, is_manual, is_hidden,
+                    created_at, updated_at
+             FROM accounts
+             WHERE id = ?1 AND (visibility = 'shared' OR owner_user_id = ?2)",
+            rusqlite::params![&id, &user.id],
+            row_to_account,
+        )
+        .optional()?
+        .ok_or_else(|| ApiError::not_found(format!("account '{id}' not found")))?;
+
+    if req.visibility.is_some()
+        && existing.owner_user_id != user.id
+        && user.role != UserRole::Admin
+    {
+        return Err(ApiError::forbidden(
+            "only the account owner or an admin can change visibility",
+        ));
+    }
+
+    let name = req
+        .name
+        .map(|n| n.trim().to_string())
+        .filter(|n| !n.is_empty())
+        .unwrap_or(existing.name);
+    let visibility = req.visibility.unwrap_or(existing.visibility);
+    let is_hidden = req.is_hidden.unwrap_or(existing.is_hidden);
+    let balance_changed = req
+        .current_balance_cents
+        .is_some_and(|b| b != existing.current_balance_cents);
+    let current_balance_cents = req
+        .current_balance_cents
+        .unwrap_or(existing.current_balance_cents);
+    let available_balance_cents = req
+        .available_balance_cents
+        .or(existing.available_balance_cents);
+    let now = Utc::now();
+    let now_str = now.to_rfc3339();
+
+    db.conn().execute(
+        "UPDATE accounts
+         SET name = ?1, visibility = ?2, is_hidden = ?3,
+             current_balance_cents = ?4, available_balance_cents = ?5, updated_at = ?6
+         WHERE id = ?7",
+        rusqlite::params![
+            name,
+            visibility.as_str(),
+            i32::from(is_hidden),
+            current_balance_cents,
+            available_balance_cents,
+            now_str,
+            id,
+        ],
+    )?;
+
+    if balance_changed {
+        let today = now.format("%Y-%m-%d").to_string();
+        db.conn().execute(
+            "INSERT INTO account_balances (id, account_id, as_of_date, balance_cents, source)
+             VALUES (?1, ?2, ?3, ?4, 'manual')
+             ON CONFLICT(account_id, as_of_date) DO UPDATE SET balance_cents = excluded.balance_cents",
+            rusqlite::params![
+                format!("bal-{}", Uuid::new_v4()),
+                id,
+                today,
+                current_balance_cents,
+            ],
+        )?;
+    }
+
+    let updated = db.conn().query_row(
+        "SELECT id, connection_id, owner_user_id, visibility, external_id, name, mask,
+                institution_name, account_type, account_subtype, currency,
+                current_balance_cents, available_balance_cents, is_manual, is_hidden,
+                created_at, updated_at
+         FROM accounts WHERE id = ?1",
+        [&id],
+        row_to_account,
+    )?;
+
+    Ok(Json(updated))
+}
+
+async fn delete_account(
+    State(state): State<AppState>,
+    AuthUser(user): AuthUser,
+    Path(id): Path<String>,
+) -> ApiResult<Json<serde_json::Value>> {
+    let db = state.lock_db()?;
+    let owner: Option<String> = db
+        .conn()
+        .query_row(
+            "SELECT owner_user_id FROM accounts
+             WHERE id = ?1 AND (visibility = 'shared' OR owner_user_id = ?2)",
+            rusqlite::params![&id, &user.id],
+            |r| r.get(0),
+        )
+        .optional()?;
+    let Some(owner_id) = owner else {
+        return Err(ApiError::not_found(format!("account '{id}' not found")));
+    };
+    if owner_id != user.id && user.role != UserRole::Admin {
+        return Err(ApiError::forbidden(
+            "only the account owner or an admin can delete an account",
+        ));
+    }
+
+    db.conn().execute("DELETE FROM accounts WHERE id = ?1", [&id])?;
+    Ok(Json(serde_json::json!({ "deleted": true, "id": id })))
+}
+
+#[derive(Debug, Deserialize)]
+struct NetWorthQuery {
+    months: Option<usize>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct NetWorthPoint {
+    pub date: String,
+    pub assets_cents: i64,
+    pub liabilities_cents: i64,
+    pub net_worth_cents: i64,
+}
+
+async fn get_net_worth(
+    State(state): State<AppState>,
+    AuthUser(user): AuthUser,
+    Query(q): Query<NetWorthQuery>,
+) -> ApiResult<Json<Vec<NetWorthPoint>>> {
+    let months = q.months.unwrap_or(12).clamp(1, 60);
+    let db = state.lock_db()?;
+
+    // Aggregate historical snapshots from `account_balances` scoped to visible, non-hidden accounts.
+    let mut stmt = db.conn().prepare(
+        "SELECT substr(b.as_of_date, 1, 7) AS ym, b.as_of_date, b.account_id, b.balance_cents
+         FROM account_balances b
+         JOIN accounts a ON a.id = b.account_id
+         WHERE a.is_hidden = 0 AND (a.visibility = 'shared' OR a.owner_user_id = ?1)
+         ORDER BY b.as_of_date ASC",
+    )?;
+
+    // For each (month, account_id), keep the latest snapshot in that month.
+    let mut by_month: BTreeMap<String, (String, BTreeMap<String, i64>)> = BTreeMap::new();
+    let rows = stmt
+        .query_map([&user.id], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, i64>(3)?,
+            ))
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+
+    for (ym, as_of_date, account_id, balance_cents) in rows {
+        let entry = by_month
+            .entry(ym)
+            .or_insert_with(|| (as_of_date.clone(), BTreeMap::new()));
+        if as_of_date > entry.0 {
+            entry.0 = as_of_date;
+        }
+        entry.1.insert(account_id, balance_cents);
+    }
+
+    let mut points: Vec<NetWorthPoint> = Vec::new();
+    let mut latest_known: BTreeMap<String, i64> = BTreeMap::new();
+
+    for (_ym, (date, acct_map)) in by_month {
+        for (acct_id, bal) in acct_map {
+            latest_known.insert(acct_id, bal);
+        }
+        let mut assets_cents = 0i64;
+        let mut liabilities_cents = 0i64;
+        for &bal in latest_known.values() {
+            if bal >= 0 {
+                assets_cents += bal;
+            } else {
+                liabilities_cents += bal.abs();
+            }
+        }
+        points.push(NetWorthPoint {
+            date,
+            assets_cents,
+            liabilities_cents,
+            net_worth_cents: assets_cents - liabilities_cents,
+        });
+    }
+
+    // If no historical snapshots exist yet, synthesize a single point from current balances.
+    if points.is_empty() {
+        let mut acct_stmt = db.conn().prepare(
+            "SELECT current_balance_cents FROM accounts
+             WHERE is_hidden = 0 AND (visibility = 'shared' OR owner_user_id = ?1)",
+        )?;
+        let bals: Vec<i64> = acct_stmt
+            .query_map([&user.id], |r| r.get(0))?
+            .collect::<Result<Vec<_>, _>>()?;
+        let mut assets_cents = 0i64;
+        let mut liabilities_cents = 0i64;
+        for bal in bals {
+            if bal >= 0 {
+                assets_cents += bal;
+            } else {
+                liabilities_cents += bal.abs();
+            }
+        }
+        points.push(NetWorthPoint {
+            date: Utc::now().format("%Y-%m-%d").to_string(),
+            assets_cents,
+            liabilities_cents,
+            net_worth_cents: assets_cents - liabilities_cents,
+        });
+    }
+
+    if points.len() > months {
+        points = points.split_off(points.len() - months);
+    }
+
+    Ok(Json(points))
+}
+
+// ============================================================================
+// Categories & Tags
+// ============================================================================
+
+async fn list_categories(
+    State(state): State<AppState>,
+    AuthUser(_user): AuthUser,
+) -> ApiResult<Json<Vec<Category>>> {
+    let db = state.lock_db()?;
+    Ok(Json(load_all_categories(db.conn())?))
+}
+
+#[derive(Debug, Deserialize)]
+struct CreateCategoryRequest {
+    group_name: String,
+    name: String,
+    icon: Option<String>,
+    color: Option<String>,
+    #[serde(default)]
+    is_income: bool,
+    #[serde(default)]
+    is_transfer: bool,
+    #[serde(default = "default_sort")]
+    sort_order: i32,
+}
+
+fn default_sort() -> i32 {
+    100
+}
+
+async fn create_category(
+    State(state): State<AppState>,
+    AuthUser(_user): AuthUser,
+    Json(req): Json<CreateCategoryRequest>,
+) -> ApiResult<Json<Category>> {
+    let name = req.name.trim().to_string();
+    let group_name = req.group_name.trim().to_string();
+    if name.is_empty() || group_name.is_empty() {
+        return Err(ApiError::bad_request(
+            "category name and group_name are required",
+        ));
+    }
+
+    let cat = Category {
+        id: format!("cat-{}", Uuid::new_v4()),
+        group_name,
+        name,
+        icon: req.icon.unwrap_or_else(|| "tag".to_string()),
+        color: req.color.unwrap_or_else(|| "#7b889e".to_string()),
+        is_income: req.is_income,
+        is_transfer: req.is_transfer,
+        is_system: false,
+        sort_order: req.sort_order,
+    };
+
+    let db = state.lock_db()?;
+    db.conn().execute(
+        "INSERT INTO categories (id, group_name, name, icon, color, is_income, is_transfer, is_system, sort_order)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 0, ?8)",
+        rusqlite::params![
+            cat.id,
+            cat.group_name,
+            cat.name,
+            cat.icon,
+            cat.color,
+            i32::from(cat.is_income),
+            i32::from(cat.is_transfer),
+            cat.sort_order,
+        ],
+    )?;
+
+    Ok(Json(cat))
+}
+
+#[derive(Debug, Deserialize)]
+struct UpdateCategoryRequest {
+    group_name: Option<String>,
+    name: Option<String>,
+    icon: Option<String>,
+    color: Option<String>,
+    sort_order: Option<i32>,
+}
+
+async fn update_category(
+    State(state): State<AppState>,
+    AuthUser(_user): AuthUser,
+    Path(id): Path<String>,
+    Json(req): Json<UpdateCategoryRequest>,
+) -> ApiResult<Json<Category>> {
+    let db = state.lock_db()?;
+    let existing = db
+        .conn()
+        .query_row(
+            "SELECT id, group_name, name, icon, color, is_income, is_transfer, is_system, sort_order
+             FROM categories WHERE id = ?1",
+            [&id],
+            row_to_category,
+        )
+        .optional()?
+        .ok_or_else(|| ApiError::not_found(format!("category '{id}' not found")))?;
+
+    let updated = Category {
+        group_name: req.group_name.unwrap_or(existing.group_name),
+        name: req.name.unwrap_or(existing.name),
+        icon: req.icon.unwrap_or(existing.icon),
+        color: req.color.unwrap_or(existing.color),
+        sort_order: req.sort_order.unwrap_or(existing.sort_order),
+        ..existing
+    };
+
+    db.conn().execute(
+        "UPDATE categories SET group_name = ?1, name = ?2, icon = ?3, color = ?4, sort_order = ?5
+         WHERE id = ?6",
+        rusqlite::params![
+            updated.group_name,
+            updated.name,
+            updated.icon,
+            updated.color,
+            updated.sort_order,
+            id,
+        ],
+    )?;
+
+    Ok(Json(updated))
+}
+
+async fn list_tags(
+    State(state): State<AppState>,
+    AuthUser(_user): AuthUser,
+) -> ApiResult<Json<Vec<Tag>>> {
+    let db = state.lock_db()?;
+    let mut stmt = db
+        .conn()
+        .prepare("SELECT id, name, color FROM tags ORDER BY name ASC")?;
+    let tags = stmt
+        .query_map([], row_to_tag)?
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(Json(tags))
+}
+
+#[derive(Debug, Deserialize)]
+struct CreateTagRequest {
+    name: String,
+    color: Option<String>,
+}
+
+async fn create_tag(
+    State(state): State<AppState>,
+    AuthUser(_user): AuthUser,
+    Json(req): Json<CreateTagRequest>,
+) -> ApiResult<Json<Tag>> {
+    let name = req.name.trim().to_string();
+    if name.is_empty() {
+        return Err(ApiError::bad_request("tag name is required"));
+    }
+
+    let db = state.lock_db()?;
+    if let Some(existing) = db
+        .conn()
+        .query_row(
+            "SELECT id, name, color FROM tags WHERE lower(name) = lower(?1)",
+            [&name],
+            row_to_tag,
+        )
+        .optional()?
+    {
+        return Ok(Json(existing));
+    }
+
+    let tag = Tag {
+        id: format!("tag-{}", Uuid::new_v4()),
+        name,
+        color: req.color.unwrap_or_else(|| "#6cc0f5".to_string()),
+    };
+    db.conn().execute(
+        "INSERT INTO tags (id, name, color) VALUES (?1, ?2, ?3)",
+        rusqlite::params![tag.id, tag.name, tag.color],
+    )?;
+    Ok(Json(tag))
+}
