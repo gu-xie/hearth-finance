@@ -1,4 +1,4 @@
-//! Comprehensive Axum integration tests for Hearth Finance (`hearth-server`).
+//! Comprehensive Axum integration tests for Hearth Money (`hearth-server`).
 
 use axum::body::Body;
 use axum::http::{header, Method, Request, StatusCode};

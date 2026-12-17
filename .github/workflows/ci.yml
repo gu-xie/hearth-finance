@@ -102,7 +102,7 @@ jobs:
         run: docker compose config >/dev/null
 
       - name: Build Docker image
-        run: docker build -t hearth-finance:ci .
+        run: docker build -t hearth-money:ci .
 
       - name: Smoke-test container in demo mode
         run: |
@@ -115,7 +115,7 @@ jobs:
           }
           trap cleanup EXIT
 
-          container_id=$(docker run -d --rm -e HEARTH_DEMO_MODE=1 -p 18080:8080 hearth-finance:ci)
+          container_id=$(docker run -d --rm -e HEARTH_DEMO_MODE=1 -p 18080:8080 hearth-money:ci)
 
           ready=0
           for _ in $(seq 1 30); do

@@ -111,14 +111,14 @@ export const DashboardPage: React.FC = () => {
     <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
       {/* Empty Vault Onboarding Hero (P0-5) */}
       {isEmptyVault && (
-        <section className="onboarding-hero" aria-label="Welcome to Hearth Finance">
+        <section className="onboarding-hero" aria-label="Welcome to Hearth Money">
           <div style={{ display: "flex", alignItems: "flex-start", justifyContent: "space-between", gap: 12, flexWrap: "wrap" }}>
             <div>
               <span className="badge badge-local" style={{ marginBottom: 8 }}>
                 <Icon name="shield" size={11} /> Local-First SQLCipher Vault Ready
               </span>
               <h2 className="card-title" style={{ fontSize: 18, marginTop: 4 }}>
-                Welcome to Hearth Finance — Get Started
+                Welcome to Hearth Money — Get Started
               </h2>
               <p style={{ margin: "6px 0 0", fontSize: 13, color: "var(--text-secondary)", maxWidth: 640 }}>
                 Explore all nine views immediately with a reversible 12-month sample dataset, or connect read-only bank feeds and manual accounts.

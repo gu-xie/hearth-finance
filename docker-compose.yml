@@ -1,7 +1,7 @@
 services:
   hearth:
     build: .
-    image: ${HEARTH_IMAGE:-hearth-finance:local}
+    image: ${HEARTH_IMAGE:-hearth-money:local}
     restart: unless-stopped
     ports:
       - "${HEARTH_PORT:-8080}:8080"

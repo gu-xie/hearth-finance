@@ -73,7 +73,7 @@ export const AuthPage: React.FC = () => {
         <div className="auth-header">
           <div className="brand-lockup">
             <HearthEmblem size={24} />
-            <span>Hearth Finance</span>
+            <span>Hearth Money</span>
           </div>
           <span className="badge badge-local">
             <Icon name="shield" size={11} />

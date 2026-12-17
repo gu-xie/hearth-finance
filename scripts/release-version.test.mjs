@@ -34,7 +34,7 @@ serde = { version = "1", features = ["derive"] }
 `;
   const packageJson = `${JSON.stringify(
     {
-      name: "hearth-finance",
+      name: "hearth-money",
       private: true,
       version,
     },
@@ -242,7 +242,7 @@ serde = { version = "1", features = ["derive"] }
     assert.equal(readCargoWorkspaceVersion(updatedCargo), "0.2.0");
     assert.match(updatedCargo, /serde = \{ version = "1", features = \["derive"\] \}/);
 
-    const updatedPkg = updatePackageJsonVersion('{\n  "name": "hearth-finance",\n  "version": "0.1.0"\n}\n', "0.2.0");
+    const updatedPkg = updatePackageJsonVersion('{\n  "name": "hearth-money",\n  "version": "0.1.0"\n}\n', "0.2.0");
     assert.equal(JSON.parse(updatedPkg).version, "0.2.0");
   });
 });
@@ -261,7 +261,7 @@ describe("release-version git + CLI integration", () => {
       assert.match(dryOut, /bumped=false/);
 
       // Tag v0.1.0 and add a feat commit.
-      execFileSync("git", ["tag", "-a", "v0.1.0", "-m", "Hearth Finance v0.1.0"], { cwd: dir });
+      execFileSync("git", ["tag", "-a", "v0.1.0", "-m", "Hearth Money v0.1.0"], { cwd: dir });
       fs.writeFileSync(path.join(dir, "feature.txt"), "hello\n", "utf8");
       execFileSync("git", ["add", "feature.txt"], { cwd: dir });
       execFileSync("git", ["commit", "-m", "feat(ui): add dark ember accent"], { cwd: dir });

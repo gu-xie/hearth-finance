@@ -1,4 +1,4 @@
-//! Strict configuration loader for Hearth Finance (`config.toml`).
+//! Strict configuration loader for Hearth Money (`config.toml`).
 //!
 //! All structs use `#[serde(deny_unknown_fields)]` so plaintext secrets such as
 //! `api_key`, `password`, `token`, `secret`, or `access_url` are strictly rejected.

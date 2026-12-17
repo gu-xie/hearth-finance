@@ -45,7 +45,7 @@ const AppContent: React.FC = () => {
     return (
       <div className="auth-shell">
         <div className="card auth-card" style={{ textAlign: "center", color: "var(--text-muted)" }}>
-          Loading Hearth Finance...
+          Loading Hearth Money...
         </div>
       </div>
     );

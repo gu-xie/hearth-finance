@@ -187,7 +187,7 @@ impl AuditedHttpClient {
         let client = Client::builder()
             .redirect(reqwest::redirect::Policy::none())
             .timeout(Duration::from_secs(30))
-            .user_agent("hearth-finance/0.1 (read-only)")
+            .user_agent("hearth-money/0.1 (read-only)")
             .build()
             .map_err(|e| ConnectorError::Http(format!("failed to build HTTP client: {e}")))?;
 
@@ -215,7 +215,7 @@ impl AuditedHttpClient {
         let client = Client::builder()
             .redirect(reqwest::redirect::Policy::none())
             .timeout(Duration::from_secs(30))
-            .user_agent("hearth-finance/0.1 (read-only)")
+            .user_agent("hearth-money/0.1 (read-only)")
             .identity(identity)
             .build()
             .map_err(|e| ConnectorError::Http(format!("failed to build mTLS HTTP client: {e}")))?;

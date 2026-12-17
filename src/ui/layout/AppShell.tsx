@@ -372,7 +372,7 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
           <div className="sidebar-header">
             <div className="brand-lockup">
               <HearthEmblem size={20} />
-              <span>Hearth Finance</span>
+              <span>Hearth Money</span>
             </div>
             <button
               type="button"

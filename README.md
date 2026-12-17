@@ -1,12 +1,12 @@
 <p align="center">
-  <img src="./design/brand/hearth-finance-icon.png" alt="Hearth Finance" width="96" height="96" />
+  <img src="./design/brand/hearth-money-icon.png" alt="Hearth Money" width="96" height="96" />
 </p>
 
-# Hearth Finance
+# Hearth Money
 
-**Zero-subscription, self-hosted, privacy-first personal & household finance.**
+**Zero-subscription, self-hosted, privacy-first personal & household finance** · [hearthmoney.app](https://hearthmoney.app)
 
-Hearth Finance is a single-server Rust + React web application designed to run on your own hardware (such as a Mac Mini over LAN or Tailscale) with all financial data encrypted at rest (`SQLCipher` AES-256 + `XChaCha20-Poly1305` envelope-encrypted credential vault) and zero external telemetry or webfonts.
+Hearth Money is a single-server Rust + React web application designed to run on your own hardware (such as a Mac Mini over LAN or Tailscale) with all financial data encrypted at rest (`SQLCipher` AES-256 + `XChaCha20-Poly1305` envelope-encrypted credential vault) and zero external telemetry or webfonts.
 
 ---
 
@@ -69,7 +69,7 @@ pnpm typecheck && pnpm test && pnpm build
 
 ## Self-Hosting with Docker Compose
 
-Hearth Finance ships as a single minimal container (`debian:bookworm-slim` running as non-root user `hearth`, UID/GID `10001`) serving both the Axum API and built React SPA on port `8080`, with encrypted SQLCipher storage persisted in `/data`.
+Hearth Money ships as a single minimal container (`debian:bookworm-slim` running as non-root user `hearth`, UID/GID `10001`) serving both the Axum API and built React SPA on port `8080`, with encrypted SQLCipher storage persisted in `/data`.
 
 ### 1. Generate a Master Key & Configure `.env`
 
@@ -111,16 +111,16 @@ HEARTH_DEMO_MODE=1 docker compose up -d --build
 
 #### Prebuilt Release Images (GHCR)
 
-Multi-arch (`linux/amd64` and `linux/arm64`) release images are published to GitHub Container Registry at `ghcr.io/gu-xie/hearth-finance:latest` and versioned tags such as `ghcr.io/gu-xie/hearth-finance:0.1.0`:
+Multi-arch (`linux/amd64` and `linux/arm64`) release images are published to GitHub Container Registry at `ghcr.io/gu-xie/hearth-money:latest` and versioned tags such as `ghcr.io/gu-xie/hearth-money:0.1.0`:
 
 ```bash
-HEARTH_IMAGE=ghcr.io/gu-xie/hearth-finance:0.1.0 docker compose up -d --pull always
+HEARTH_IMAGE=ghcr.io/gu-xie/hearth-money:0.1.0 docker compose up -d --pull always
 ```
 
 To pull the latest published release image directly:
 
 ```bash
-docker pull ghcr.io/gu-xie/hearth-finance:latest
+docker pull ghcr.io/gu-xie/hearth-money:latest
 ```
 
 ### 3. Optional `config.toml` & Local AI (`host.docker.internal`)
@@ -160,7 +160,7 @@ Supported `bump` inputs are `auto` (publishes the current `Cargo.toml` version i
 - [CONTRACTS.md](./CONTRACTS.md) — Security invariants, SQLCipher schema, Rust/TypeScript wire types, `DecisionRequest`/`DecisionResponse` JSON contract, and HTTP/SSE API specification.
 - [docs/IMPLEMENTATION_PLAN.md](./docs/IMPLEMENTATION_PLAN.md) — End-to-end architecture, crate breakdown, mock/demo strategy, and milestone plan.
 - [docs/DESIGN_SYSTEM.md](./docs/DESIGN_SYSTEM.md) — Visual direction, embedded high-resolution mockups, color/typography tokens, `PrivacyBadge` & Spend Pulse variance contracts, and keyboard shortcuts.
-- [docs/BRAND_IDENTITY.md](./docs/BRAND_IDENTITY.md) — Sibling brand architecture (Hearth Mail ↔ Hearth Finance), logo concept explorations & selection rationale, construction grid, colorways, and production icon/favicon asset manifest.
+- [docs/BRAND_IDENTITY.md](./docs/BRAND_IDENTITY.md) — Sibling brand architecture (Hearth Mail ↔ Hearth Money), logo concept explorations & selection rationale, construction grid, colorways, and production icon/favicon asset manifest.
 - [docs/WALKTHROUGH.md](./docs/WALKTHROUGH.md) — End-to-end verification report, test/E2E audit results, and Mac Mini / Tailscale deployment runbook.
 - [design/DESIGN_TOKENS.md](./design/DESIGN_TOKENS.md) — Implementation-ready CSS token reference (`tokens.css`).
 - [design/mockups/](./design/mockups/) — High-resolution UI mockups:

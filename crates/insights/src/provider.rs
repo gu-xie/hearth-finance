@@ -403,7 +403,7 @@ impl InsightsProvider for OpenAiCompatibleInsightsProvider {
             execute_query_spec(guard.conn(), user_id, &spec)?
         };
 
-        let summary_system = "You are Hearth Finance's grounded assistant. Summarize the exact \
+        let summary_system = "You are Hearth Money's grounded assistant. Summarize the exact \
             verified ledger JSON results in 1-3 concise sentences. NEVER invent or alter numbers.";
         let summary_user = format!(
             "Question: {question}\nVerified Ledger Data: {}",

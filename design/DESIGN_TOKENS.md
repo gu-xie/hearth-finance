@@ -1,6 +1,6 @@
-# Hearth Finance — Design Tokens & UI Specification
+# Hearth Money — Design Tokens & UI Specification
 
-This document is the committed design system reference for Hearth Finance, aligned with the smoked-graphite / frosted-glass aesthetic and introducing finance-specific semantics (**Spend Pulse variance**, **Connection Health**, **Household visibility**, and **Privacy Blur**).
+This document is the committed design system reference for Hearth Money, aligned with the smoked-graphite / frosted-glass aesthetic and introducing finance-specific semantics (**Spend Pulse variance**, **Connection Health**, **Household visibility**, and **Privacy Blur**).
 
 ---
 

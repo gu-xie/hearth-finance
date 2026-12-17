@@ -1,4 +1,4 @@
-// Hearth Finance — Core Wire Types (1:1 mirror of crates/core/src/types.rs & CONTRACTS.md)
+// Hearth Money — Core Wire Types (1:1 mirror of crates/core/src/types.rs & CONTRACTS.md)
 // All monetary amounts are signed integer cents:
 // - Negative = outflow / expense (e.g. -4599 = -$45.99)
 // - Positive = inflow / income / refund (e.g. 325000 = +$3,250.00)

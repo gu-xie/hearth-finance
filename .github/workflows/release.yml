@@ -112,7 +112,7 @@ jobs:
             git push origin HEAD:main
           fi
 
-          git tag -a "${TAG}" -m "Hearth Finance ${TAG}"
+          git tag -a "${TAG}" -m "Hearth Money ${TAG}"
           git push origin "${TAG}"
 
           COMMIT_SHA=$(git rev-parse HEAD)
@@ -160,7 +160,7 @@ jobs:
           context: .
           platforms: linux/${{ matrix.arch }}
           load: true
-          tags: hearth-finance:smoke
+          tags: hearth-money:smoke
           cache-from: type=gha,scope=docker-${{ matrix.arch }}
           cache-to: type=gha,mode=max,scope=docker-${{ matrix.arch }}
 
@@ -177,7 +177,7 @@ jobs:
           }
           trap cleanup EXIT
 
-          container_id=$(docker run -d --rm -e HEARTH_DEMO_MODE=1 -p 18080:8080 hearth-finance:smoke)
+          container_id=$(docker run -d --rm -e HEARTH_DEMO_MODE=1 -p 18080:8080 hearth-money:smoke)
 
           ready=0
           for _ in $(seq 1 30); do
@@ -217,7 +217,7 @@ jobs:
           outputs: type=image,name=${{ steps.meta.outputs.image_name }},push-by-digest=true,name-canonical=true,push=true
           cache-from: type=gha,scope=docker-${{ matrix.arch }}
           labels: |
-            org.opencontainers.image.title=Hearth Finance
+            org.opencontainers.image.title=Hearth Money
             org.opencontainers.image.source=https://github.com/${{ github.repository }}
             org.opencontainers.image.version=${{ needs.verify-and-tag.outputs.version }}
             org.opencontainers.image.revision=${{ needs.verify-and-tag.outputs.commit_sha }}
@@ -309,14 +309,14 @@ jobs:
           cp docker-compose.yml release-assets/docker-compose.yml
           cp .env.example release-assets/.env.example
           cp config.toml.example release-assets/config.toml.example
-          cp design/brand/hearth-finance-icon.png release-assets/hearth-finance-icon.png
+          cp design/brand/hearth-money-icon.png release-assets/hearth-money-icon.png
           (
             cd release-assets
             LC_ALL=C sha256sum \
               docker-compose.yml \
               .env.example \
               config.toml.example \
-              hearth-finance-icon.png > SHA256SUMS.txt
+              hearth-money-icon.png > SHA256SUMS.txt
           )
           cat release-assets/SHA256SUMS.txt
 
@@ -408,7 +408,7 @@ jobs:
             release-assets/docker-compose.yml \
             release-assets/.env.example \
             release-assets/config.toml.example \
-            release-assets/hearth-finance-icon.png \
+            release-assets/hearth-money-icon.png \
             release-assets/SHA256SUMS.txt \
-            --title "Hearth Finance ${TAG}" \
+            --title "Hearth Money ${TAG}" \
             --notes-file release-notes.md

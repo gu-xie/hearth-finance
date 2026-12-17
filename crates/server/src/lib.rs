@@ -1,4 +1,4 @@
-//! Hearth Finance Axum HTTP/SSE Server (`hearth-server`).
+//! Hearth Money Axum HTTP/SSE Server (`hearth-server`).
 
 pub mod auth;
 pub mod db_helpers;
