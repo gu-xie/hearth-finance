@@ -2,6 +2,7 @@ import { normalizeEmail, randomHex } from "./crypto";
 import { computeEntitlement } from "./entitlements";
 import type {
   AdminHouseholdOverview,
+  AiUsageRecord,
   CloudUser,
   DbExecutor,
   HouseholdInviteRecord,
@@ -11,6 +12,9 @@ import type {
   PlatformInviteRecord,
   PlatformRole,
   SessionContext,
+  VaultAuthContext,
+  VaultOs,
+  VaultRecord,
   WaitlistRequestRecord,
   WaitlistStatus,
 } from "./types";
@@ -100,6 +104,45 @@ export interface ControlPlaneStore {
   extendHouseholdTrial(householdId: string, addDays: number): Promise<HouseholdRecord | null>;
   setHouseholdComped(householdId: string, comped: boolean): Promise<HouseholdRecord | null>;
   softDeleteHousehold(householdId: string): Promise<boolean>;
+
+  // Privacy Vault pairing & registry
+  createPairingCode(params: {
+    codeHash: string;
+    tempSecretHash: string;
+    deviceName: string;
+    os: VaultOs;
+    appVersion: string;
+    expiresAt: string;
+  }): Promise<string>;
+  confirmPairingCode(params: {
+    codeHash: string;
+    householdId: string;
+    userId: string;
+    deviceNameOverride?: string;
+    nowIso: string;
+  }): Promise<VaultRecord | null>;
+  pollAndConsumePairingCode(params: {
+    tempSecretHash: string;
+    newTokenHash: string;
+    nowIso: string;
+  }): Promise<
+    | { status: "not_found" }
+    | { status: "pending" }
+    | { status: "claimed"; vault: VaultRecord }
+  >;
+  findActiveVaultByTokenHash(tokenHash: string): Promise<VaultAuthContext | null>;
+  touchVaultLastSeen(vaultId: string): Promise<void>;
+  listHouseholdVaults(householdId: string): Promise<VaultRecord[]>;
+  findPrimaryVault(householdId: string): Promise<VaultRecord | null>;
+  revokeVault(householdId: string, vaultId: string): Promise<boolean>;
+
+  // Managed AI usage ledger
+  tryIncrementAiUsage(params: {
+    householdId: string;
+    yearMonth: string;
+    kind: "decision" | "insights";
+    limit: number;
+  }): Promise<{ allowed: boolean; usage: AiUsageRecord }>;
 }
 
 function makeId(prefix: string): string {
@@ -185,6 +228,22 @@ function mapWaitlist(r: Record<string, unknown>): WaitlistRequestRecord {
     created_at: toIso(r.created_at),
     reviewed_at: toIsoOrNull(r.reviewed_at),
     reviewed_by_user_id: r.reviewed_by_user_id == null ? null : String(r.reviewed_by_user_id),
+  };
+}
+
+function mapVault(r: Record<string, unknown>): VaultRecord {
+  const osRaw = String(r.os);
+  const os: VaultOs = osRaw === "windows" ? "windows" : osRaw === "linux" ? "linux" : "macos";
+  return {
+    id: String(r.id),
+    household_id: String(r.household_id),
+    device_name: String(r.device_name),
+    os,
+    app_version: String(r.app_version ?? ""),
+    is_primary: Boolean(r.is_primary),
+    last_seen_at: toIsoOrNull(r.last_seen_at),
+    revoked_at: toIsoOrNull(r.revoked_at),
+    created_at: toIso(r.created_at),
   };
 }
 
@@ -720,6 +779,266 @@ export class PostgresControlPlaneStore implements ControlPlaneStore {
       throw err;
     }
   }
+
+  async createPairingCode(params: {
+    codeHash: string;
+    tempSecretHash: string;
+    deviceName: string;
+    os: VaultOs;
+    appVersion: string;
+    expiresAt: string;
+  }): Promise<string> {
+    const id = makeId("pair");
+    await this.db.query(
+      `INSERT INTO vault_pairing_codes (id, code_hash, device_name, os, app_version, temp_secret_hash, expires_at)
+       VALUES ($1, $2, $3, $4, $5, $6, $7)`,
+      [
+        id,
+        params.codeHash,
+        params.deviceName,
+        params.os,
+        params.appVersion,
+        params.tempSecretHash,
+        params.expiresAt,
+      ],
+    );
+    return id;
+  }
+
+  async confirmPairingCode(params: {
+    codeHash: string;
+    householdId: string;
+    userId: string;
+    deviceNameOverride?: string;
+    nowIso: string;
+  }): Promise<VaultRecord | null> {
+    await this.db.query("BEGIN");
+    try {
+      const codeRes = await this.db.query(
+        `SELECT * FROM vault_pairing_codes
+         WHERE code_hash = $1 AND expires_at > $2 AND issued_vault_id IS NULL
+         FOR UPDATE`,
+        [params.codeHash, params.nowIso],
+      );
+      const codeRow = codeRes.rows[0];
+      if (!codeRow) {
+        await this.db.query("ROLLBACK");
+        return null;
+      }
+
+      // Revoke any previous active primary vault for this household.
+      await this.db.query(
+        `UPDATE vaults SET revoked_at = NOW(), is_primary = FALSE
+         WHERE household_id = $1 AND is_primary = TRUE AND revoked_at IS NULL`,
+        [params.householdId],
+      );
+
+      const vaultId = makeId("vault");
+      const deviceName = params.deviceNameOverride?.trim() || String(codeRow.device_name);
+      // Placeholder hash prevents authentication until the vault consumes the pairing code once.
+      const pendingHash = `pending:${vaultId}`;
+      const vaultRes = await this.db.query(
+        `INSERT INTO vaults (id, household_id, device_name, os, app_version, token_hash, is_primary)
+         VALUES ($1, $2, $3, $4, $5, $6, TRUE)
+         RETURNING *`,
+        [
+          vaultId,
+          params.householdId,
+          deviceName,
+          String(codeRow.os),
+          String(codeRow.app_version ?? ""),
+          pendingHash,
+        ],
+      );
+
+      await this.db.query(
+        `UPDATE vault_pairing_codes
+         SET claimed_household_id = $2, claimed_by_user_id = $3, issued_vault_id = $4
+         WHERE id = $1`,
+        [String(codeRow.id), params.householdId, params.userId, vaultId],
+      );
+
+      await this.db.query("COMMIT");
+      return mapVault(vaultRes.rows[0]);
+    } catch (err) {
+      await this.db.query("ROLLBACK");
+      throw err;
+    }
+  }
+
+  async pollAndConsumePairingCode(params: {
+    tempSecretHash: string;
+    newTokenHash: string;
+    nowIso: string;
+  }): Promise<
+    | { status: "not_found" }
+    | { status: "pending" }
+    | { status: "claimed"; vault: VaultRecord }
+  > {
+    await this.db.query("BEGIN");
+    try {
+      const res = await this.db.query(
+        `SELECT * FROM vault_pairing_codes
+         WHERE temp_secret_hash = $1 AND expires_at > $2
+         FOR UPDATE`,
+        [params.tempSecretHash, params.nowIso],
+      );
+      const row = res.rows[0];
+      if (!row) {
+        await this.db.query("ROLLBACK");
+        return { status: "not_found" };
+      }
+      if (!row.issued_vault_id) {
+        await this.db.query("COMMIT");
+        return { status: "pending" };
+      }
+
+      const vaultId = String(row.issued_vault_id);
+      const vaultRes = await this.db.query(
+        `UPDATE vaults
+         SET token_hash = $2, last_seen_at = NOW()
+         WHERE id = $1 AND revoked_at IS NULL
+         RETURNING *`,
+        [vaultId, params.newTokenHash],
+      );
+      await this.db.query(`DELETE FROM vault_pairing_codes WHERE id = $1`, [String(row.id)]);
+      await this.db.query("COMMIT");
+      if (!vaultRes.rows[0]) {
+        return { status: "not_found" };
+      }
+      return { status: "claimed", vault: mapVault(vaultRes.rows[0]) };
+    } catch (err) {
+      await this.db.query("ROLLBACK");
+      throw err;
+    }
+  }
+
+  async findActiveVaultByTokenHash(tokenHash: string): Promise<VaultAuthContext | null> {
+    const res = await this.db.query(
+      `SELECT
+         v.id AS v_id, v.household_id AS v_household_id, v.device_name AS v_device_name,
+         v.os AS v_os, v.app_version AS v_app_version, v.is_primary AS v_is_primary,
+         v.last_seen_at AS v_last_seen_at, v.revoked_at AS v_revoked_at, v.created_at AS v_created_at,
+         h.id AS h_id, h.name AS h_name, h.storage_mode AS h_storage_mode,
+         h.plan_code AS h_plan_code, h.subscription_status AS h_subscription_status,
+         h.trial_ends_at AS h_trial_ends_at, h.stripe_customer_id AS h_stripe_customer_id,
+         h.stripe_subscription_id AS h_stripe_subscription_id, h.max_members AS h_max_members,
+         h.created_at AS h_created_at, h.updated_at AS h_updated_at, h.deleted_at AS h_deleted_at
+       FROM vaults v
+       JOIN households h ON h.id = v.household_id AND h.deleted_at IS NULL
+       WHERE v.token_hash = $1 AND v.revoked_at IS NULL AND v.token_hash NOT LIKE 'pending:%'`,
+      [tokenHash],
+    );
+    const r = res.rows[0];
+    if (!r) return null;
+    return {
+      vault: mapVault({
+        id: r.v_id,
+        household_id: r.v_household_id,
+        device_name: r.v_device_name,
+        os: r.v_os,
+        app_version: r.v_app_version,
+        is_primary: r.v_is_primary,
+        last_seen_at: r.v_last_seen_at,
+        revoked_at: r.v_revoked_at,
+        created_at: r.v_created_at,
+      }),
+      household: mapHousehold({
+        id: r.h_id,
+        name: r.h_name,
+        storage_mode: r.h_storage_mode,
+        plan_code: r.h_plan_code,
+        subscription_status: r.h_subscription_status,
+        trial_ends_at: r.h_trial_ends_at,
+        stripe_customer_id: r.h_stripe_customer_id,
+        stripe_subscription_id: r.h_stripe_subscription_id,
+        max_members: r.h_max_members,
+        created_at: r.h_created_at,
+        updated_at: r.h_updated_at,
+        deleted_at: r.h_deleted_at,
+      }),
+    };
+  }
+
+  async touchVaultLastSeen(vaultId: string): Promise<void> {
+    await this.db.query(`UPDATE vaults SET last_seen_at = NOW() WHERE id = $1`, [vaultId]);
+  }
+
+  async listHouseholdVaults(householdId: string): Promise<VaultRecord[]> {
+    const res = await this.db.query(
+      `SELECT * FROM vaults WHERE household_id = $1 ORDER BY created_at DESC`,
+      [householdId],
+    );
+    return res.rows.map(mapVault);
+  }
+
+  async findPrimaryVault(householdId: string): Promise<VaultRecord | null> {
+    const res = await this.db.query(
+      `SELECT * FROM vaults
+       WHERE household_id = $1 AND is_primary = TRUE AND revoked_at IS NULL
+       LIMIT 1`,
+      [householdId],
+    );
+    return res.rows[0] ? mapVault(res.rows[0]) : null;
+  }
+
+  async revokeVault(householdId: string, vaultId: string): Promise<boolean> {
+    const res = await this.db.query(
+      `UPDATE vaults SET revoked_at = NOW(), is_primary = FALSE
+       WHERE id = $1 AND household_id = $2 AND revoked_at IS NULL`,
+      [vaultId, householdId],
+    );
+    return (res.rowCount ?? 0) > 0;
+  }
+
+  async tryIncrementAiUsage(params: {
+    householdId: string;
+    yearMonth: string;
+    kind: "decision" | "insights";
+    limit: number;
+  }): Promise<{ allowed: boolean; usage: AiUsageRecord }> {
+    const col = params.kind === "decision" ? "decision_calls" : "insights_calls";
+    await this.db.query(
+      `INSERT INTO ai_usage_monthly (household_id, year_month, decision_calls, insights_calls)
+       VALUES ($1, $2, 0, 0)
+       ON CONFLICT (household_id, year_month) DO NOTHING`,
+      [params.householdId, params.yearMonth],
+    );
+    const updated = await this.db.query(
+      `UPDATE ai_usage_monthly
+       SET ${col} = ${col} + 1, updated_at = NOW()
+       WHERE household_id = $1 AND year_month = $2 AND ${col} < $3
+       RETURNING household_id, year_month, decision_calls, insights_calls`,
+      [params.householdId, params.yearMonth, params.limit],
+    );
+    if (updated.rows[0]) {
+      const r = updated.rows[0];
+      return {
+        allowed: true,
+        usage: {
+          household_id: String(r.household_id),
+          year_month: String(r.year_month),
+          decision_calls: Number(r.decision_calls),
+          insights_calls: Number(r.insights_calls),
+        },
+      };
+    }
+    const current = await this.db.query(
+      `SELECT household_id, year_month, decision_calls, insights_calls
+       FROM ai_usage_monthly WHERE household_id = $1 AND year_month = $2`,
+      [params.householdId, params.yearMonth],
+    );
+    const r = current.rows[0];
+    return {
+      allowed: false,
+      usage: {
+        household_id: params.householdId,
+        year_month: params.yearMonth,
+        decision_calls: Number(r?.decision_calls ?? 0),
+        insights_calls: Number(r?.insights_calls ?? 0),
+      },
+    };
+  }
 }
 
 /**
@@ -741,6 +1060,21 @@ export class InMemoryControlPlaneStore implements ControlPlaneStore {
     string,
     { id: string; user_id: string; active_household_id: string; token_hash: string; expires_at: string }
   >();
+  readonly vaults = new Map<string, VaultRecord & { token_hash: string }>();
+  readonly pairingCodes = new Map<
+    string,
+    {
+      id: string;
+      code_hash: string;
+      temp_secret_hash: string;
+      device_name: string;
+      os: VaultOs;
+      app_version: string;
+      expires_at: string;
+      issued_vault_id: string | null;
+    }
+  >();
+  readonly aiUsage = new Map<string, AiUsageRecord>();
 
   async findUserByGoogleSub(sub: string): Promise<CloudUser | null> {
     for (const u of this.users.values()) {
@@ -1163,6 +1497,172 @@ export class InMemoryControlPlaneStore implements ControlPlaneStore {
         inv.status = "revoked";
       }
     }
+    for (const v of this.vaults.values()) {
+      if (v.household_id === householdId && !v.revoked_at) {
+        v.revoked_at = h.deleted_at;
+        v.is_primary = false;
+      }
+    }
     return true;
+  }
+
+  async createPairingCode(params: {
+    codeHash: string;
+    tempSecretHash: string;
+    deviceName: string;
+    os: VaultOs;
+    appVersion: string;
+    expiresAt: string;
+  }): Promise<string> {
+    const id = makeId("pair");
+    this.pairingCodes.set(id, {
+      id,
+      code_hash: params.codeHash,
+      temp_secret_hash: params.tempSecretHash,
+      device_name: params.deviceName,
+      os: params.os,
+      app_version: params.appVersion,
+      expires_at: params.expiresAt,
+      issued_vault_id: null,
+    });
+    return id;
+  }
+
+  async confirmPairingCode(params: {
+    codeHash: string;
+    householdId: string;
+    userId: string;
+    deviceNameOverride?: string;
+    nowIso: string;
+  }): Promise<VaultRecord | null> {
+    let target = null;
+    for (const pc of this.pairingCodes.values()) {
+      if (pc.code_hash === params.codeHash && pc.expires_at > params.nowIso && !pc.issued_vault_id) {
+        target = pc;
+        break;
+      }
+    }
+    if (!target) return null;
+    const now = new Date().toISOString();
+    for (const v of this.vaults.values()) {
+      if (v.household_id === params.householdId && v.is_primary && !v.revoked_at) {
+        v.revoked_at = now;
+        v.is_primary = false;
+      }
+    }
+    const vaultId = makeId("vault");
+    const rec: VaultRecord & { token_hash: string } = {
+      id: vaultId,
+      household_id: params.householdId,
+      device_name: params.deviceNameOverride?.trim() || target.device_name,
+      os: target.os,
+      app_version: target.app_version,
+      is_primary: true,
+      last_seen_at: null,
+      revoked_at: null,
+      created_at: now,
+      token_hash: `pending:${vaultId}`,
+    };
+    this.vaults.set(vaultId, rec);
+    target.issued_vault_id = vaultId;
+    const { token_hash: _th, ...pub } = rec;
+    return pub;
+  }
+
+  async pollAndConsumePairingCode(params: {
+    tempSecretHash: string;
+    newTokenHash: string;
+    nowIso: string;
+  }): Promise<
+    | { status: "not_found" }
+    | { status: "pending" }
+    | { status: "claimed"; vault: VaultRecord }
+  > {
+    let target = null;
+    for (const pc of this.pairingCodes.values()) {
+      if (pc.temp_secret_hash === params.tempSecretHash && pc.expires_at > params.nowIso) {
+        target = pc;
+        break;
+      }
+    }
+    if (!target) return { status: "not_found" };
+    if (!target.issued_vault_id) return { status: "pending" };
+    const v = this.vaults.get(target.issued_vault_id);
+    this.pairingCodes.delete(target.id);
+    if (!v || v.revoked_at) return { status: "not_found" };
+    v.token_hash = params.newTokenHash;
+    v.last_seen_at = new Date().toISOString();
+    const { token_hash: _th, ...pub } = v;
+    return { status: "claimed", vault: pub };
+  }
+
+  async findActiveVaultByTokenHash(tokenHash: string): Promise<VaultAuthContext | null> {
+    for (const v of this.vaults.values()) {
+      if (v.token_hash === tokenHash && !v.revoked_at && !v.token_hash.startsWith("pending:")) {
+        const hh = this.households.get(v.household_id);
+        if (!hh || hh.deleted_at) return null;
+        const { token_hash: _th, ...pub } = v;
+        return { vault: pub, household: { ...hh } };
+      }
+    }
+    return null;
+  }
+
+  async touchVaultLastSeen(vaultId: string): Promise<void> {
+    const v = this.vaults.get(vaultId);
+    if (v) v.last_seen_at = new Date().toISOString();
+  }
+
+  async listHouseholdVaults(householdId: string): Promise<VaultRecord[]> {
+    return Array.from(this.vaults.values())
+      .filter((v) => v.household_id === householdId)
+      .map(({ token_hash: _th, ...pub }) => pub);
+  }
+
+  async findPrimaryVault(householdId: string): Promise<VaultRecord | null> {
+    for (const v of this.vaults.values()) {
+      if (v.household_id === householdId && v.is_primary && !v.revoked_at) {
+        const { token_hash: _th, ...pub } = v;
+        return pub;
+      }
+    }
+    return null;
+  }
+
+  async revokeVault(householdId: string, vaultId: string): Promise<boolean> {
+    const v = this.vaults.get(vaultId);
+    if (!v || v.household_id !== householdId || v.revoked_at) return false;
+    v.revoked_at = new Date().toISOString();
+    v.is_primary = false;
+    return true;
+  }
+
+  async tryIncrementAiUsage(params: {
+    householdId: string;
+    yearMonth: string;
+    kind: "decision" | "insights";
+    limit: number;
+  }): Promise<{ allowed: boolean; usage: AiUsageRecord }> {
+    const key = `${params.householdId}:${params.yearMonth}`;
+    let rec = this.aiUsage.get(key);
+    if (!rec) {
+      rec = {
+        household_id: params.householdId,
+        year_month: params.yearMonth,
+        decision_calls: 0,
+        insights_calls: 0,
+      };
+      this.aiUsage.set(key, rec);
+    }
+    const current = params.kind === "decision" ? rec.decision_calls : rec.insights_calls;
+    if (current >= params.limit) {
+      return { allowed: false, usage: { ...rec } };
+    }
+    if (params.kind === "decision") {
+      rec.decision_calls += 1;
+    } else {
+      rec.insights_calls += 1;
+    }
+    return { allowed: true, usage: { ...rec } };
   }
 }
