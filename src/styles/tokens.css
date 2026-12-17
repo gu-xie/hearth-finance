@@ -5,16 +5,26 @@
 
 :root,
 [data-theme="dark"] {
+  color-scheme: dark;
+
   /* Surfaces */
   --bg-canvas: #0e1014;
   --bg-sidebar: #111318;
   --bg-surface: #16191f;
+  --card-bg: linear-gradient(180deg, rgba(255, 255, 255, 0.024) 0%, transparent 42%), var(--bg-surface);
+  --card-shadow: var(--specular-top);
   --bg-surface-hover: rgba(39, 43, 50, 0.82);
   --bg-surface-active: rgba(216, 224, 236, 0.14);
   --bg-elevated: #1f2228;
   --bg-input: rgba(13, 15, 18, 0.86);
-  --bg-glass: rgba(22, 24, 29, 0.76);
+  --bg-glass: rgba(22, 24, 29, 0.78);
   --glass-backdrop: blur(18px) saturate(140%);
+
+  /* Segmented Control */
+  --segmented-bg: var(--bg-input);
+  --segmented-active-bg: #272c35;
+  --segmented-active-fg: var(--text-primary);
+  --segmented-active-border: rgba(255, 255, 255, 0.12);
 
   /* Specular Hairlines & Borders */
   --specular-top: inset 0 1px 0 rgba(255, 255, 255, 0.085);
@@ -95,15 +105,25 @@
 }
 
 [data-theme="light"] {
-  --bg-canvas: #f5f6f8;
+  color-scheme: light;
+
+  --bg-canvas: #f4f6f9;
   --bg-sidebar: #fbfcfd;
   --bg-surface: #ffffff;
+  --card-bg: var(--bg-surface);
+  --card-shadow: 0 1px 2px rgba(15, 23, 42, 0.05), 0 1px 1px rgba(15, 23, 42, 0.02);
   --bg-surface-hover: rgba(232, 236, 242, 0.85);
   --bg-surface-active: rgba(45, 51, 61, 0.09);
   --bg-elevated: #ffffff;
   --bg-input: rgba(255, 255, 255, 0.96);
-  --bg-glass: rgba(248, 249, 251, 0.80);
+  --bg-glass: rgba(248, 249, 251, 0.84);
   --glass-backdrop: blur(16px) saturate(130%);
+
+  /* Segmented Control */
+  --segmented-bg: #eceef2;
+  --segmented-active-bg: #16191e;
+  --segmented-active-fg: #ffffff;
+  --segmented-active-border: transparent;
 
   --specular-top: inset 0 1px 0 rgba(255, 255, 255, 0.88);
   --border-specular: rgba(255, 255, 255, 0.92);

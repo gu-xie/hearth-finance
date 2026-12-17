@@ -13,19 +13,36 @@ import { useApp } from "../../state/AppContext";
 import { formatYearMonth, getCurrentYearMonth } from "../../utils/date";
 import { Icon } from "../shared/Icon";
 import { MoneyCell } from "../shared/MoneyCell";
+import { NetWorthChart, type NetWorthTimeframe } from "../shared/NetWorthChart";
 import { PrivacyBadge } from "../shared/PrivacyBadge";
 import { SankeyChart } from "../shared/SankeyChart";
 import { VariancePill } from "../shared/VariancePill";
 
 export const DashboardPage: React.FC = () => {
-  const { refreshTick, setRoute, simulateSync, unreviewedCount, pushToast } = useApp();
+  const {
+    refreshTick,
+    setRoute,
+    simulateSync,
+    unreviewedCount,
+    pushToast,
+    currentUser,
+    demoMode,
+    sandboxBusy,
+    loadSampleData,
+    navigateToTransactions,
+    openManualAccountModal,
+    openConnectionModal,
+  } = useApp();
+
   const [accounts, setAccounts] = useState<Account[]>([]);
   const [netWorth, setNetWorth] = useState<NetWorthPoint[]>([]);
   const [connections, setConnections] = useState<Connection[]>([]);
   const [cashFlow, setCashFlow] = useState<CashFlowReport | null>(null);
   const [recurring, setRecurring] = useState<RecurringSeries[]>([]);
   const [aiStatus, setAiStatus] = useState<AiStatus | null>(null);
+  const [loaded, setLoaded] = useState(false);
 
+  const [timeframe, setTimeframe] = useState<NetWorthTimeframe>("1Y");
   const [question, setQuestion] = useState("");
   const [asking, setAsking] = useState(false);
   const [answer, setAnswer] = useState<InsightsAnswer | null>(null);
@@ -50,8 +67,10 @@ export const DashboardPage: React.FC = () => {
         setCashFlow(cf);
         setRecurring(rec);
         setAiStatus(ai);
+        setLoaded(true);
       } catch (err) {
         if (!cancelled) {
+          setLoaded(true);
           pushToast(err instanceof Error ? err.message : "Failed to load dashboard data");
         }
       }
@@ -79,83 +98,172 @@ export const DashboardPage: React.FC = () => {
     }
   };
 
-  // Build SVG Net Worth polyline
-  const renderNetWorthTrend = () => {
-    if (netWorth.length < 2) return null;
-    const w = 360;
-    const h = 76;
-    const vals = netWorth.map((p) => p.net_worth_cents);
-    const min = Math.min(...vals);
-    const max = Math.max(...vals);
-    const span = Math.max(max - min, 1);
-
-    const pts = netWorth
-      .map((p, idx) => {
-        const x = (idx / (netWorth.length - 1)) * (w - 8) + 4;
-        const y = h - 8 - ((p.net_worth_cents - min) / span) * (h - 16);
-        return `${x.toFixed(1)},${y.toFixed(1)}`;
-      })
-      .join(" ");
-
-    const areaPts = `4,${h - 4} ${pts} ${w - 4},${h - 4}`;
-
-    return (
-      <svg viewBox={`0 0 ${w} ${h}`} style={{ width: "100%", height: 76, display: "block" }}>
-        <polygon points={areaPts} fill="var(--green)" fillOpacity={0.1} />
-        <polyline
-          points={pts}
-          fill="none"
-          stroke="var(--green)"
-          strokeWidth="2"
-          strokeLinejoin="round"
-        />
-      </svg>
-    );
+  const handleSankeySelect = (label: string, kind: "income" | "expense" | "savings") => {
+    if (kind === "savings") return;
+    const query = label.includes(" ") ? `category:"${label}"` : `category:${label}`;
+    navigateToTransactions(query, "all");
   };
+
+  const isEmptyVault = loaded && accounts.length === 0;
+  const canSeedSample = demoMode || currentUser?.role === "admin";
 
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
+      {/* Empty Vault Onboarding Hero (P0-5) */}
+      {isEmptyVault && (
+        <section className="onboarding-hero" aria-label="Welcome to Hearth Finance">
+          <div style={{ display: "flex", alignItems: "flex-start", justifyContent: "space-between", gap: 12, flexWrap: "wrap" }}>
+            <div>
+              <span className="badge badge-local" style={{ marginBottom: 8 }}>
+                <Icon name="shield" size={11} /> Local-First SQLCipher Vault Ready
+              </span>
+              <h2 className="card-title" style={{ fontSize: 18, marginTop: 4 }}>
+                Welcome to Hearth Finance — Get Started
+              </h2>
+              <p style={{ margin: "6px 0 0", fontSize: 13, color: "var(--text-secondary)", maxWidth: 640 }}>
+                Explore all nine views immediately with a reversible 12-month sample dataset, or connect read-only bank feeds and manual accounts.
+              </p>
+            </div>
+          </div>
+
+          <div className="onboarding-grid">
+            {canSeedSample && (
+              <button
+                type="button"
+                className="onboarding-tile featured"
+                onClick={() => void loadSampleData()}
+                disabled={sandboxBusy}
+              >
+                <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", width: "100%" }}>
+                  <span className="empty-state-icon" style={{ background: "var(--green-soft)", color: "var(--green)" }}>
+                    <Icon name="database" size={16} />
+                  </span>
+                  <span className="badge badge-local" style={{ fontSize: 10 }}>1-Click</span>
+                </div>
+                <div>
+                  <div style={{ fontWeight: 600, fontSize: 13, color: "var(--text-primary)" }}>
+                    {sandboxBusy ? "Seeding Sample Data..." : "Load 12-Month Sample Data"}
+                  </div>
+                  <div style={{ fontSize: 11, color: "var(--text-muted)", marginTop: 3 }}>
+                    Reversible sandbox dataset · never touches real accounts
+                  </div>
+                </div>
+              </button>
+            )}
+
+            <button type="button" className="onboarding-tile" onClick={openConnectionModal}>
+              <span className="empty-state-icon">
+                <Icon name="refresh" size={16} />
+              </span>
+              <div>
+                <div style={{ fontWeight: 600, fontSize: 13, color: "var(--text-primary)" }}>
+                  Connect Read-Only Bank
+                </div>
+                <div style={{ fontSize: 11, color: "var(--text-muted)", marginTop: 3 }}>
+                  SimpleFIN Bridge, Teller BYO mTLS, or Plaid BYO
+                </div>
+              </div>
+            </button>
+
+            <button type="button" className="onboarding-tile" onClick={openManualAccountModal}>
+              <span className="empty-state-icon">
+                <Icon name="plus" size={16} />
+              </span>
+              <div>
+                <div style={{ fontWeight: 600, fontSize: 13, color: "var(--text-primary)" }}>
+                  Add Manual Account
+                </div>
+                <div style={{ fontSize: 11, color: "var(--text-muted)", marginTop: 3 }}>
+                  Track checking, brokerage, real estate, cash, or loans
+                </div>
+              </div>
+            </button>
+
+            <button type="button" className="onboarding-tile" onClick={() => setRoute("import")}>
+              <span className="empty-state-icon">
+                <Icon name="import" size={16} />
+              </span>
+              <div>
+                <div style={{ fontWeight: 600, fontSize: 13, color: "var(--text-primary)" }}>
+                  Import Monarch / CSV
+                </div>
+                <div style={{ fontSize: 11, color: "var(--text-muted)", marginTop: 3 }}>
+                  Migrate history from Monarch Money, CSV, or OFX/QFX
+                </div>
+              </div>
+            </button>
+          </div>
+        </section>
+      )}
+
       {/* Top Hero Row: Net Worth + Connection Health */}
       <div className="grid-main-aside">
         <div className="card">
-          <div className="card-header">
+          <div className="card-header" style={{ alignItems: "flex-start" }}>
             <div>
               <div className="section-label">Household Net Worth</div>
-              <div style={{ display: "flex", alignItems: "baseline", gap: 10, marginTop: 4 }}>
+              <div style={{ display: "flex", alignItems: "baseline", gap: 10, marginTop: 4, flexWrap: "wrap" }}>
                 <span className="hero-figure">
                   <MoneyCell cents={latestNw?.net_worth_cents ?? 0} />
                 </span>
-                <span className="badge badge-local tabular-nums">
-                  <MoneyCell cents={nwDelta} showSign /> MoM
-                </span>
+                {netWorth.length >= 2 && (
+                  <span
+                    className={`badge tabular-nums ${nwDelta >= 0 ? "badge-local" : "variance-spike"}`}
+                  >
+                    <MoneyCell cents={nwDelta} showSign /> MoM
+                  </span>
+                )}
               </div>
             </div>
-            <div style={{ display: "flex", gap: 18, textAlign: "right" }}>
-              <div>
-                <div className="section-label">Assets</div>
-                <div style={{ fontWeight: 600, marginTop: 2 }}>
-                  <MoneyCell cents={latestNw?.assets_cents ?? 0} />
+
+            <div style={{ display: "flex", alignItems: "center", gap: 16, flexWrap: "wrap", justifyContent: "flex-end" }}>
+              <div style={{ display: "flex", gap: 16, textAlign: "right" }}>
+                <div>
+                  <div className="section-label">Assets</div>
+                  <div style={{ fontWeight: 600, marginTop: 2 }}>
+                    <MoneyCell cents={latestNw?.assets_cents ?? 0} />
+                  </div>
+                </div>
+                <div>
+                  <div className="section-label">Liabilities</div>
+                  <div style={{ fontWeight: 600, marginTop: 2 }}>
+                    <MoneyCell cents={-(latestNw?.liabilities_cents ?? 0)} />
+                  </div>
                 </div>
               </div>
-              <div>
-                <div className="section-label">Liabilities</div>
-                <div style={{ fontWeight: 600, marginTop: 2 }}>
-                  <MoneyCell cents={-(latestNw?.liabilities_cents ?? 0)} />
-                </div>
+
+              <div className="segmented" role="group" aria-label="Net worth timeframe">
+                {(["3M", "6M", "1Y"] as NetWorthTimeframe[]).map((tf) => (
+                  <button
+                    key={tf}
+                    type="button"
+                    className={`segmented-btn ${timeframe === tf ? "active" : ""}`}
+                    onClick={() => setTimeframe(tf)}
+                    style={{ padding: "3px 8px", fontSize: 11 }}
+                  >
+                    {tf}
+                  </button>
+                ))}
               </div>
             </div>
           </div>
-          {renderNetWorthTrend()}
+
+          <NetWorthChart points={netWorth} timeframe={timeframe} />
+
           <div
             style={{
               display: "flex",
               justifyContent: "space-between",
-              marginTop: 8,
+              alignItems: "center",
+              marginTop: 10,
               fontSize: 11,
               color: "var(--text-muted)",
             }}
           >
-            <span>{accounts.length} visible accounts ({accounts.filter((a) => a.visibility === "private").length} private)</span>
+            <span>
+              {accounts.length} visible {accounts.length === 1 ? "account" : "accounts"} (
+              {accounts.filter((a) => a.visibility === "private").length} private)
+            </span>
             <button
               type="button"
               className="btn btn-sm btn-ghost"
@@ -170,54 +278,77 @@ export const DashboardPage: React.FC = () => {
         <div className="card">
           <div className="card-header">
             <h2 className="card-title">Connection Health</h2>
-            <button type="button" className="btn btn-sm" onClick={() => void simulateSync()}>
+            <button
+              type="button"
+              className="btn btn-sm"
+              onClick={() => void simulateSync()}
+              disabled={connections.length === 0}
+            >
               <Icon name="refresh" size={12} /> Sync All
             </button>
           </div>
-          <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
-            {connections.map((c) => (
-              <div
-                key={c.id}
-                style={{
-                  display: "flex",
-                  alignItems: "center",
-                  justifyContent: "space-between",
-                  gap: 8,
-                  padding: "8px 10px",
-                  borderRadius: "var(--radius-sm)",
-                  background: "var(--bg-canvas)",
-                  border: "1px solid var(--border-hairline)",
-                }}
-              >
-                <div style={{ minWidth: 0 }}>
-                  <div style={{ display: "flex", alignItems: "center", gap: 7, fontWeight: 500, fontSize: 12 }}>
-                    <span className={`status-dot ${c.status}`} />
-                    <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-                      {c.display_name}
-                    </span>
-                  </div>
-                  <div style={{ fontSize: 11, color: "var(--text-muted)", marginTop: 2 }}>
-                    {c.status === "healthy"
-                      ? `Synced ${c.last_sync_at?.slice(11, 16) ?? "recently"} UTC`
-                      : c.last_error ?? c.status}
-                  </div>
-                </div>
-                {c.status === "needs_reauth" ? (
-                  <button
-                    type="button"
-                    className="btn btn-sm btn-primary"
-                    onClick={() => void simulateSync()}
-                  >
-                    Reconnect
-                  </button>
-                ) : (
-                  <span className="badge badge-local" style={{ fontSize: 10 }}>
-                    Healthy
-                  </span>
-                )}
+
+          {connections.length === 0 ? (
+            <div className="empty-state" style={{ padding: "20px 14px" }}>
+              <div className="empty-state-icon">
+                <Icon name="accounts" size={16} />
               </div>
-            ))}
-          </div>
+              <div className="empty-state-title">No read-only bank feeds yet</div>
+              <div className="empty-state-desc">
+                Connect SimpleFIN, Teller, or Plaid to sync balances automatically.
+              </div>
+              <div className="empty-state-actions">
+                <button type="button" className="btn btn-sm btn-primary" onClick={openConnectionModal}>
+                  <Icon name="plus" size={12} /> Add Connection
+                </button>
+              </div>
+            </div>
+          ) : (
+            <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+              {connections.map((c) => (
+                <div
+                  key={c.id}
+                  style={{
+                    display: "flex",
+                    alignItems: "center",
+                    justifyContent: "space-between",
+                    gap: 8,
+                    padding: "8px 10px",
+                    borderRadius: "var(--radius-sm)",
+                    background: "var(--bg-canvas)",
+                    border: "1px solid var(--border-hairline)",
+                  }}
+                >
+                  <div style={{ minWidth: 0 }}>
+                    <div style={{ display: "flex", alignItems: "center", gap: 7, fontWeight: 500, fontSize: 12 }}>
+                      <span className={`status-dot ${c.status}`} />
+                      <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                        {c.display_name}
+                      </span>
+                    </div>
+                    <div style={{ fontSize: 11, color: "var(--text-muted)", marginTop: 2 }}>
+                      {c.status === "healthy"
+                        ? `Synced ${c.last_sync_at?.slice(11, 16) ?? "recently"} UTC`
+                        : c.last_error ?? c.status}
+                    </div>
+                  </div>
+                  {c.status === "needs_reauth" ? (
+                    <button
+                      type="button"
+                      className="btn btn-sm btn-primary"
+                      onClick={() => void simulateSync()}
+                    >
+                      Reconnect
+                    </button>
+                  ) : (
+                    <span className="badge badge-local" style={{ fontSize: 10 }}>
+                      Healthy
+                    </span>
+                  )}
+                </div>
+              ))}
+            </div>
+          )}
         </div>
       </div>
 
@@ -282,7 +413,7 @@ export const DashboardPage: React.FC = () => {
             <div>
               <h2 className="card-title">Cash Flow — {formatYearMonth(cashFlow?.month ?? currentMonth, "long")}</h2>
               <div style={{ fontSize: 11, color: "var(--text-muted)" }}>
-                Transfers excluded · Savings rate{" "}
+                Transfers excluded · Click any flow to drill down · Savings rate{" "}
                 <strong className="tabular-nums" style={{ color: "var(--green)" }}>
                   {cashFlow?.savings_rate_pct ?? 0}%
                 </strong>
@@ -292,7 +423,7 @@ export const DashboardPage: React.FC = () => {
               Open Spend Pulse →
             </button>
           </div>
-          {cashFlow && <SankeyChart report={cashFlow} />}
+          {cashFlow && <SankeyChart report={cashFlow} onSelectGroup={handleSankeySelect} />}
         </div>
 
         <div className="card">
@@ -302,36 +433,54 @@ export const DashboardPage: React.FC = () => {
               All ({recurring.length})
             </button>
           </div>
-          <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-            {recurring.slice(0, 5).map((r) => (
-              <div
-                key={r.id}
-                style={{
-                  display: "flex",
-                  alignItems: "center",
-                  justifyContent: "space-between",
-                  gap: 8,
-                  padding: "7px 8px",
-                  borderRadius: "var(--radius-sm)",
-                  background: "var(--bg-canvas)",
-                  border: "1px solid var(--border-hairline)",
-                }}
-              >
-                <div style={{ minWidth: 0 }}>
-                  <div style={{ fontWeight: 500, fontSize: 12 }}>{r.merchant_name}</div>
-                  <div style={{ fontSize: 11, color: "var(--text-muted)" }} className="tabular-nums">
-                    Due {r.next_expected_date} · {r.cadence}
+
+          {recurring.length === 0 ? (
+            <div className="empty-state" style={{ padding: "20px 14px" }}>
+              <div className="empty-state-icon">
+                <Icon name="recurring" size={16} />
+              </div>
+              <div className="empty-state-title">No recurring bills detected</div>
+              <div className="empty-state-desc">
+                Once multi-month history is present, Hearth automatically tracks due dates and price hikes.
+              </div>
+              <div className="empty-state-actions">
+                <button type="button" className="btn btn-sm" onClick={() => setRoute("recurring")}>
+                  View Recurring
+                </button>
+              </div>
+            </div>
+          ) : (
+            <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+              {recurring.slice(0, 5).map((r) => (
+                <div
+                  key={r.id}
+                  style={{
+                    display: "flex",
+                    alignItems: "center",
+                    justifyContent: "space-between",
+                    gap: 8,
+                    padding: "7px 8px",
+                    borderRadius: "var(--radius-sm)",
+                    background: "var(--bg-canvas)",
+                    border: "1px solid var(--border-hairline)",
+                  }}
+                >
+                  <div style={{ minWidth: 0 }}>
+                    <div style={{ fontWeight: 500, fontSize: 12 }}>{r.merchant_name}</div>
+                    <div style={{ fontSize: 11, color: "var(--text-muted)" }} className="tabular-nums">
+                      Due {r.next_expected_date} · {r.cadence}
+                    </div>
+                  </div>
+                  <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                    {r.status === "price_hike" && r.price_change_pct != null && (
+                      <VariancePill variancePct={r.price_change_pct} forceSpike />
+                    )}
+                    <MoneyCell cents={r.last_amount_cents} />
                   </div>
                 </div>
-                <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
-                  {r.status === "price_hike" && r.price_change_pct != null && (
-                    <VariancePill variancePct={r.price_change_pct} forceSpike />
-                  )}
-                  <MoneyCell cents={r.last_amount_cents} />
-                </div>
-              </div>
-            ))}
-          </div>
+              ))}
+            </div>
+          )}
         </div>
       </div>
     </div>

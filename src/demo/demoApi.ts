@@ -1,12 +1,15 @@
 import type {
   Account,
   AiStatus,
+  ApplyRulesResponse,
   AuthStatus,
   BaselineWindow,
   CashFlowReport,
   Category,
   Connection,
+  ConnectorHealth,
   ConnectorKind,
+  CreateTransactionInput,
   DecisionRequest,
   DecisionResponse,
   DraftRuleResponse,
@@ -22,6 +25,9 @@ import type {
   Rule,
   RuleDryRunResult,
   RuleMatchPreview,
+  SandboxClearSummary,
+  SandboxSeedSummary,
+  SandboxStatus,
   SavedReport,
   SpendPulseReport,
   SpendPulseRow,
@@ -1350,10 +1356,30 @@ function matchesRule(tx: Transaction, rule: Pick<Rule, "conditions">): boolean {
   return true;
 }
 
+function tokenizeQuery(input: string): string[] {
+  const tokens: string[] = [];
+  let cur = "";
+  let inQuotes = false;
+  for (const ch of input) {
+    if (ch === '"') {
+      inQuotes = !inQuotes;
+    } else if (/\s/.test(ch) && !inQuotes) {
+      if (cur) {
+        tokens.push(cur);
+        cur = "";
+      }
+    } else {
+      cur += ch;
+    }
+  }
+  if (cur) tokens.push(cur);
+  return tokens;
+}
+
 function parseSearchQuery(txs: Transaction[], query: string): Transaction[] {
   const q = query.trim();
   if (!q) return txs;
-  const tokens = q.split(/\s+/);
+  const tokens = tokenizeQuery(q);
   const catById = new Map(state.categories.map((c) => [c.id, c]));
   const tagById = new Map(state.tags.map((t) => [t.id, t]));
   const acctById = new Map(state.accounts.map((a) => [a.id, a]));
@@ -1371,8 +1397,15 @@ function parseSearchQuery(txs: Transaction[], query: string): Transaction[] {
         if (!tx.is_transfer) return false;
       } else if (lower.startsWith("category:")) {
         const needle = lower.slice("category:".length);
-        const cat = tx.category_id ? catById.get(tx.category_id) : null;
-        if (!cat || !cat.name.toLowerCase().includes(needle)) return false;
+        const catId = tx.category_id ?? tx.ai_suggested_category_id;
+        const cat = catId ? catById.get(catId) : null;
+        if (
+          !cat ||
+          (!cat.name.toLowerCase().includes(needle) &&
+            !cat.group_name.toLowerCase().includes(needle))
+        ) {
+          return false;
+        }
       } else if (lower.startsWith("account:")) {
         const needle = lower.slice("account:".length);
         const acct = acctById.get(tx.account_id);
@@ -1429,6 +1462,52 @@ function classifyEndpoint(endpoint: string): { host: string; scope: PrivacyScope
 export const demoApi = {
   reset(): void {
     state = buildInitialState();
+  },
+
+  async getSandboxStatus(): Promise<SandboxStatus> {
+    return {
+      has_sample_data: false,
+      sample_accounts: 0,
+      sample_transactions: 0,
+      sample_connections: 0,
+    };
+  },
+
+  async seedSampleData(): Promise<SandboxSeedSummary> {
+    state = buildInitialState();
+    return {
+      connections: state.connections.length,
+      accounts: state.accounts.length,
+      categories: state.categories.length,
+      tags: state.tags.length,
+      transactions: state.transactions.length,
+      unreviewed_transactions: state.transactions.filter((t) => !t.is_reviewed).length,
+      pending_transactions: state.transactions.filter((t) => t.is_pending).length,
+      rules: state.rules.length,
+      recurring_series: state.recurring.length,
+      saved_reports: state.savedReports.length,
+      balance_snapshots: state.accounts.length * 12,
+      network_logs: state.networkLog.length,
+    };
+  },
+
+  async clearSampleData(): Promise<SandboxClearSummary> {
+    const summary: SandboxClearSummary = {
+      deleted_transactions: state.transactions.length,
+      deleted_balance_snapshots: state.accounts.length * 12,
+      deleted_recurring_series: state.recurring.length,
+      deleted_accounts: state.accounts.length,
+      deleted_connections: state.connections.length,
+      deleted_rules: state.rules.length,
+      deleted_saved_reports: state.savedReports.length,
+      deleted_tags: 0,
+      deleted_network_logs: state.networkLog.length,
+    };
+    state.accounts = [];
+    state.connections = [];
+    state.transactions = [];
+    state.recurring = [];
+    return summary;
   },
 
   async getAuthStatus(): Promise<AuthStatus> {
@@ -1540,6 +1619,11 @@ export const demoApi = {
     return acct;
   },
 
+  async deleteAccount(id: string): Promise<void> {
+    state.accounts = state.accounts.filter((a) => a.id !== id);
+    state.transactions = state.transactions.filter((t) => t.account_id !== id);
+  },
+
   async getNetWorth(months = 12): Promise<NetWorthPoint[]> {
     const accts = await this.getAccounts();
     let currentAssets = 0;
@@ -1598,6 +1682,47 @@ export const demoApi = {
     return txs;
   },
 
+  async createTransaction(input: CreateTransactionInput): Promise<Transaction> {
+    const now = new Date().toISOString();
+    const merchant = input.merchant_name.trim();
+    if (!merchant) throw new Error("merchant_name is required");
+    const tx: Transaction = {
+      id: `tx-manual-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      account_id: input.account_id,
+      external_id: null,
+      fingerprint: `fp-manual-${input.account_id}-${input.posted_date}-${input.amount_cents}-${merchant.toLowerCase()}`,
+      posted_date: input.posted_date,
+      authorized_date: null,
+      amount_cents: input.amount_cents,
+      currency: "USD",
+      raw_name: input.raw_name?.trim() || merchant.toUpperCase(),
+      merchant_name: merchant,
+      category_id: input.category_id ?? null,
+      notes: input.notes ?? "",
+      is_pending: Boolean(input.is_pending),
+      is_reviewed: Boolean(input.is_reviewed),
+      is_hidden: false,
+      is_transfer: false,
+      transfer_pair_id: null,
+      parent_transaction_id: null,
+      ai_confidence: null,
+      ai_provider_id: null,
+      ai_suggested_category_id: null,
+      user_locked_category: Boolean(input.category_id),
+      tag_ids: input.tag_ids ?? [],
+      created_at: now,
+      updated_at: now,
+    };
+    state.transactions.unshift(tx);
+    state.undoStack.push({
+      description: `Added ${tx.merchant_name}`,
+      undo: () => {
+        state.transactions = state.transactions.filter((t) => t.id !== tx.id);
+      },
+    });
+    return tx;
+  },
+
   async updateTransaction(
     id: string,
     patch: Partial<Pick<Transaction, "category_id" | "merchant_name" | "notes" | "is_reviewed" | "is_hidden" | "tag_ids" | "user_locked_category">>,
@@ -1620,6 +1745,19 @@ export const demoApi = {
       },
     });
     return next;
+  },
+
+  async deleteTransaction(id: string): Promise<void> {
+    const idx = state.transactions.findIndex((t) => t.id === id);
+    if (idx === -1) throw new Error("Transaction not found");
+    const prev = { ...state.transactions[idx], tag_ids: [...state.transactions[idx].tag_ids] };
+    state.transactions.splice(idx, 1);
+    state.undoStack.push({
+      description: `Deleted ${prev.merchant_name}`,
+      undo: () => {
+        state.transactions.splice(Math.min(idx, state.transactions.length), 0, prev);
+      },
+    });
   },
 
   async splitTransaction(id: string, splits: TransactionSplitInput[]): Promise<Transaction[]> {
@@ -1841,6 +1979,53 @@ export const demoApi = {
     });
 
     return { added: 1, promoted_pending: promoted, updated_accounts: updatedAccounts };
+  },
+
+  async syncConnection(id: string): Promise<SyncResult> {
+    const conn = state.connections.find((c) => c.id === id);
+    if (!conn) throw new Error("Connection not found");
+    const now = new Date().toISOString().replace(/\.\d{3}Z$/, "Z");
+    if (state.localOnlyMode) {
+      logNetwork({
+        purpose: "bank_sync",
+        provider_id: conn.connector_kind,
+        method: "GET",
+        host: `${conn.connector_kind}.local`,
+        path: "/accounts",
+        status_code: null,
+        bytes_sent: 0,
+        bytes_received: 0,
+        duration_ms: 1,
+        privacy_scope: "blocked",
+        error: "Blocked by privacy.local_only_mode = true",
+      });
+      return { added: 0, promoted_pending: 0, updated_accounts: 0, connection_id: id };
+    }
+    conn.status = "healthy";
+    conn.last_error = null;
+    conn.last_sync_at = now;
+    conn.updated_at = now;
+    const linkedCount = state.accounts.filter((a) => a.connection_id === id).length;
+    return {
+      added: 0,
+      promoted_pending: 0,
+      updated_accounts: Math.max(linkedCount, 1),
+      connection_id: id,
+    };
+  },
+
+  async checkConnectionHealth(id: string): Promise<ConnectorHealth> {
+    const conn = state.connections.find((c) => c.id === id);
+    if (!conn) throw new Error("Connection not found");
+    return {
+      status: conn.status,
+      message: conn.last_error ?? "Connection responsive",
+      latency_ms: 142,
+    };
+  },
+
+  async deleteConnection(id: string): Promise<void> {
+    state.connections = state.connections.filter((c) => c.id !== id);
   },
 
   async getSpendPulse(params: {
@@ -2100,6 +2285,61 @@ export const demoApi = {
     state.rules = state.rules.filter((r) => r.id !== id);
   },
 
+  async reorderRules(rule_ids: string[]): Promise<Rule[]> {
+    const now = new Date().toISOString();
+    rule_ids.forEach((id, idx) => {
+      const rule = state.rules.find((r) => r.id === id);
+      if (rule) {
+        rule.priority = (idx + 1) * 10;
+        rule.updated_at = now;
+      }
+    });
+    return [...state.rules].sort((a, b) => a.priority - b.priority);
+  },
+
+  async applyRules(): Promise<ApplyRulesResponse> {
+    const sorted = [...state.rules].filter((r) => r.is_enabled).sort((a, b) => a.priority - b.priority);
+    const snapshots: Transaction[] = [];
+    for (let i = 0; i < state.transactions.length; i++) {
+      const tx = state.transactions[i];
+      if (tx.is_hidden) continue;
+      let updated = { ...tx, tag_ids: [...tx.tag_ids] };
+      let changed = false;
+      for (const rule of sorted) {
+        if (!matchesRule(updated, rule)) continue;
+        if (rule.actions.set_category_id && !updated.user_locked_category) {
+          if (updated.category_id !== rule.actions.set_category_id) {
+            updated.category_id = rule.actions.set_category_id;
+            changed = true;
+          }
+        }
+        if (rule.actions.rename_merchant && updated.merchant_name !== rule.actions.rename_merchant) {
+          updated.merchant_name = rule.actions.rename_merchant;
+          changed = true;
+        }
+        if (rule.actions.mark_reviewed && !updated.is_reviewed) {
+          updated.is_reviewed = true;
+          changed = true;
+        }
+        if (rule.stop_processing) break;
+      }
+      if (changed) {
+        snapshots.push({ ...tx, tag_ids: [...tx.tag_ids] });
+        state.transactions[i] = { ...updated, updated_at: new Date().toISOString() };
+      }
+    }
+    if (snapshots.length > 0) {
+      state.undoStack.push({
+        description: `Applied rules to ${snapshots.length} transactions`,
+        undo: () => {
+          const snapMap = new Map(snapshots.map((s) => [s.id, s]));
+          state.transactions = state.transactions.map((t) => snapMap.get(t.id) ?? t);
+        },
+      });
+    }
+    return { updated_count: snapshots.length };
+  },
+
   async draftRule(prompt: string): Promise<DraftRuleResponse> {
     const lower = prompt.toLowerCase();
     let merchant = "Trader Joe";
@@ -2149,6 +2389,10 @@ export const demoApi = {
   },
 
   async getRecurring(): Promise<RecurringSeries[]> {
+    return [...state.recurring].sort((a, b) => a.next_expected_date.localeCompare(b.next_expected_date));
+  },
+
+  async detectRecurring(): Promise<RecurringSeries[]> {
     return [...state.recurring].sort((a, b) => a.next_expected_date.localeCompare(b.next_expected_date));
   },
 

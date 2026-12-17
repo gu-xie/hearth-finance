@@ -8,16 +8,32 @@ import { MoneyCell } from "../shared/MoneyCell";
 import { PrivacyBadge } from "../shared/PrivacyBadge";
 
 export const TransactionsPage: React.FC = () => {
-  const { refreshTick, triggerRefresh, pushToast } = useApp();
+  const {
+    refreshTick,
+    triggerRefresh,
+    pushToast,
+    transactionSearchSeed,
+    consumeTransactionSearchSeed,
+  } = useApp();
   const [transactions, setTransactions] = useState<Transaction[]>([]);
   const [categories, setCategories] = useState<Category[]>([]);
   const [accounts, setAccounts] = useState<Account[]>([]);
   const [tags, setTags] = useState<Tag[]>([]);
 
-  const [filterMode, setFilterMode] = useState<"triage" | "all">("triage");
-  const [search, setSearch] = useState("");
+  const [filterMode, setFilterMode] = useState<"triage" | "all">(() =>
+    transactionSearchSeed ? transactionSearchSeed.mode : "triage",
+  );
+  const [search, setSearch] = useState(() => transactionSearchSeed?.query ?? "");
   const [focusedIndex, setFocusedIndex] = useState(0);
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
+
+  useEffect(() => {
+    if (!transactionSearchSeed) return;
+    setFilterMode(transactionSearchSeed.mode);
+    setSearch(transactionSearchSeed.query);
+    setFocusedIndex(0);
+    consumeTransactionSearchSeed();
+  }, [transactionSearchSeed, consumeTransactionSearchSeed]);
 
   // Inline popovers / modals
   const [catPickerOpen, setCatPickerOpen] = useState(false);

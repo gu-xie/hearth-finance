@@ -62,7 +62,7 @@ const AppContent: React.FC = () => {
   );
 };
 
-export const App: React.FC<{ initialRoute?: RouteId }> = ({ initialRoute = "dashboard" }) => (
+export const App: React.FC<{ initialRoute?: RouteId }> = ({ initialRoute }) => (
   <AppProvider initialRoute={initialRoute}>
     <AppContent />
   </AppProvider>

@@ -1,11 +1,51 @@
-import React, { createContext, useCallback, useContext, useEffect, useState } from "react";
+import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from "react";
 import { api, ApiError, isUsingDemoAdapter } from "../contracts/api";
-import type { MockConnectorMode, RouteId, User } from "../contracts/types";
+import type { MockConnectorMode, RouteId, SandboxStatus, User } from "../contracts/types";
 
 export interface ToastItem {
   id: string;
   message: string;
   canUndo?: boolean;
+}
+
+export interface TransactionSearchSeed {
+  query: string;
+  mode: "triage" | "all";
+  nonce: number;
+}
+
+const VALID_ROUTES = new Set<RouteId>([
+  "dashboard",
+  "transactions",
+  "spend-pulse",
+  "accounts",
+  "rules",
+  "reports",
+  "recurring",
+  "import",
+  "settings",
+]);
+
+const THEME_STORAGE_KEY = "hearth_theme";
+
+function parseHashRoute(hash: string): RouteId | null {
+  const cleaned = hash.replace(/^#\/?/, "").trim();
+  if (VALID_ROUTES.has(cleaned as RouteId)) {
+    return cleaned as RouteId;
+  }
+  return null;
+}
+
+function readStoredTheme(): "dark" | "light" {
+  try {
+    const saved = window.localStorage.getItem(THEME_STORAGE_KEY);
+    if (saved === "light" || saved === "dark") {
+      return saved;
+    }
+  } catch {
+    // Ignore storage access failures in restricted environments
+  }
+  return "dark";
 }
 
 interface AppContextValue {
@@ -31,6 +71,21 @@ interface AppContextValue {
   simulateSync: () => Promise<void>;
   simulateFlaky: (input?: { connection_id?: string; mode?: MockConnectorMode }) => Promise<void>;
   resetDemo: () => Promise<void>;
+  sandboxStatus: SandboxStatus | null;
+  sandboxBusy: boolean;
+  loadSampleData: () => Promise<void>;
+  clearSampleData: () => Promise<void>;
+  transactionSearchSeed: TransactionSearchSeed | null;
+  navigateToTransactions: (query?: string, mode?: "triage" | "all") => void;
+  consumeTransactionSearchSeed: () => void;
+  newTxModalOpen: boolean;
+  setNewTxModalOpen: (open: boolean) => void;
+  manualAccountModalOpen: boolean;
+  setManualAccountModalOpen: (open: boolean) => void;
+  openManualAccountModal: () => void;
+  connectionModalOpen: boolean;
+  setConnectionModalOpen: (open: boolean) => void;
+  openConnectionModal: () => void;
   toasts: ToastItem[];
   pushToast: (message: string, canUndo?: boolean) => void;
   dismissToast: (id: string) => void;
@@ -45,10 +100,16 @@ const AppContext = createContext<AppContextValue | null>(null);
 
 export const AppProvider: React.FC<{ children: React.ReactNode; initialRoute?: RouteId }> = ({
   children,
-  initialRoute = "dashboard",
+  initialRoute,
 }) => {
-  const [route, setRoute] = useState<RouteId>(initialRoute);
-  const [theme, setTheme] = useState<"dark" | "light">("dark");
+  const [route, setRouteState] = useState<RouteId>(() => {
+    if (initialRoute) return initialRoute;
+    if (typeof window !== "undefined") {
+      return parseHashRoute(window.location.hash) ?? "dashboard";
+    }
+    return "dashboard";
+  });
+  const [theme, setTheme] = useState<"dark" | "light">(() => readStoredTheme());
   const [privacyBlur, setPrivacyBlur] = useState(false);
   const [currentUser, setCurrentUser] = useState<User | null>(null);
   const [demoMode, setDemoMode] = useState<boolean>(() => isUsingDemoAdapter());
@@ -61,9 +122,43 @@ export const AppProvider: React.FC<{ children: React.ReactNode; initialRoute?: R
   const [toasts, setToasts] = useState<ToastItem[]>([]);
   const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
+  const [newTxModalOpen, setNewTxModalOpen] = useState(false);
+  const [manualAccountModalOpen, setManualAccountModalOpen] = useState(false);
+  const [connectionModalOpen, setConnectionModalOpen] = useState(false);
+  const [sandboxStatus, setSandboxStatus] = useState<SandboxStatus | null>(null);
+  const [sandboxBusy, setSandboxBusy] = useState(false);
+  const [transactionSearchSeed, setTransactionSearchSeed] = useState<TransactionSearchSeed | null>(null);
+  const seedNonceRef = useRef(0);
+
+  const setRoute = useCallback((next: RouteId) => {
+    setRouteState(next);
+    if (typeof window !== "undefined") {
+      const targetHash = `#/${next}`;
+      if (window.location.hash !== targetHash) {
+        window.location.hash = targetHash;
+      }
+    }
+  }, []);
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const onHashChange = () => {
+      const parsed = parseHashRoute(window.location.hash);
+      if (parsed) {
+        setRouteState(parsed);
+      }
+    };
+    window.addEventListener("hashchange", onHashChange);
+    return () => window.removeEventListener("hashchange", onHashChange);
+  }, []);
 
   useEffect(() => {
     document.documentElement.setAttribute("data-theme", theme);
+    try {
+      window.localStorage.setItem(THEME_STORAGE_KEY, theme);
+    } catch {
+      // Ignore storage write errors
+    }
   }, [theme]);
 
   const triggerRefresh = useCallback(() => {
@@ -85,6 +180,29 @@ export const AppProvider: React.FC<{ children: React.ReactNode; initialRoute?: R
     [],
   );
 
+  const navigateToTransactions = useCallback(
+    (query = "", mode: "triage" | "all" = "all") => {
+      seedNonceRef.current += 1;
+      setTransactionSearchSeed({ query, mode, nonce: seedNonceRef.current });
+      setRoute("transactions");
+    },
+    [setRoute],
+  );
+
+  const consumeTransactionSearchSeed = useCallback(() => {
+    setTransactionSearchSeed(null);
+  }, []);
+
+  const openManualAccountModal = useCallback(() => {
+    setManualAccountModalOpen(true);
+    setRoute("accounts");
+  }, [setRoute]);
+
+  const openConnectionModal = useCallback(() => {
+    setConnectionModalOpen(true);
+    setRoute("accounts");
+  }, [setRoute]);
+
   useEffect(() => {
     let cancelled = false;
     (async () => {
@@ -99,6 +217,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode; initialRoute?: R
         setDemoMode(isUsingDemoAdapter());
         setUsers([]);
         setUnreviewedCount(0);
+        setSandboxStatus(null);
         setAuthLoading(false);
         return;
       }
@@ -113,23 +232,27 @@ export const AppProvider: React.FC<{ children: React.ReactNode; initialRoute?: R
       if (!auth.demo_mode && auth.current_user === null) {
         setUsers([]);
         setUnreviewedCount(0);
+        setSandboxStatus(null);
         return;
       }
 
       try {
-        const [household, unreviewed] = await Promise.all([
+        const [household, unreviewed, sbStatus] = await Promise.all([
           api.getHouseholdUsers(),
           api.getTransactions({ unreviewed_only: true }),
+          !auth.demo_mode ? api.getSandboxStatus().catch(() => null) : Promise.resolve(null),
         ]);
         if (cancelled) return;
         setUsers(household);
         setUnreviewedCount(unreviewed.length);
+        setSandboxStatus(sbStatus);
       } catch (err) {
         if (cancelled) return;
         if (err instanceof ApiError && err.status === 401) {
           setCurrentUser(null);
           setUsers([]);
           setUnreviewedCount(0);
+          setSandboxStatus(null);
         } else {
           pushToast(err instanceof Error ? err.message : "Failed to load household data");
         }
@@ -152,6 +275,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode; initialRoute?: R
       "transaction_updated",
       "import_completed",
       "demo_reset",
+      "sandbox_updated",
       "connection_health",
       "privacy_updated",
     ]);
@@ -202,8 +326,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode; initialRoute?: R
       setCurrentUser(null);
       setUsers([]);
       setUnreviewedCount(0);
+      setSandboxStatus(null);
       setCommandPaletteOpen(false);
       setShortcutsOpen(false);
+      setNewTxModalOpen(false);
       triggerRefresh();
     }
   }, [triggerRefresh]);
@@ -257,6 +383,46 @@ export const AppProvider: React.FC<{ children: React.ReactNode; initialRoute?: R
     }
   }, [pushToast, triggerRefresh]);
 
+  const loadSampleData = useCallback(async () => {
+    setSandboxBusy(true);
+    try {
+      const summary = await api.seedSampleData();
+      setSandboxStatus({
+        has_sample_data: summary.accounts > 0 || summary.transactions > 0,
+        sample_accounts: summary.accounts,
+        sample_transactions: summary.transactions,
+        sample_connections: summary.connections,
+      });
+      triggerRefresh();
+      pushToast(
+        `Loaded 12-month sample dataset (${summary.accounts} accounts, ${summary.transactions} transactions)`,
+      );
+    } catch (err) {
+      pushToast(err instanceof Error ? err.message : "Failed to load sample dataset");
+    } finally {
+      setSandboxBusy(false);
+    }
+  }, [pushToast, triggerRefresh]);
+
+  const clearSampleData = useCallback(async () => {
+    setSandboxBusy(true);
+    try {
+      await api.clearSampleData();
+      setSandboxStatus({
+        has_sample_data: false,
+        sample_accounts: 0,
+        sample_transactions: 0,
+        sample_connections: 0,
+      });
+      triggerRefresh();
+      pushToast("Cleared sample dataset — real accounts untouched");
+    } catch (err) {
+      pushToast(err instanceof Error ? err.message : "Failed to clear sample dataset");
+    } finally {
+      setSandboxBusy(false);
+    }
+  }, [pushToast, triggerRefresh]);
+
   const performUndo = useCallback(async () => {
     try {
       const res = await api.undo();
@@ -271,7 +437,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode; initialRoute?: R
     }
   }, [pushToast, triggerRefresh]);
 
-  // Global keyboard shortcuts (⌘K, P, L, ?, Z)
+  // Global keyboard shortcuts (⌘K, N, P, L, ?, Z, Esc)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (!isAuthenticated) return;
@@ -293,6 +459,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode; initialRoute?: R
       if (e.key === "Escape") {
         setCommandPaletteOpen(false);
         setShortcutsOpen(false);
+        setNewTxModalOpen(false);
         return;
       }
 
@@ -301,6 +468,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode; initialRoute?: R
       if (e.key === "?") {
         e.preventDefault();
         setShortcutsOpen((o) => !o);
+      } else if (e.key.toLowerCase() === "n") {
+        e.preventDefault();
+        setCommandPaletteOpen(false);
+        setShortcutsOpen(false);
+        setNewTxModalOpen(true);
       } else if (e.key.toLowerCase() === "p") {
         e.preventDefault();
         setPrivacyBlur((b) => !b);
@@ -341,6 +513,21 @@ export const AppProvider: React.FC<{ children: React.ReactNode; initialRoute?: R
         simulateSync,
         simulateFlaky,
         resetDemo,
+        sandboxStatus,
+        sandboxBusy,
+        loadSampleData,
+        clearSampleData,
+        transactionSearchSeed,
+        navigateToTransactions,
+        consumeTransactionSearchSeed,
+        newTxModalOpen,
+        setNewTxModalOpen,
+        manualAccountModalOpen,
+        setManualAccountModalOpen,
+        openManualAccountModal,
+        connectionModalOpen,
+        setConnectionModalOpen,
+        openConnectionModal,
         toasts,
         pushToast,
         dismissToast,
