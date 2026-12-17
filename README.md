@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="./design/brand/hearth-finance-icon.png" alt="Hearth Finance" width="96" height="96" />
+</p>
+
 # Hearth Finance
 
 **Zero-subscription, self-hosted, privacy-first personal & household finance.**
@@ -129,6 +133,7 @@ Back up both the `hearth_data` volume (`/data/hearth.db`) and your `secrets/mast
 - [CONTRACTS.md](./CONTRACTS.md) — Security invariants, SQLCipher schema, Rust/TypeScript wire types, `DecisionRequest`/`DecisionResponse` JSON contract, and HTTP/SSE API specification.
 - [docs/IMPLEMENTATION_PLAN.md](./docs/IMPLEMENTATION_PLAN.md) — End-to-end architecture, crate breakdown, mock/demo strategy, and milestone plan.
 - [docs/DESIGN_SYSTEM.md](./docs/DESIGN_SYSTEM.md) — Visual direction, embedded high-resolution mockups, color/typography tokens, `PrivacyBadge` & Spend Pulse variance contracts, and keyboard shortcuts.
+- [docs/BRAND_IDENTITY.md](./docs/BRAND_IDENTITY.md) — Sibling brand architecture (Hearth Mail ↔ Hearth Finance), logo concept explorations & selection rationale, construction grid, colorways, and production icon/favicon asset manifest.
 - [docs/WALKTHROUGH.md](./docs/WALKTHROUGH.md) — End-to-end verification report, test/E2E audit results, and Mac Mini / Tailscale deployment runbook.
 - [design/DESIGN_TOKENS.md](./design/DESIGN_TOKENS.md) — Implementation-ready CSS token reference (`tokens.css`).
 - [design/mockups/](./design/mockups/) — High-resolution UI mockups:
