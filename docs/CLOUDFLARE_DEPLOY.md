@@ -84,3 +84,12 @@ Back up your recovery key once paired:
 ```bash
 ./target/release/hearth-vault export-recovery-key
 ```
+
+## 6. Phase 2 Optional Secrets (Cloud Vault, Stripe, Resend, Plaid)
+
+Set these via `npx wrangler secret put <NAME> --env production` when enabling Phase 2 features:
+
+- **Managed Cloud Vault (Postgres RLS):** Apply `0002_cloud_vault_rls.sql` (included in `pnpm db:migrate`), connect your Rust container using a `NOSUPERUSER NOBYPASSRLS` Postgres role (`hearth_app`), and set `CLOUD_VAULT_ORIGIN` + `CLOUD_VAULT_SHARED_SECRET`.
+- **Stripe Billing:** `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET` (pointing at `https://hearthmoney.app/api/v1/webhooks/stripe`), `STRIPE_PRICE_FOUNDING_MEMBER`, and `STRIPE_PRICE_PRO_MANAGED_SYNC`.
+- **Transactional Email (Resend):** `RESEND_API_KEY` and optional `EMAIL_FROM` (defaults to `Hearth Money <invites@hearthmoney.app>`).
+- **Managed Plaid Link (`pro_managed_sync` tier only):** `PLAID_CLIENT_ID`, `PLAID_SECRET`, and `PLAID_ENV` (`sandbox` or `production`).
