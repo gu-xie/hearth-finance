@@ -1,6 +1,9 @@
 import { demoApi } from "../demo/demoApi";
 import type {
   Account,
+  AdminHouseholdOverview,
+  AdminPlatformInvite,
+  AdminWaitlistEntry,
   AiStatus,
   ApplyRulesResponse,
   AuthStatus,
@@ -507,6 +510,61 @@ export const api = {
   getExportJsonUrl: (): string => `${API_BASE}/export/json`,
 
   getExportCsvUrl: (): string => `${API_BASE}/export/csv`,
+
+  // SaaS Control Plane & Superadmin endpoints
+  submitWaitlist: (input: { email: string; name?: string; note?: string }) =>
+    fetchJson<{ ok: boolean; already_requested: boolean; email: string; status: string }>("/waitlist", {
+      method: "POST",
+      body: JSON.stringify(input),
+    }),
+
+  deleteHousehold: () =>
+    fetchJson<{ ok: boolean; deleted_household_id: string }>("/household", {
+      method: "DELETE",
+    }),
+
+  getAdminWaitlist: (): Promise<AdminWaitlistEntry[]> =>
+    fetchJson<AdminWaitlistEntry[]>("/admin/waitlist"),
+
+  approveAdminWaitlist: (id: string, input?: { trial_days?: number; comped?: boolean }) =>
+    fetchJson<{ waitlist: AdminWaitlistEntry; invite: AdminPlatformInvite; invite_message: string }>(
+      `/admin/waitlist/${encodeURIComponent(id)}/approve`,
+      { method: "POST", body: JSON.stringify(input ?? {}) },
+    ),
+
+  dismissAdminWaitlist: (id: string): Promise<AdminWaitlistEntry> =>
+    fetchJson<AdminWaitlistEntry>(`/admin/waitlist/${encodeURIComponent(id)}/dismiss`, {
+      method: "POST",
+    }),
+
+  getAdminInvites: (): Promise<AdminPlatformInvite[]> =>
+    fetchJson<AdminPlatformInvite[]>("/admin/invites"),
+
+  createAdminInvite: (input: { email: string; trial_days?: number; comped?: boolean; note?: string }) =>
+    fetchJson<{ invite: AdminPlatformInvite; invite_message: string }>("/admin/invites", {
+      method: "POST",
+      body: JSON.stringify(input),
+    }),
+
+  revokeAdminInvite: (id: string): Promise<{ ok: boolean }> =>
+    fetchJson<{ ok: boolean }>(`/admin/invites/${encodeURIComponent(id)}`, {
+      method: "DELETE",
+    }),
+
+  getAdminHouseholds: (): Promise<AdminHouseholdOverview[]> =>
+    fetchJson<AdminHouseholdOverview[]>("/admin/households"),
+
+  extendHouseholdTrial: (id: string, days: number) =>
+    fetchJson(`/admin/households/${encodeURIComponent(id)}/extend-trial`, {
+      method: "POST",
+      body: JSON.stringify({ days }),
+    }),
+
+  setHouseholdComped: (id: string, comped: boolean) =>
+    fetchJson(`/admin/households/${encodeURIComponent(id)}/comped`, {
+      method: "PATCH",
+      body: JSON.stringify({ comped }),
+    }),
 
   subscribeEvents: (
     onEvent: (eventName: string, data: unknown) => void,

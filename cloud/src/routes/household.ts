@@ -1,9 +1,10 @@
 import { Hono } from "hono";
 import { isValidEmail, normalizeEmail } from "../crypto";
 import { buildHouseholdInviteMessage } from "../email";
+import { enforceWritableEntitlement } from "../entitlements";
 import type { EmailSender, HouseholdRole } from "../types";
 import type { AppEnv } from "./auth";
-import { requireSession } from "./auth";
+import { requireSession, SESSION_COOKIE_NAME } from "./auth";
 
 const HOUSEHOLD_INVITE_TTL_DAYS = 14;
 
@@ -40,7 +41,7 @@ export function createHouseholdRouter(emailSender: EmailSender) {
     });
   });
 
-  router.post("/invites", async (c) => {
+  router.post("/invites", enforceWritableEntitlement, async (c) => {
     const session = c.get("session")!;
     if (session.household_role !== "admin") {
       return c.json({ error: "household admin privileges required" }, 403);
@@ -128,6 +129,30 @@ export function createHouseholdRouter(emailSender: EmailSender) {
       return c.json({ error: "pending invite not found" }, 404);
     }
     return c.json({ ok: true });
+  });
+
+  // Always allowed even when trial is expired so users are never locked out of deleting their account.
+  router.delete("/", async (c) => {
+    const session = c.get("session")!;
+    if (session.household_role !== "admin") {
+      return c.json({ error: "household admin privileges required" }, 403);
+    }
+    const deleted = await c.get("store").softDeleteHousehold(session.household.id);
+    if (!deleted) {
+      return c.json({ error: "household not found" }, 404);
+    }
+    const secure =
+      (c.env?.PUBLIC_URL?.trim() || c.req.raw.url).startsWith("https://");
+    const clearParts = [
+      `${SESSION_COOKIE_NAME}=`,
+      "HttpOnly",
+      "SameSite=Lax",
+      "Path=/",
+      "Max-Age=0",
+    ];
+    if (secure) clearParts.push("Secure");
+    c.header("Set-Cookie", clearParts.join("; "));
+    return c.json({ ok: true, deleted_household_id: session.household.id });
   });
 
   return router;

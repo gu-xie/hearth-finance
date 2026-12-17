@@ -1,6 +1,13 @@
 import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from "react";
 import { api, ApiError, isUsingDemoAdapter } from "../contracts/api";
-import type { MockConnectorMode, RouteId, SandboxStatus, User } from "../contracts/types";
+import type {
+  CloudHouseholdSummary,
+  EntitlementSummary,
+  MockConnectorMode,
+  RouteId,
+  SandboxStatus,
+  User,
+} from "../contracts/types";
 
 export interface ToastItem {
   id: string;
@@ -24,6 +31,7 @@ const VALID_ROUTES = new Set<RouteId>([
   "recurring",
   "import",
   "settings",
+  "admin",
 ]);
 
 const THEME_STORAGE_KEY = "hearth_theme";
@@ -56,6 +64,10 @@ interface AppContextValue {
   privacyBlur: boolean;
   togglePrivacyBlur: () => void;
   currentUser: User | null;
+  edition: "self_hosted" | "saas";
+  authMode: "password" | "google_oauth";
+  entitlement: EntitlementSummary | null;
+  cloudHousehold: CloudHouseholdSummary | null;
   demoMode: boolean;
   authLoading: boolean;
   setupRequired: boolean;
@@ -112,6 +124,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode; initialRoute?: R
   const [theme, setTheme] = useState<"dark" | "light">(() => readStoredTheme());
   const [privacyBlur, setPrivacyBlur] = useState(false);
   const [currentUser, setCurrentUser] = useState<User | null>(null);
+  const [edition, setEdition] = useState<"self_hosted" | "saas">("self_hosted");
+  const [authMode, setAuthMode] = useState<"password" | "google_oauth">("password");
+  const [entitlement, setEntitlement] = useState<EntitlementSummary | null>(null);
+  const [cloudHousehold, setCloudHousehold] = useState<CloudHouseholdSummary | null>(null);
   const [demoMode, setDemoMode] = useState<boolean>(() => isUsingDemoAdapter());
   const [authLoading, setAuthLoading] = useState(true);
   const [setupRequired, setSetupRequired] = useState(false);
@@ -224,6 +240,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode; initialRoute?: R
 
       if (cancelled) return;
       setCurrentUser(auth.current_user);
+      setEdition(auth.edition ?? "self_hosted");
+      setAuthMode(auth.auth_mode ?? "password");
+      setEntitlement(auth.entitlement ?? null);
+      setCloudHousehold(auth.household ?? null);
       setDemoMode(auth.demo_mode);
       setSetupRequired(auth.setup_required);
       setAuthError(null);
@@ -498,6 +518,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode; initialRoute?: R
         privacyBlur,
         togglePrivacyBlur,
         currentUser,
+        edition,
+        authMode,
+        entitlement,
+        cloudHousehold,
         demoMode,
         authLoading,
         setupRequired,

@@ -46,6 +46,7 @@ const ROUTE_TITLES: Record<RouteId, { title: string; subtitle: string; flush?: b
   recurring: { title: "Recurring Bills", subtitle: "Predicted schedule & price-hike alerts" },
   import: { title: "Import & Monarch Migration", subtitle: "CSV, OFX/QFX & Monarch Money with deduplication" },
   settings: { title: "Privacy, AI & Household", subtitle: "What Left My Server · Local-Only Mode · Decision Router" },
+  admin: { title: "Superadmin Console", subtitle: "Invite-only allowlist, waitlist approvals & household trials" },
 };
 
 const CMD_GROUPS: Array<CommandItem["group"]> = ["Views", "Quick Actions", "Accounts"];
@@ -59,6 +60,8 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
     privacyBlur,
     togglePrivacyBlur,
     currentUser,
+    edition,
+    entitlement,
     demoMode,
     users,
     unreviewedCount,
@@ -91,6 +94,14 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
   const [flaking, setFlaking] = useState(false);
 
   const cmdItemRefs = useRef<Map<number, HTMLButtonElement>>(new Map());
+  const visibleNavItems = useMemo(
+    () =>
+      currentUser?.platform_role === "superadmin"
+        ? [...NAV_ITEMS, { id: "admin" as RouteId, label: "Admin Console", icon: "shield" as IconName, section: "System" as const }]
+        : NAV_ITEMS,
+    [currentUser?.platform_role],
+  );
+
   const meta = ROUTE_TITLES[route];
 
   useEffect(() => {
@@ -388,7 +399,7 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
             {sections.map((section) => (
               <React.Fragment key={section}>
                 <div className="nav-section-label">{section}</div>
-                {NAV_ITEMS.filter((i) => i.section === section).map((item) => (
+                {visibleNavItems.filter((i) => i.section === section).map((item) => (
                   <button
                     key={item.id}
                     type="button"
@@ -538,7 +549,64 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
             </div>
           </header>
 
-          <main className={`page-scroll ${meta.flush ? "flush" : ""}`}>{children}</main>
+          <main className={`page-scroll ${meta.flush ? "flush" : ""}`}>
+            {edition === "saas" && entitlement && !entitlement.is_writable && (
+              <div
+                className="card"
+                role="alert"
+                data-testid="trial-expired-banner"
+                style={{
+                  margin: meta.flush ? "12px 16px 0" : "0 0 14px",
+                  padding: "10px 14px",
+                  borderColor: "var(--amber)",
+                  display: "flex",
+                  justifyContent: "space-between",
+                  alignItems: "center",
+                  flexWrap: "wrap",
+                  gap: 10,
+                }}
+              >
+                <div style={{ fontSize: 12 }}>
+                  <strong>Read-Only Mode:</strong>{" "}
+                  {entitlement.read_only_reason ?? "Your trial has ended. Export stays unlocked."}
+                </div>
+                <div style={{ display: "flex", gap: 8 }}>
+                  <a className="btn btn-sm" href={api.getExportJsonUrl()} download>
+                    Export JSON
+                  </a>
+                  <a className="btn btn-sm" href={api.getExportCsvUrl()} download>
+                    Export CSV
+                  </a>
+                </div>
+              </div>
+            )}
+            {edition === "saas" &&
+              entitlement &&
+              entitlement.is_writable &&
+              entitlement.status === "trialing" &&
+              entitlement.days_remaining !== null && (
+                <div
+                  className="card"
+                  role="status"
+                  data-testid="trial-countdown-banner"
+                  style={{
+                    margin: meta.flush ? "12px 16px 0" : "0 0 14px",
+                    padding: "8px 14px",
+                    display: "flex",
+                    justifyContent: "space-between",
+                    alignItems: "center",
+                    fontSize: 12,
+                  }}
+                >
+                  <span>
+                    <strong>Private Beta Trial:</strong> {entitlement.days_remaining}{" "}
+                    {entitlement.days_remaining === 1 ? "day" : "days"} remaining.
+                  </span>
+                  <span className="badge badge-local">Founding Member Beta</span>
+                </div>
+              )}
+            {children}
+          </main>
         </div>
       </div>
 

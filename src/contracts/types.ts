@@ -4,12 +4,15 @@
 // - Positive = inflow / income / refund (e.g. 325000 = +$3,250.00)
 
 export type UserRole = "admin" | "member";
+export type PlatformRole = "superadmin" | "user";
 
 export interface User {
   id: string;
   email: string;
   display_name: string;
   role: UserRole;
+  platform_role?: PlatformRole;
+  avatar_url?: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -413,11 +416,70 @@ export interface AiStatus {
   shadow_profile?: AiProviderProfile | null;
 }
 
+export interface EntitlementSummary {
+  status: "trialing" | "active" | "past_due" | "canceled" | "comped";
+  plan_code: "beta_trial" | "founding_member" | "comped" | "pro_managed_sync";
+  is_writable: boolean;
+  is_trial_expired: boolean;
+  trial_ends_at: string | null;
+  days_remaining: number | null;
+  read_only_reason: string | null;
+}
+
+export interface CloudHouseholdSummary {
+  id: string;
+  name: string;
+  storage_mode: "privacy_vault" | "cloud_vault";
+  plan_code: EntitlementSummary["plan_code"];
+  subscription_status: EntitlementSummary["status"];
+  trial_ends_at: string | null;
+  max_members: number;
+}
+
 export interface AuthStatus {
   setup_required: boolean;
   vault_locked: boolean;
   demo_mode: boolean;
   current_user: User | null;
+  edition?: "self_hosted" | "saas";
+  auth_mode?: "password" | "google_oauth";
+  invite_only?: boolean;
+  google_configured?: boolean;
+  public_url?: string;
+  household?: CloudHouseholdSummary | null;
+  entitlement?: EntitlementSummary | null;
+}
+
+export interface AdminWaitlistEntry {
+  id: string;
+  email: string;
+  name: string;
+  note: string;
+  status: "pending" | "approved" | "dismissed";
+  created_at: string;
+  reviewed_at: string | null;
+}
+
+export interface AdminPlatformInvite {
+  id: string;
+  email: string;
+  trial_days: number;
+  comped: boolean;
+  note: string;
+  status: "pending" | "accepted" | "revoked";
+  created_at: string;
+  accepted_at: string | null;
+}
+
+export interface AdminHouseholdOverview {
+  household: CloudHouseholdSummary & { created_at: string };
+  entitlement: EntitlementSummary;
+  member_count: number;
+  vault_count: number;
+  primary_vault_device_name: string | null;
+  primary_vault_last_seen_at: string | null;
+  ai_decision_calls_month: number;
+  ai_insights_calls_month: number;
 }
 
 export interface ImportPreviewRow {
@@ -528,4 +590,5 @@ export type RouteId =
   | "reports"
   | "recurring"
   | "import"
-  | "settings";
+  | "settings"
+  | "admin";

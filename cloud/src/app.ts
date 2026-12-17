@@ -2,6 +2,7 @@ import { Hono, type MiddlewareHandler } from "hono";
 import { defaultGoogleOAuthClient } from "./crypto";
 import { probeDatabase, resolveConnectionString, withDbClient } from "./db";
 import { noopEmailSender } from "./email";
+import { createAdminRouter } from "./routes/admin";
 import type { AppEnv } from "./routes/auth";
 import { createAuthRouter } from "./routes/auth";
 import { createHouseholdRouter } from "./routes/household";
@@ -108,11 +109,14 @@ export function createApp(options: CreateAppOptions = {}) {
   app.use("/api/v1/auth/*", bindStore);
   app.use("/api/v1/waitlist", bindStore);
   app.use("/api/v1/waitlist/*", bindStore);
+  app.use("/api/v1/household", bindStore);
   app.use("/api/v1/household/*", bindStore);
+  app.use("/api/v1/admin/*", bindStore);
 
   app.route("/api/v1/auth", createAuthRouter(oauthClient));
   app.route("/api/v1/waitlist", createWaitlistRouter());
   app.route("/api/v1/household", createHouseholdRouter(emailSender));
+  app.route("/api/v1/admin", createAdminRouter(emailSender));
 
   app.all("/api/v1/*", (c) => {
     return c.json({ error: "API endpoint not found" }, 404);
