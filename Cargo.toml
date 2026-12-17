@@ -7,6 +7,7 @@ members = [
     "crates/classify",
     "crates/insights",
     "crates/server",
+    "crates/vault-agent",
 ]
 
 [workspace.package]
@@ -22,6 +23,7 @@ hearth-connectors = { path = "crates/connectors" }
 hearth-rules = { path = "crates/rules" }
 hearth-classify = { path = "crates/classify" }
 hearth-insights = { path = "crates/insights" }
+hearth-server = { path = "crates/server" }
 
 # Async runtime & web server
 tokio = { version = "1", features = ["full"] }

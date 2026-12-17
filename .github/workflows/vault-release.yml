@@ -1,0 +1,65 @@
+name: Vault Agent Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to attach binaries to (e.g. v0.2.0)"
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  build-vault:
+    name: Build hearth-vault (${{ matrix.target }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-14
+            target: aarch64-apple-darwin
+            ext: tar.gz
+          - os: macos-15-intel
+            target: x86_64-apple-darwin
+            ext: tar.gz
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+            ext: zip
+    runs-on: ${{ matrix.os }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: Cache Rust dependencies
+        uses: Swatinem/rust-cache@v2
+
+      - name: Build hearth-vault with OS keychain support
+        run: cargo build --release --locked -p hearth-vault --features keychain --target ${{ matrix.target }}
+
+      - name: Package macOS archive
+        if: runner.os == 'macOS'
+        run: |
+          mkdir -p dist-vault
+          cp "target/${{ matrix.target }}/release/hearth-vault" dist-vault/
+          tar -czf "hearth-vault-${{ inputs.tag }}-${{ matrix.target }}.tar.gz" -C dist-vault hearth-vault
+
+      - name: Package Windows archive
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist-vault | Out-Null
+          Copy-Item "target/${{ matrix.target }}/release/hearth-vault.exe" dist-vault/
+          Compress-Archive -Path dist-vault/hearth-vault.exe -DestinationPath "hearth-vault-${{ inputs.tag }}-${{ matrix.target }}.zip"
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: hearth-vault-${{ matrix.target }}
+          path: hearth-vault-${{ inputs.tag }}-${{ matrix.target }}.${{ matrix.ext }}

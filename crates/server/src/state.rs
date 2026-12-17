@@ -65,6 +65,9 @@ pub struct AppStateInner {
     pub demo_active_user_id: RwLock<String>,
     pub demo_mocks: RwLock<DemoMockConnectors>,
     pub static_dir: PathBuf,
+    /// Strictly opt-in per-process shared secret used ONLY by `hearth-vault` for
+    /// in-process multiplexed tunnel dispatch. Always `None` in standalone HTTP mode.
+    pub tunnel_auth_secret: Option<String>,
 }
 
 /// Thread-safe, cheaply cloneable Axum state handle.
@@ -88,6 +91,33 @@ impl AppState {
         master_key: &MasterKey,
         config: HearthConfig,
         static_dir: PathBuf,
+    ) -> anyhow::Result<Self> {
+        Self::new_with_tunnel_secret(db, master_key, config, static_dir, None)
+    }
+
+    /// Builds `AppState` for the embedded `hearth-vault` agent with a per-process
+    /// shared secret authorizing verified `X-Hearth-User-*` tunnel headers.
+    pub fn new_for_vault_tunnel(
+        db: Database,
+        master_key: &MasterKey,
+        config: HearthConfig,
+        tunnel_auth_secret: String,
+    ) -> anyhow::Result<Self> {
+        Self::new_with_tunnel_secret(
+            db,
+            master_key,
+            config,
+            PathBuf::from("./dist"),
+            Some(tunnel_auth_secret),
+        )
+    }
+
+    fn new_with_tunnel_secret(
+        db: Database,
+        master_key: &MasterKey,
+        config: HearthConfig,
+        static_dir: PathBuf,
+        tunnel_auth_secret: Option<String>,
     ) -> anyhow::Result<Self> {
         let demo_mode = config.server.demo_mode;
         let db = Arc::new(Mutex::new(db));
@@ -124,6 +154,7 @@ impl AppState {
             demo_active_user_id: RwLock::new(DEMO_ALEX_ID.to_string()),
             demo_mocks: RwLock::new(demo_mocks),
             static_dir,
+            tunnel_auth_secret,
         })))
     }
 
