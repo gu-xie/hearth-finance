@@ -1,0 +1,29 @@
+{
+  "name": "hearth-money-cloud",
+  "private": true,
+  "version": "0.1.0",
+  "packageManager": "pnpm@12.29.0",
+  "type": "module",
+  "scripts": {
+    "dev": "wrangler dev",
+    "deploy": "wrangler deploy",
+    "check:wrangler": "wrangler deploy --env=\"\" --dry-run --outdir .wrangler/dry-run && wrangler deploy --env production --dry-run --outdir .wrangler/dry-run-prod",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "db:migrate": "node scripts/migrate.mjs",
+    "db:migrate:check": "node scripts/migrate.mjs --check"
+  },
+  "dependencies": {
+    "hono": "^4.7.4",
+    "pg": "^8.14.1"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "^4.20250321.0",
+    "@types/node": "^22.13.10",
+    "@types/pg": "^8.11.11",
+    "typescript": "^5.7.3",
+    "vitest": "^2.1.8",
+    "wrangler": "^4.4.0"
+  }
+}
