@@ -46,6 +46,7 @@ const ROUTE_TITLES: Record<RouteId, { title: string; subtitle: string; flush?: b
   recurring: { title: "Recurring Bills", subtitle: "Predicted schedule & price-hike alerts" },
   import: { title: "Import & Monarch Migration", subtitle: "CSV, OFX/QFX & Monarch Money with deduplication" },
   settings: { title: "Privacy, AI & Household", subtitle: "What Left My Server · Local-Only Mode · Decision Router" },
+  vault: { title: "Privacy Vault", subtitle: "Pair and monitor your Mac/Windows SQLCipher vault" },
   admin: { title: "Superadmin Console", subtitle: "Invite-only allowlist, waitlist approvals & household trials" },
 };
 
@@ -94,13 +95,16 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
   const [flaking, setFlaking] = useState(false);
 
   const cmdItemRefs = useRef<Map<number, HTMLButtonElement>>(new Map());
-  const visibleNavItems = useMemo(
-    () =>
-      currentUser?.platform_role === "superadmin"
-        ? [...NAV_ITEMS, { id: "admin" as RouteId, label: "Admin Console", icon: "shield" as IconName, section: "System" as const }]
-        : NAV_ITEMS,
-    [currentUser?.platform_role],
-  );
+  const visibleNavItems = useMemo(() => {
+    const items = [...NAV_ITEMS];
+    if (edition === "saas") {
+      items.push({ id: "vault", label: "Privacy Vault", icon: "database", section: "System" });
+    }
+    if (currentUser?.platform_role === "superadmin") {
+      items.push({ id: "admin", label: "Admin Console", icon: "shield", section: "System" });
+    }
+    return items;
+  }, [edition, currentUser?.platform_role]);
 
   const meta = ROUTE_TITLES[route];
 

@@ -10,6 +10,7 @@ import type {
   BaselineWindow,
   CashFlowReport,
   Category,
+  CloudVaultInfo,
   Connection,
   ConnectorHealth,
   ConnectorKind,
@@ -564,6 +565,20 @@ export const api = {
     fetchJson(`/admin/households/${encodeURIComponent(id)}/comped`, {
       method: "PATCH",
       body: JSON.stringify({ comped }),
+    }),
+
+  getVaults: (): Promise<{ connected: boolean; vaults: CloudVaultInfo[] }> =>
+    fetchJson<{ connected: boolean; vaults: CloudVaultInfo[] }>("/vaults"),
+
+  confirmVaultPair: (input: { code: string; device_name?: string }) =>
+    fetchJson<{ ok: boolean; vault: CloudVaultInfo }>("/vaults/pair/confirm", {
+      method: "POST",
+      body: JSON.stringify(input),
+    }),
+
+  revokeVault: (id: string): Promise<{ ok: boolean }> =>
+    fetchJson<{ ok: boolean }>(`/vaults/${encodeURIComponent(id)}`, {
+      method: "DELETE",
     }),
 
   subscribeEvents: (

@@ -31,13 +31,17 @@ const VALID_ROUTES = new Set<RouteId>([
   "recurring",
   "import",
   "settings",
+  "vault",
   "admin",
 ]);
 
 const THEME_STORAGE_KEY = "hearth_theme";
 
 function parseHashRoute(hash: string): RouteId | null {
-  const cleaned = hash.replace(/^#\/?/, "").trim();
+  const cleaned = hash.replace(/^#\/?/, "").split("?")[0]?.trim() ?? "";
+  if (cleaned === "vault/pair") {
+    return "vault";
+  }
   if (VALID_ROUTES.has(cleaned as RouteId)) {
     return cleaned as RouteId;
   }

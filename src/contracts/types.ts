@@ -581,6 +581,19 @@ export interface DraftRuleResponse {
   host?: string;
 }
 
+export interface CloudVaultInfo {
+  id: string;
+  household_id: string;
+  device_name: string;
+  os: "macos" | "windows" | "linux";
+  app_version: string;
+  is_primary: boolean;
+  last_seen_at: string | null;
+  revoked_at: string | null;
+  created_at: string;
+  connected?: boolean;
+}
+
 export type RouteId =
   | "dashboard"
   | "transactions"
@@ -591,4 +604,5 @@ export type RouteId =
   | "recurring"
   | "import"
   | "settings"
+  | "vault"
   | "admin";
