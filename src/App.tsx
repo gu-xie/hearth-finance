@@ -1,4 +1,4 @@
-import React from "react";
+import React, { useEffect, useState } from "react";
 import type { RouteId } from "./contracts/types";
 import { AppProvider, useApp } from "./state/AppContext";
 import { AccountsPage } from "./ui/accounts/AccountsPage";
@@ -7,12 +7,26 @@ import { AuthPage } from "./ui/auth/AuthPage";
 import { DashboardPage } from "./ui/dashboard/DashboardPage";
 import { ImportPage } from "./ui/import/ImportPage";
 import { AppShell } from "./ui/layout/AppShell";
+import { LandingPage } from "./ui/public/LandingPage";
+import { PrivacyPolicyPage, TermsOfServicePage } from "./ui/public/LegalPages";
 import { RecurringPage } from "./ui/recurring/RecurringPage";
 import { ReportsPage } from "./ui/reports/ReportsPage";
 import { RulesPage } from "./ui/rules/RulesPage";
 import { SettingsPage } from "./ui/settings/SettingsPage";
 import { SpendPulsePage } from "./ui/spend-pulse/SpendPulsePage";
 import { TransactionsPage } from "./ui/transactions/TransactionsPage";
+import { VaultPage } from "./ui/vault/VaultPairPage";
+
+type PublicLegalPage = "privacy" | "terms" | null;
+
+function detectLegalPage(): PublicLegalPage {
+  if (typeof window === "undefined") return null;
+  const path = window.location.pathname.replace(/\/+$/, "");
+  const hash = window.location.hash.replace(/^#\/?/, "").split("?")[0];
+  if (path === "/privacy" || hash === "privacy") return "privacy";
+  if (path === "/terms" || hash === "terms") return "terms";
+  return null;
+}
 
 const ActiveView: React.FC = () => {
   const { route } = useApp();
@@ -36,13 +50,40 @@ const ActiveView: React.FC = () => {
       return <ImportPage />;
     case "settings":
       return <SettingsPage />;
+    case "vault":
+      return <VaultPage />;
     case "admin":
       return <AdminPage />;
   }
 };
 
 const AppContent: React.FC = () => {
-  const { authLoading, demoMode, setupRequired, currentUser } = useApp();
+  const { authLoading, demoMode, setupRequired, currentUser, edition } = useApp();
+  const [legalPage, setLegalPage] = useState<PublicLegalPage>(() => detectLegalPage());
+
+  useEffect(() => {
+    const sync = () => setLegalPage(detectLegalPage());
+    window.addEventListener("popstate", sync);
+    window.addEventListener("hashchange", sync);
+    return () => {
+      window.removeEventListener("popstate", sync);
+      window.removeEventListener("hashchange", sync);
+    };
+  }, []);
+
+  const navigateLegal = (page: "privacy" | "terms" | null) => {
+    setLegalPage(page);
+    if (typeof window !== "undefined") {
+      window.location.hash = page ? `#/${page}` : "";
+    }
+  };
+
+  if (legalPage === "privacy") {
+    return <PrivacyPolicyPage onBack={() => navigateLegal(null)} />;
+  }
+  if (legalPage === "terms") {
+    return <TermsOfServicePage onBack={() => navigateLegal(null)} />;
+  }
 
   if (authLoading) {
     return (
@@ -55,6 +96,9 @@ const AppContent: React.FC = () => {
   }
 
   if (!demoMode && (setupRequired || !currentUser)) {
+    if (edition === "saas") {
+      return <LandingPage onNavigateLegal={(p) => navigateLegal(p)} />;
+    }
     return <AuthPage />;
   }
 
