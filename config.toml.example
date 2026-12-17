@@ -1,4 +1,4 @@
-# Hearth Finance — Example Configuration (`config.toml`)
+# Hearth Money — Example Configuration (`config.toml`)
 #
 # Strict schema (`#[serde(deny_unknown_fields)]`): unknown keys and plaintext secrets
 # (such as `api_key`, `password`, `token`, `secret`, `access_url`) are rejected at startup.

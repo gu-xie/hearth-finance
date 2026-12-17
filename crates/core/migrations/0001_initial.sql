@@ -1,4 +1,4 @@
--- Hearth Finance Initial SQLCipher Schema (v0001)
+-- Hearth Money Initial SQLCipher Schema (v0001)
 -- Enforces PRAGMA foreign_keys = ON at connection open.
 
 CREATE TABLE IF NOT EXISTS schema_migrations (

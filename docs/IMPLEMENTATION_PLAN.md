@@ -1,8 +1,8 @@
-# Hearth Finance — Implementation Plan
+# Hearth Money — Implementation Plan
 
 ## Goal Description
 
-Build **Hearth Finance**, a zero-subscription, self-hosted, privacy-first personal & household finance web application that replaces Monarch Money while directly fixing its core pain points:
+Build **Hearth Money**, a zero-subscription, self-hosted, privacy-first personal & household finance web application that replaces Monarch Money while directly fixing its core pain points:
 
 1. **Zero subscription & zero cloud lock-in**: Self-hosted Rust + React single-container Docker app accessed from desktop and mobile browsers over LAN or Tailscale. All financial data stays encrypted at rest on user-owned hardware (`SQLCipher` AES-256 + envelope-encrypted credential vault).
 2. **Resilient bank sync & bulletproof deduplication**: Full live-sync from day 1 behind a unified `FinanceConnector` trait supporting **SimpleFIN Bridge**, **Teller BYO**, **Plaid BYO**, and **CSV/OFX/QFX/QIF + Monarch Money migration imports** — with pending-to-posted reconciliation, connector-switching without history loss, and a transparent connection health dashboard.
@@ -26,7 +26,7 @@ Build **Hearth Finance**, a zero-subscription, self-hosted, privacy-first person
 
 > [!NOTE]
 > **Implementation Phasing & Verification Strategy**
-> Because Hearth Finance is a full greenfield system (Rust workspace + 7 crates + Axum server + React 19 SPA + Docker packaging), we will build and verify it in **vertical, testable milestones** inside this repository:
+> Because Hearth Money is a full greenfield system (Rust workspace + 7 crates + Axum server + React 19 SPA + Docker packaging), we will build and verify it in **vertical, testable milestones** inside this repository:
 > - **Phase 0 (Foundation, Design System & Contracts)**: Cargo workspace, `CONTRACTS.md`, `design/DESIGN_TOKENS.md` (implementing the approved [DESIGN_SYSTEM.md](./DESIGN_SYSTEM.md) mockups & tokens), SQLCipher schema & migrations, integer-cents domain types, Argon2id + envelope-encrypted `SecretStore`, `config.toml`, `network_log`, `HEARTH_DEMO_MODE=1` seed generator.
 > - **Phase 1 (Auth, Household & Core Ledger API)**: Axum HTTP/JSON server, multi-user household auth (Argon2id + HttpOnly session cookies + RBAC/shared-vs-private scoping), accounts/net-worth, transactions CRUD + splits + FTS5 search + `op_log` undo.
 > - **Phase 2 (Connectors, Deduplication & Monarch Importer)**: Unified `FinanceConnector` trait, SimpleFIN Bridge, Teller BYO (mTLS), Plaid BYO (`/transactions/sync`), CSV/OFX/QFX/QIF parser, Monarch Money migration importer, pending-to-posted reconciliation, sync scheduler & health dashboard.
@@ -76,7 +76,7 @@ flowchart TB
 
 ## First-Class Mock Data, Showcase & Local Testing Architecture
 
-Hearth Finance is designed so every workflow — bank sync, pending-to-posted reconciliation, multi-user household visibility, keyboard triage, Spend Pulse variance, AI Decision Models, Financial Q&A, Monarch CSV import, and **What Left My Server** — can be showcased and tested locally with **zero real bank accounts and zero external AI servers**:
+Hearth Money is designed so every workflow — bank sync, pending-to-posted reconciliation, multi-user household visibility, keyboard triage, Spend Pulse variance, AI Decision Models, Financial Q&A, Monarch CSV import, and **What Left My Server** — can be showcased and tested locally with **zero real bank accounts and zero external AI servers**:
 
 1. **One-Command Full-Stack Demo (`HEARTH_DEMO_MODE=1` / `./scripts/demo.sh`)**:
    - Boots the real Rust + Axum + SQLCipher server with an ephemeral encrypted database, auto-unlocked vault, and deterministic 12-month household dataset (`Alex & Sam`, 6 shared/private accounts, ~600 transactions, 12 unreviewed triage items, recurring bills with a price hike, transfers, splits, and realistic Spend Pulse variance).

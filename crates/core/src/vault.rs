@@ -18,7 +18,10 @@ use std::sync::{Arc, Mutex, RwLock};
 use thiserror::Error;
 use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
-const VAULT_HKDF_INFO: &[u8] = b"hearth-finance-vault-v1";
+const VAULT_HKDF_INFO: &[u8] = b"hearth-money-vault-v1";
+/// Legacy HKDF info used in v0.1.0 before the Hearth Money rename; kept as a
+/// read-only decryption fallback so existing SQLCipher vaults remain readable.
+const LEGACY_VAULT_HKDF_INFO: &[u8] = b"hearth-finance-vault-v1";
 const XCHACHA_NONCE_LEN: usize = 24;
 
 #[derive(Debug, Error)]
@@ -51,12 +54,19 @@ pub trait SecretStore: Send + Sync {
 struct VaultSubkey([u8; 32]);
 
 impl VaultSubkey {
-    fn derive_from(master_key: &MasterKey) -> Result<Self, VaultError> {
+    fn derive_with_info(master_key: &MasterKey, info: &[u8]) -> Result<Self, VaultError> {
         let hk = Hkdf::<Sha256>::new(None, master_key.as_bytes());
         let mut okm = [0u8; 32];
-        hk.expand(VAULT_HKDF_INFO, &mut okm)
-            .map_err(|_| VaultError::Kdf)?;
+        hk.expand(info, &mut okm).map_err(|_| VaultError::Kdf)?;
         Ok(Self(okm))
+    }
+
+    fn derive_from(master_key: &MasterKey) -> Result<Self, VaultError> {
+        Self::derive_with_info(master_key, VAULT_HKDF_INFO)
+    }
+
+    fn derive_legacy_from(master_key: &MasterKey) -> Result<Self, VaultError> {
+        Self::derive_with_info(master_key, LEGACY_VAULT_HKDF_INFO)
     }
 }
 
@@ -64,16 +74,26 @@ impl VaultSubkey {
 pub struct EncryptedSqlVault {
     db: Arc<Mutex<Database>>,
     subkey: VaultSubkey,
+    legacy_subkey: VaultSubkey,
 }
 
 impl EncryptedSqlVault {
     pub fn new(db: Arc<Mutex<Database>>, master_key: &MasterKey) -> Result<Self, VaultError> {
         let subkey = VaultSubkey::derive_from(master_key)?;
-        Ok(Self { db, subkey })
+        let legacy_subkey = VaultSubkey::derive_legacy_from(master_key)?;
+        Ok(Self {
+            db,
+            subkey,
+            legacy_subkey,
+        })
     }
 
     fn cipher(&self) -> XChaCha20Poly1305 {
         XChaCha20Poly1305::new((&self.subkey.0).into())
+    }
+
+    fn legacy_cipher(&self) -> XChaCha20Poly1305 {
+        XChaCha20Poly1305::new((&self.legacy_subkey.0).into())
     }
 }
 
@@ -109,6 +129,15 @@ impl SecretStore for EncryptedSqlVault {
                     aad: key.as_bytes(),
                 },
             )
+            .or_else(|_| {
+                self.legacy_cipher().decrypt(
+                    nonce,
+                    Payload {
+                        msg: &ciphertext,
+                        aad: key.as_bytes(),
+                    },
+                )
+            })
             .map_err(|_| VaultError::Decrypt)?;
 
         let s = String::from_utf8(plaintext).map_err(|_| VaultError::Decrypt)?;
@@ -277,6 +306,51 @@ mod tests {
         // Delete works.
         assert!(vault.delete("connector.simplefin.2").unwrap());
         assert!(vault.get("connector.simplefin.2").unwrap().is_none());
+    }
+
+    #[test]
+    fn encrypted_sql_vault_decrypts_legacy_v01_secrets() {
+        let master = MasterKey::from_bytes([0xCD; 32]);
+        let db = Arc::new(Mutex::new(
+            Database::open_in_memory(&master).expect("open memory db"),
+        ));
+        let vault = EncryptedSqlVault::new(Arc::clone(&db), &master).expect("create vault");
+
+        // Encrypt a row using the legacy v0.1.0 HKDF info string.
+        let mut nonce_bytes = [0u8; XCHACHA_NONCE_LEN];
+        OsRng.fill_bytes(&mut nonce_bytes);
+        let legacy_ct = vault
+            .legacy_cipher()
+            .encrypt(
+                XNonce::from_slice(&nonce_bytes),
+                Payload {
+                    msg: b"legacy-token-value",
+                    aad: b"connector.legacy.token",
+                },
+            )
+            .expect("encrypt legacy");
+
+        {
+            let guard = db.lock().unwrap();
+            guard
+                .conn()
+                .execute(
+                    "INSERT INTO secrets (key, nonce, ciphertext, updated_at) VALUES (?1, ?2, ?3, ?4)",
+                    rusqlite::params![
+                        "connector.legacy.token",
+                        nonce_bytes.as_slice(),
+                        legacy_ct,
+                        Utc::now().to_rfc3339(),
+                    ],
+                )
+                .unwrap();
+        }
+
+        let decrypted = vault
+            .get("connector.legacy.token")
+            .expect("decrypt legacy secret")
+            .expect("secret exists");
+        assert_eq!(decrypted.as_str(), "legacy-token-value");
     }
 
     #[test]

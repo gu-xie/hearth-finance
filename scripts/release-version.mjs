@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Hearth Finance — Release Version Resolver & Manifest Updater
+ * Hearth Money — Release Version Resolver & Manifest Updater
  *
  * Pure Node 22+ ESM script (zero npm dependencies).
  *

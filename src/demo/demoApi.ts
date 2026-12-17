@@ -1272,7 +1272,7 @@ function buildInitialState(): DemoState {
         kind: "jev_compatible",
         endpoint: "http://127.0.0.1:8090/v1/decide",
         host: "127.0.0.1:8090",
-        model: "hearth-finance-clf-v1",
+        model: "hearth-money-clf-v1",
         privacy_scope: "on_this_host",
         enabled: true,
         auto_apply_threshold: 0.85,

@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Hearth Finance — Comprehensive Interactive UX & Full-Stack E2E Verification
+ * Hearth Money — Comprehensive Interactive UX & Full-Stack E2E Verification
  *
  * Uses Node 22+ built-in WebSocket + headless Google Chrome over CDP
  * (zero external npm dependencies) against the real Rust + SQLCipher + SPA stack.
@@ -59,7 +59,7 @@ const ROOT_DIR = path.resolve(__dirname, "..");
 
 const DEMO_PORT = Number(process.env.HEARTH_E2E_DEMO_PORT ?? 18080);
 const PROD_PORT = Number(process.env.HEARTH_E2E_PROD_PORT ?? 18081);
-const DOCKER_IMAGE = process.env.HEARTH_E2E_IMAGE ?? "hearth-finance:e2e";
+const DOCKER_IMAGE = process.env.HEARTH_E2E_IMAGE ?? "hearth-money:e2e";
 const SERVER_BIN = process.env.HEARTH_E2E_BIN ? path.resolve(process.env.HEARTH_E2E_BIN) : null;
 const SKIP_DOCKER_BUILD = process.env.HEARTH_E2E_SKIP_BUILD === "1";
 
@@ -1728,8 +1728,8 @@ async function runProductionE2E(chromeBin) {
 
     // 2. Empty Dashboard shows Welcome / Get Started onboarding card (zero Demo Bar, clean empty Sankey)
     await cdp.waitFor(
-      `Boolean(document.querySelector('section[aria-label="Welcome to Hearth Finance"]')) &&
-       (document.body.textContent ?? "").includes("Welcome to Hearth Finance — Get Started") &&
+      `Boolean(document.querySelector('section[aria-label="Welcome to Hearth Money"]')) &&
+       (document.body.textContent ?? "").includes("Welcome to Hearth Money — Get Started") &&
        Boolean(document.querySelector('[data-testid="sankey-empty"]')) &&
        !document.querySelector(".demo-bar") &&
        (document.body.textContent ?? "").includes("Sign Out")`,
@@ -1738,7 +1738,7 @@ async function runProductionE2E(chromeBin) {
     logOk("Empty Production Dashboard verified (Welcome/Get Started onboarding card, clean empty Sankey, zero Demo Bar)");
 
     // 3. Create real manual account via + Add Manual Account modal
-    await cdp.clickButtonByText("Add Manual Account", 'section[aria-label="Welcome to Hearth Finance"]');
+    await cdp.clickButtonByText("Add Manual Account", 'section[aria-label="Welcome to Hearth Money"]');
     await cdp.waitFor(
       `Boolean(document.querySelector('[role="dialog"][aria-label="Add Manual Account"]'))`,
       "Add Manual Account modal opened",
@@ -1994,7 +1994,7 @@ async function runProductionE2E(chromeBin) {
 
 async function main() {
   const chromeBin = resolveChromeBinary();
-  console.log(`Hearth Finance Comprehensive Interactive UX E2E Verification`);
+  console.log(`Hearth Money Comprehensive Interactive UX E2E Verification`);
   console.log(`  Chrome : ${chromeBin}`);
   console.log(`  Target : ${SERVER_BIN ? `binary (${SERVER_BIN})` : `docker (${DOCKER_IMAGE})`}`);
   console.log(`  Ports  : demo=${DEMO_PORT}, prod=${PROD_PORT}`);

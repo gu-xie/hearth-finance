@@ -1,4 +1,4 @@
-//! Hearth Finance Server binary entrypoint.
+//! Hearth Money Server binary entrypoint.
 
 use anyhow::Context;
 use chrono::Utc;
@@ -238,10 +238,10 @@ async fn shutdown_signal() {
 
     tokio::select! {
         _ = ctrl_c => {
-            tracing::info!("received SIGINT (Ctrl+C), shutting down Hearth Finance server");
+            tracing::info!("received SIGINT (Ctrl+C), shutting down Hearth Money server");
         }
         _ = terminate => {
-            tracing::info!("received SIGTERM, shutting down Hearth Finance server");
+            tracing::info!("received SIGTERM, shutting down Hearth Money server");
         }
     }
 }
@@ -334,7 +334,7 @@ async fn main() -> anyhow::Result<()> {
     let state = AppState::new(db, &master_key, cfg, static_dir)?;
     let app = build_router(state);
 
-    tracing::info!(%addr, "Hearth Finance server listening");
+    tracing::info!(%addr, "Hearth Money server listening");
     let listener = tokio::net::TcpListener::bind(addr).await?;
     axum::serve(listener, app)
         .with_graceful_shutdown(shutdown_signal())

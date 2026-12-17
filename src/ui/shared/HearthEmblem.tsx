@@ -6,7 +6,7 @@ export interface HearthEmblemProps {
 }
 
 /**
- * Hearth Finance geometric sibling emblem (faceted smoked-graphite treasury chalice
+ * Hearth Money geometric sibling emblem (faceted smoked-graphite treasury chalice
  * cradling a sculpted emerald-jade & champagne-gold twisting 3D S-curve ribbon flame).
  * Scopes all SVG gradient IDs via React.useId() so multiple instances never collide.
  */

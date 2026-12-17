@@ -1,4 +1,4 @@
-//! Unified HTTP/JSON error type for the Hearth Finance Axum server.
+//! Unified HTTP/JSON error type for the Hearth Money Axum server.
 
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};

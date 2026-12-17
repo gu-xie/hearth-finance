@@ -1,4 +1,4 @@
-//! Shared domain and HTTP/JSON wire types for Hearth Finance.
+//! Shared domain and HTTP/JSON wire types for Hearth Money.
 //!
 //! All monetary values are represented as signed 64-bit integer cents (`i64`):
 //! - Negative = outflow / expense

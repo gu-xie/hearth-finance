@@ -201,7 +201,7 @@ describe("Issue #24 UX Polish: Command Palette, Onboarding, Charts, Accounts & M
     render(<App />);
 
     // Empty vault shows Welcome onboarding hero and clean empty states (no lonely Total Inflow pill)
-    await screen.findByText("Welcome to Hearth Finance — Get Started");
+    await screen.findByText("Welcome to Hearth Money — Get Started");
     expect(screen.getByTestId("net-worth-empty")).toBeInTheDocument();
     expect(screen.getByTestId("sankey-empty")).toBeInTheDocument();
     expect(screen.queryByText("Total Inflow")).not.toBeInTheDocument();
@@ -215,7 +215,7 @@ describe("Issue #24 UX Polish: Command Palette, Onboarding, Charts, Accounts & M
     // Onboarding hero disappears, charts render, and sidebar Sample Data banner appears
     await screen.findByTestId("net-worth-chart");
     await screen.findByTestId("sankey-chart");
-    expect(screen.queryByText("Welcome to Hearth Finance — Get Started")).not.toBeInTheDocument();
+    expect(screen.queryByText("Welcome to Hearth Money — Get Started")).not.toBeInTheDocument();
     expect(screen.getByText("Sample Data")).toBeInTheDocument();
   });
 

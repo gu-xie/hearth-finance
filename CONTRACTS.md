@@ -1,4 +1,4 @@
-# Hearth Finance — System Contracts
+# Hearth Money — System Contracts
 
 This document is the single source of truth for security invariants, SQLCipher schema, domain and wire types, AI decision/insights JSON contracts, and HTTP/SSE endpoints across all Rust crates and the React TypeScript SPA.
 
@@ -12,7 +12,7 @@ This document is the single source of truth for security invariants, SQLCipher s
 
 2. **Zero Plaintext Secrets**
    - Bank credentials (SimpleFIN access URLs, Teller mTLS certificates/private keys/access tokens, Plaid `client_id`/`secret`/`access_token`) and BYO AI API keys live exclusively in the envelope-encrypted `secrets` table inside SQLCipher.
-   - Each secret is encrypted with `XChaCha20-Poly1305` using a 32-byte subkey derived via `HKDF-SHA256` from the master key (`info = "hearth-finance-vault-v1"`), with a fresh 24-byte random nonce per write and the secret key name bound as Additional Authenticated Data (AAD).
+   - Each secret is encrypted with `XChaCha20-Poly1305` using a 32-byte subkey derived via `HKDF-SHA256` from the master key (`info = "hearth-money-vault-v1"`, with read-only fallback for legacy `v0.1.0` `"hearth-finance-vault-v1"` rows), with a fresh 24-byte random nonce per write and the secret key name bound as Additional Authenticated Data (AAD).
    - Key material and decrypted secrets are zeroized on drop via `zeroize`.
    - `config.toml` structs strictly use `#[serde(deny_unknown_fields)]` and reject secret fields (e.g., `api_key`, `password`, `token`, `secret`, `access_url`). Config may only reference a vault key name (e.g., `secret_key_name = "ai.insights.api_key"`).
 

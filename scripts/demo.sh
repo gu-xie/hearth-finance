@@ -14,7 +14,7 @@ for arg in "$@"; do
       cat <<'EOF'
 Usage: ./scripts/demo.sh [--rebuild]
 
-Starts Hearth Finance in full-stack demo mode (HEARTH_DEMO_MODE=1) on http://127.0.0.1:8080
+Starts Hearth Money in full-stack demo mode (HEARTH_DEMO_MODE=1) on http://127.0.0.1:8080
 with an ephemeral encrypted SQLCipher database and deterministic 12-month household dataset.
 
 Options:
@@ -36,7 +36,7 @@ EOF
 done
 
 if [[ "$REBUILD" -eq 1 || ! -d "$ROOT_DIR/dist" ]]; then
-  echo "==> Building Hearth Finance frontend (dist/)..."
+  echo "==> Building Hearth Money frontend (dist/)..."
   pnpm install --frozen-lockfile
   pnpm build
 fi
@@ -44,7 +44,7 @@ fi
 HOST="${HEARTH_HOST:-127.0.0.1}"
 PORT="${HEARTH_PORT:-8080}"
 
-echo "==> Starting Hearth Finance in demo mode at http://${HOST}:${PORT}"
+echo "==> Starting Hearth Money in demo mode at http://${HOST}:${PORT}"
 echo "    (Synthetic household: Alex & Sam — press Ctrl+C to stop)"
 
 exec env \

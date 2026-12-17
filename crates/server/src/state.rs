@@ -1,4 +1,4 @@
-//! Shared application state (`AppState`) for the Hearth Finance Axum server.
+//! Shared application state (`AppState`) for the Hearth Money Axum server.
 
 use crate::error::ApiError;
 use chrono::Utc;

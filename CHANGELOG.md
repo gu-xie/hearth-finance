@@ -1,13 +1,13 @@
 # Changelog
 
-All notable changes to Hearth Finance are documented in this file.
+All notable changes to Hearth Money are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [0.1.0] - 2026-12-17
 
-Initial self-hosted release of **Hearth Finance** — zero-subscription, privacy-first personal & household finance built with Rust (`axum`, `rusqlite`/SQLCipher) and React 19.
+Initial self-hosted release of **Hearth Money** — zero-subscription, privacy-first personal & household finance built with Rust (`axum`, `rusqlite`/SQLCipher) and React 19.
 
 ### Added
 
@@ -33,7 +33,7 @@ Initial self-hosted release of **Hearth Finance** — zero-subscription, privacy
 - **Reversible 12-Month Sample Sandbox**:
   - One-click Load/Clear 12-month sample household data (`Alex & Sam`) in production mode without disturbing real accounts or credentials, plus `--seed-sample-data` CLI flag and `./scripts/demo.sh` ephemeral demo launcher.
 - **Brand Identity & Web Assets**:
-  - Warm ember Hearth Finance emblem (`HearthEmblem` SVG component, `docs/BRAND_IDENTITY.md`, SVG/PNG favicons, Apple Touch icon, and 1024px mark).
+  - Warm ember Hearth Money emblem (`HearthEmblem` SVG component, `docs/BRAND_IDENTITY.md`, SVG/PNG favicons, Apple Touch icon, and 1024px mark).
 - **Multi-Arch Container Packaging, CI & On-Demand Releases**:
   - Multi-stage non-root `Dockerfile` (`debian:bookworm-slim`, UID/GID `10001`) and `docker-compose.yml` with `HEARTH_IMAGE` override.
   - GitHub Actions CI (`Hygiene`, `Rust`, `Frontend`, `Docker`), full-stack headless Chrome CDP E2E suite (`scripts/e2e-verify.mjs`), and on-demand `workflow_dispatch` multi-arch (`linux/amd64`, `linux/arm64`) GHCR + GitHub Release automation (`scripts/release-version.mjs`, `.github/workflows/release.yml`).

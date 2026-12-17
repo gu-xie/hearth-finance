@@ -1,4 +1,4 @@
-//! Hearth Finance Core Crate (`hearth-core`).
+//! Hearth Money Core Crate (`hearth-core`).
 //!
 //! Provides the encrypted SQLCipher database layer, envelope-encrypted secret vault,
 //! strict configuration loader, outbound URL privacy classification and network audit logger,

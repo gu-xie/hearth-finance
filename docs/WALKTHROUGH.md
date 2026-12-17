@@ -1,12 +1,12 @@
-# Hearth Finance — End-to-End Verification & Walkthrough
+# Hearth Money — End-to-End Verification & Walkthrough
 
-This document records the comprehensive full-stack & interactive UX end-to-end verification of **Hearth Finance** (`crates/core`, `crates/rules`, `crates/connectors`, `crates/classify`, `crates/insights`, `crates/server`, React 19 + TypeScript SPA, and multi-stage Docker deployment).
+This document records the comprehensive full-stack & interactive UX end-to-end verification of **Hearth Money** (`crates/core`, `crates/rules`, `crates/connectors`, `crates/classify`, `crates/insights`, `crates/server`, React 19 + TypeScript SPA, and multi-stage Docker deployment).
 
 ---
 
 ## 1. End-to-End Architecture & Verified Security Invariants
 
-Hearth Finance compiles into a single self-hosted Rust (`axum`) server binary (`hearth-server`) serving `/api/v1/*`, `/healthz`, `/api/v1/events` (SSE), and the static Vite/React SPA (`dist/`).
+Hearth Money compiles into a single self-hosted Rust (`axum`) server binary (`hearth-server`) serving `/api/v1/*`, `/healthz`, `/api/v1/events` (SSE), and the static Vite/React SPA (`dist/`).
 
 ### Crate & Frontend Architecture
 
@@ -69,7 +69,7 @@ All checks below were executed cleanly with `CARGO_TARGET_DIR` unset:
   - `docker compose config >/dev/null` -> **exit code 0**
   - `docker compose --env-file .env.example config >/dev/null` -> **exit code 0**
 - **Multi-stage Docker build** (`Dockerfile`: `node:22-slim` frontend builder -> `rust:1-bookworm` server builder -> `debian:bookworm-slim` runtime):
-  - `docker build -t hearth-finance:e2e .` -> **exit code 0**
+  - `docker build -t hearth-money:e2e .` -> **exit code 0**
   - Non-root runtime identity verified (`uid=10001(hearth) gid=10001(hearth)`).
 - **Hygiene check**:
   - `grep -rnE 'https?://' index.html src/styles/` -> **no matches** (zero external webfont or CDN references).
@@ -78,7 +78,7 @@ All checks below were executed cleanly with `CARGO_TARGET_DIR` unset:
 
 ## 4. Live Full-Stack Interactive UX E2E Audit (`scripts/e2e-verify.mjs`)
 
-Automated via `node scripts/e2e-verify.mjs` using Node's built-in `WebSocket` and headless Google Chrome over CDP (`--headless=new --remote-debugging-port=0`) against freshly built `hearth-finance:e2e` Docker containers (cleaned up in `finally` / signal handlers with zero leftover containers or temporary directories):
+Automated via `node scripts/e2e-verify.mjs` using Node's built-in `WebSocket` and headless Google Chrome over CDP (`--headless=new --remote-debugging-port=0`) against freshly built `hearth-money:e2e` Docker containers (cleaned up in `finally` / signal handlers with zero leftover containers or temporary directories):
 
 ### Phase A: Demo Mode (`HEARTH_DEMO_MODE=1` on `http://127.0.0.1:18080`)
 
@@ -105,14 +105,14 @@ Automated via `node scripts/e2e-verify.mjs` using Node's built-in `WebSocket` an
 
 ### Phase B: Production Mode (`HEARTH_DEMO_MODE=0` on `http://127.0.0.1:18081` with `HEARTH_MASTER_KEY_FILE` + persistent `/data`)
 
-- **First-Run Setup & Empty Onboarding**: `/api/v1/auth/status` returned `setup_required: true, demo_mode: false, current_user: null`; Setup Wizard rendered with zero Demo Bar; completing setup rendered the authenticated empty Dashboard **Welcome to Hearth Finance — Get Started** onboarding card with zero Demo Bar and clean empty Sankey (`[data-testid="sankey-empty"]`).
+- **First-Run Setup & Empty Onboarding**: `/api/v1/auth/status` returned `setup_required: true, demo_mode: false, current_user: null`; Setup Wizard rendered with zero Demo Bar; completing setup rendered the authenticated empty Dashboard **Welcome to Hearth Money — Get Started** onboarding card with zero Demo Bar and clean empty Sankey (`[data-testid="sankey-empty"]`).
 - **Manual Account Creation**: Created real manual account `Emergency Cash Reserve` (`$12,500.00`) via the `+ Add Manual Account` UI modal and verified it in `Accounts`.
 - **1-Click Reversible Sample Data Lifecycle**:
   - Clicked **Load 12-Month Sample Data** -> verified sidebar `Sample Data` status pill appeared, Net Worth jumped positive (`$400,230.00`), `8` accounts (`Emergency Cash Reserve` + 7 sample accounts) and `620` transactions populated, and Spend Pulse & Triage AI probability bars rendered live.
   - Clicked **Clear Sample Data** -> verified `Sample Data` pill disappeared and all sample accounts/transactions were cleanly removed (`0` transactions remaining) while `Emergency Cash Reserve` (`$12,500.00`) and the admin user remained completely intact.
 - **Sign Out & Restart Persistence**: Signed out, stopped and removed container `prod-1`, started container `prod-2` mounted to the same `/data` directory and `HEARTH_MASTER_KEY_FILE`, confirmed `/api/v1/auth/status` reported `setup_required: false`, reloaded browser, logged back in, and verified `Emergency Cash Reserve` (`$12,500.00`) persisted.
 - **SQLCipher Ciphertext Check**: Inspected raw `hearth.db` on host disk (`>= 4096` bytes): confirmed header bytes `0..16` != `"SQLite format 3\0"` and verified neither the created account name nor admin email appear anywhere in plaintext on disk.
-- **CLI Sandbox Seeder**: Ran `docker run --rm ... hearth-finance:e2e --seed-sample-data` against the same encrypted `/data` volume + `HEARTH_MASTER_KEY_FILE`; verified exit code `0`, restarted container `prod-3`, confirmed admin user remained untouched (`setup_required: false`), signed in, and verified `Sample Data` banner + `8` accounts (preserving `Emergency Cash Reserve`) + `620` transactions.
+- **CLI Sandbox Seeder**: Ran `docker run --rm ... hearth-money:e2e --seed-sample-data` against the same encrypted `/data` volume + `HEARTH_MASTER_KEY_FILE`; verified exit code `0`, restarted container `prod-3`, confirmed admin user remained untouched (`setup_required: false`), signed in, and verified `Sample Data` banner + `8` accounts (preserving `Emergency Cash Reserve`) + `620` transactions.
 - **Browser Telemetry**: **0** `console.error` messages, **0** uncaught exceptions, **0** external network requests.
 
 ---
@@ -156,7 +156,7 @@ Open `http://127.0.0.1:8080` (or your Mac Mini LAN IP) to initialize the first h
 
 ### 4. HTTPS Over Tailscale Serve (or Reverse Proxy)
 
-When exposing Hearth Finance over HTTPS (e.g., `tailscale serve` or Caddy/Nginx):
+When exposing Hearth Money over HTTPS (e.g., `tailscale serve` or Caddy/Nginx):
 
 1. Update `.env`:
    ```dotenv

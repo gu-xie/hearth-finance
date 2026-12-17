@@ -1,6 +1,6 @@
-# Hearth Finance — Visual Mockups & Design System
+# Hearth Money — Visual Mockups & Design System
 
-This document packages the approved visual direction, high-resolution screen mockups, and implementation-ready design token specification for **Hearth Finance**. It aligns directly with `hearth-mail`'s smoked-graphite / frosted-glass aesthetic while introducing finance-specific semantics (**Spend Pulse variance**, **Connection Health**, **Household visibility**, and **Privacy Blur**). For the Hearth Finance logo, sibling brand architecture, favicons, and `HearthEmblem` construction specification, see [`docs/BRAND_IDENTITY.md`](./BRAND_IDENTITY.md).
+This document packages the approved visual direction, high-resolution screen mockups, and implementation-ready design token specification for **Hearth Money**. It aligns directly with `hearth-mail`'s smoked-graphite / frosted-glass aesthetic while introducing finance-specific semantics (**Spend Pulse variance**, **Connection Health**, **Household visibility**, and **Privacy Blur**). For the Hearth Money logo, sibling brand architecture, favicons, and `HearthEmblem` construction specification, see [`docs/BRAND_IDENTITY.md`](./BRAND_IDENTITY.md).
 
 ---
 
