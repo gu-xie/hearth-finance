@@ -6,71 +6,204 @@ use hearth_core::db::{Database, MasterKey};
 use hearth_server::build_router;
 use hearth_server::state::AppState;
 use std::net::SocketAddr;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use tracing_subscriber::EnvFilter;
+use zeroize::Zeroize;
 
-fn parse_bool_env(name: &str) -> Option<bool> {
-    std::env::var(name).ok().map(|v| {
-        matches!(
-            v.trim().to_ascii_lowercase().as_str(),
-            "1" | "true" | "yes" | "on"
-        )
-    })
+#[derive(Default)]
+struct EnvOverrides {
+    config_path: Option<String>,
+    demo_mode: Option<String>,
+    host: Option<String>,
+    port: Option<String>,
+    db_path: Option<String>,
+    local_only: Option<String>,
+    cookie_secure: Option<String>,
+    public_url: Option<String>,
 }
 
-fn load_config() -> anyhow::Result<HearthConfig> {
-    let mut cfg = if let Ok(path) = std::env::var("HEARTH_CONFIG") {
-        HearthConfig::load_from_file(&PathBuf::from(&path))
+impl EnvOverrides {
+    fn from_process_env() -> Self {
+        Self {
+            config_path: std::env::var("HEARTH_CONFIG").ok(),
+            demo_mode: std::env::var("HEARTH_DEMO_MODE").ok(),
+            host: std::env::var("HEARTH_HOST").ok(),
+            port: std::env::var("HEARTH_PORT").ok(),
+            db_path: std::env::var("HEARTH_DB_PATH").ok(),
+            local_only: std::env::var("HEARTH_LOCAL_ONLY").ok(),
+            cookie_secure: std::env::var("HEARTH_COOKIE_SECURE").ok(),
+            public_url: std::env::var("HEARTH_PUBLIC_URL").ok(),
+        }
+    }
+}
+
+fn parse_bool_str(val: &str) -> Option<bool> {
+    let trimmed = val.trim();
+    if trimmed.is_empty() {
+        None
+    } else {
+        Some(matches!(
+            trimmed.to_ascii_lowercase().as_str(),
+            "1" | "true" | "yes" | "on"
+        ))
+    }
+}
+
+fn non_empty_env(name: &str) -> Option<String> {
+    std::env::var(name).ok().filter(|v| !v.trim().is_empty())
+}
+
+fn load_config_with(env: &EnvOverrides, default_config_path: &Path) -> anyhow::Result<HearthConfig> {
+    let mut cfg = if let Some(path) = env.config_path.as_deref().filter(|p| !p.trim().is_empty()) {
+        HearthConfig::load_from_file(Path::new(path))
             .with_context(|| format!("failed to load HEARTH_CONFIG from {path}"))?
-    } else if PathBuf::from("./config.toml").exists() {
-        HearthConfig::load_from_file(&PathBuf::from("./config.toml"))
-            .context("failed to load ./config.toml")?
+    } else if default_config_path.exists() {
+        HearthConfig::load_from_file(default_config_path)
+            .with_context(|| format!("failed to load {}", default_config_path.display()))?
     } else {
         HearthConfig::default()
     };
 
-    if let Some(demo) = parse_bool_env("HEARTH_DEMO_MODE") {
+    if let Some(demo) = env.demo_mode.as_deref().and_then(parse_bool_str) {
         cfg.server.demo_mode = demo;
     }
-    if let Ok(host) = std::env::var("HEARTH_HOST") {
-        if !host.trim().is_empty() {
-            cfg.server.host = host;
-        }
+    if let Some(host) = env.host.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        cfg.server.host = host.to_string();
     }
-    if let Ok(port_str) = std::env::var("HEARTH_PORT") {
-        if let Ok(port) = port_str.parse::<u16>() {
-            cfg.server.port = port;
-        }
+    if let Some(port_str) = env.port.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        let port = port_str
+            .parse::<u16>()
+            .with_context(|| format!("invalid HEARTH_PORT value '{port_str}'"))?;
+        cfg.server.port = port;
     }
-    if let Ok(db_path) = std::env::var("HEARTH_DB_PATH") {
-        if !db_path.trim().is_empty() {
-            cfg.database.path = PathBuf::from(db_path);
-        }
+    if let Some(db_path) = env.db_path.as_deref().filter(|s| !s.trim().is_empty()) {
+        cfg.database.path = PathBuf::from(db_path);
     }
-    if let Some(local_only) = parse_bool_env("HEARTH_LOCAL_ONLY") {
+    if let Some(local_only) = env.local_only.as_deref().and_then(parse_bool_str) {
         cfg.privacy.local_only_mode = local_only;
+    }
+    if let Some(cookie_secure) = env.cookie_secure.as_deref().and_then(parse_bool_str) {
+        cfg.server.cookie_secure = cookie_secure;
+    }
+    if let Some(public_url) = env
+        .public_url
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        cfg.server.public_url = Some(public_url.to_string());
     }
 
     cfg.validate()?;
     Ok(cfg)
 }
 
-fn resolve_master_key(demo_mode: bool) -> anyhow::Result<MasterKey> {
-    if let Ok(hex_key) = std::env::var("HEARTH_MASTER_KEY") {
-        return MasterKey::from_hex(&hex_key)
+fn load_config() -> anyhow::Result<HearthConfig> {
+    let env = EnvOverrides::from_process_env();
+    load_config_with(&env, Path::new("./config.toml"))
+}
+
+fn load_master_key_from_file(path: &Path) -> anyhow::Result<MasterKey> {
+    let mut raw = std::fs::read_to_string(path).with_context(|| {
+        format!("failed to read HEARTH_MASTER_KEY_FILE from {}", path.display())
+    })?;
+    let parsed = MasterKey::from_hex(raw.trim()).with_context(|| {
+        format!(
+            "invalid HEARTH_MASTER_KEY_FILE at {} (expected 64 hex chars)",
+            path.display()
+        )
+    });
+    raw.zeroize();
+    parsed
+}
+
+fn resolve_master_key_with(
+    master_key_file: Option<&str>,
+    master_key_hex: Option<String>,
+    demo_mode: bool,
+    db_path: &Path,
+) -> anyhow::Result<MasterKey> {
+    if let Some(path) = master_key_file.filter(|p| !p.trim().is_empty()) {
+        return load_master_key_from_file(Path::new(path));
+    }
+    if let Some(mut hex_key) = master_key_hex.filter(|k| !k.trim().is_empty()) {
+        let parsed = MasterKey::from_hex(hex_key.trim())
             .context("invalid HEARTH_MASTER_KEY (expected 64 hex chars)");
+        hex_key.zeroize();
+        return parsed;
     }
     if demo_mode {
         return Ok(MasterKey::from_bytes([0x42; 32]));
     }
-    // Derive a deterministic local dev key if neither demo mode nor HEARTH_MASTER_KEY is set,
-    // logging a clear warning for production operators.
+    if db_path.exists() {
+        anyhow::bail!(
+            "existing database found at {} without a master key; set HEARTH_MASTER_KEY or HEARTH_MASTER_KEY_FILE to unlock it",
+            db_path.display()
+        );
+    }
+
     tracing::warn!(
-        "HEARTH_MASTER_KEY is not set; using ephemeral key (set 64-hex-char HEARTH_MASTER_KEY for persistent encrypted storage)"
+        "HEARTH_MASTER_KEY and HEARTH_MASTER_KEY_FILE are not set; using ephemeral key (set 64-hex-char HEARTH_MASTER_KEY or HEARTH_MASTER_KEY_FILE for persistent encrypted storage)"
     );
     let mut bytes = [0u8; 32];
     rand::RngCore::fill_bytes(&mut rand::rngs::OsRng, &mut bytes);
-    Ok(MasterKey::from_bytes(bytes))
+    let key = MasterKey::from_bytes(bytes);
+    bytes.zeroize();
+    Ok(key)
+}
+
+fn resolve_master_key(demo_mode: bool, db_path: &Path) -> anyhow::Result<MasterKey> {
+    let key_file = std::env::var("HEARTH_MASTER_KEY_FILE").ok();
+    let key_hex = std::env::var("HEARTH_MASTER_KEY").ok();
+    resolve_master_key_with(key_file.as_deref(), key_hex, demo_mode, db_path)
+}
+
+fn ensure_db_parent_dir(db_path: &Path) -> anyhow::Result<()> {
+    if let Some(parent) = db_path.parent() {
+        if !parent.as_os_str().is_empty() {
+            std::fs::create_dir_all(parent).with_context(|| {
+                format!(
+                    "failed to create parent directory {} for database {}",
+                    parent.display(),
+                    db_path.display()
+                )
+            })?;
+        }
+    }
+    Ok(())
+}
+
+async fn shutdown_signal() {
+    let ctrl_c = async {
+        if let Err(err) = tokio::signal::ctrl_c().await {
+            tracing::error!(error = %err, "failed to install Ctrl+C signal handler");
+        }
+    };
+
+    #[cfg(unix)]
+    let terminate = async {
+        match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
+            Ok(mut signal) => {
+                signal.recv().await;
+            }
+            Err(err) => {
+                tracing::error!(error = %err, "failed to install SIGTERM signal handler");
+                std::future::pending::<()>().await;
+            }
+        }
+    };
+
+    #[cfg(not(unix))]
+    let terminate = std::future::pending::<()>();
+
+    tokio::select! {
+        _ = ctrl_c => {
+            tracing::info!("received SIGINT (Ctrl+C), shutting down Hearth Finance server");
+        }
+        _ = terminate => {
+            tracing::info!("received SIGTERM, shutting down Hearth Finance server");
+        }
+    }
 }
 
 #[tokio::main]
@@ -83,15 +216,16 @@ async fn main() -> anyhow::Result<()> {
         .init();
 
     let cfg = load_config()?;
-    let master_key = resolve_master_key(cfg.server.demo_mode)?;
-    let static_dir = std::env::var("HEARTH_STATIC_DIR")
+    let master_key = resolve_master_key(cfg.server.demo_mode, &cfg.database.path)?;
+    let static_dir = non_empty_env("HEARTH_STATIC_DIR")
         .map(PathBuf::from)
-        .unwrap_or_else(|_| PathBuf::from("./dist"));
+        .unwrap_or_else(|| PathBuf::from("./dist"));
 
-    let db = if cfg.server.demo_mode && std::env::var("HEARTH_DB_PATH").is_err() {
+    let db = if cfg.server.demo_mode && non_empty_env("HEARTH_DB_PATH").is_none() {
         tracing::info!("starting in HEARTH_DEMO_MODE=1 with in-memory encrypted SQLCipher database");
         Database::open_in_memory(&master_key)?
     } else {
+        ensure_db_parent_dir(&cfg.database.path)?;
         tracing::info!(path = %cfg.database.path.display(), "opening encrypted SQLCipher database");
         Database::open_file(&cfg.database.path, &master_key)?
     };
@@ -105,6 +239,106 @@ async fn main() -> anyhow::Result<()> {
 
     tracing::info!(%addr, "Hearth Finance server listening");
     let listener = tokio::net::TcpListener::bind(addr).await?;
-    axum::serve(listener, app).await?;
+    axum::serve(listener, app)
+        .with_graceful_shutdown(shutdown_signal())
+        .await?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tempfile::TempDir;
+
+    const VALID_HEX_A: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+    const VALID_HEX_B: &str = "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210";
+
+    #[test]
+    fn master_key_file_loads_valid_trimmed_and_precedence() {
+        let dir = TempDir::new().unwrap();
+        let key_path = dir.path().join("master.key");
+        std::fs::write(&key_path, format!("  \n{VALID_HEX_A}\r\n  ")).unwrap();
+
+        let db_path = dir.path().join("hearth.db");
+        let resolved = resolve_master_key_with(
+            Some(key_path.to_str().unwrap()),
+            Some(VALID_HEX_B.to_string()),
+            false,
+            &db_path,
+        )
+        .expect("valid key file with whitespace should load");
+
+        let expected = MasterKey::from_hex(VALID_HEX_A).unwrap();
+        assert_eq!(resolved.as_bytes(), expected.as_bytes());
+    }
+
+    #[test]
+    fn master_key_file_fails_fast_on_missing_or_invalid() {
+        let dir = TempDir::new().unwrap();
+        let missing = dir.path().join("does-not-exist.key");
+        let db_path = dir.path().join("hearth.db");
+
+        let err = resolve_master_key_with(
+            Some(missing.to_str().unwrap()),
+            Some(VALID_HEX_B.to_string()),
+            false,
+            &db_path,
+        )
+        .expect_err("missing key file must fail fast even if HEARTH_MASTER_KEY is set");
+        assert!(err.to_string().contains("HEARTH_MASTER_KEY_FILE"));
+
+        let bad_file = dir.path().join("bad.key");
+        std::fs::write(&bad_file, "not-64-hex-chars\n").unwrap();
+        let err = resolve_master_key_with(
+            Some(bad_file.to_str().unwrap()),
+            None,
+            false,
+            &db_path,
+        )
+        .expect_err("invalid key file contents must fail fast");
+        assert!(err.to_string().contains("HEARTH_MASTER_KEY_FILE"));
+    }
+
+    #[test]
+    fn existing_persistent_db_requires_explicit_master_key() {
+        let dir = TempDir::new().unwrap();
+        let db_path = dir.path().join("existing.db");
+        std::fs::write(&db_path, b"encrypted-placeholder").unwrap();
+
+        let err = resolve_master_key_with(None, None, false, &db_path)
+            .expect_err("existing DB without key must refuse ephemeral key");
+        let msg = err.to_string();
+        assert!(msg.contains("HEARTH_MASTER_KEY"));
+        assert!(msg.contains("HEARTH_MASTER_KEY_FILE"));
+
+        // Demo mode still works with deterministic demo key even if db_path exists.
+        let demo_key = resolve_master_key_with(None, None, true, &db_path).unwrap();
+        assert_eq!(demo_key.as_bytes(), &[0x42; 32]);
+
+        // Non-existent DB without key in non-demo mode generates an ephemeral key.
+        let fresh_path = dir.path().join("fresh.db");
+        let eph = resolve_master_key_with(None, None, false, &fresh_path).unwrap();
+        assert_ne!(eph.as_bytes(), &[0x42; 32]);
+    }
+
+    #[test]
+    fn load_config_applies_cookie_secure_and_public_url_overrides() {
+        let dir = TempDir::new().unwrap();
+        let env = EnvOverrides {
+            cookie_secure: Some("true".to_string()),
+            public_url: Some("  https://hearth.tailnet.ts.net  ".to_string()),
+            db_path: Some(dir.path().join("nested/data/hearth.db").to_str().unwrap().to_string()),
+            ..Default::default()
+        };
+
+        let cfg = load_config_with(&env, &dir.path().join("missing.toml")).unwrap();
+        assert!(cfg.server.cookie_secure);
+        assert_eq!(
+            cfg.server.public_url.as_deref(),
+            Some("https://hearth.tailnet.ts.net")
+        );
+
+        ensure_db_parent_dir(&cfg.database.path).unwrap();
+        assert!(cfg.database.path.parent().unwrap().is_dir());
+    }
 }

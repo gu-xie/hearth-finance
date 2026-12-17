@@ -3,23 +3,33 @@
 use axum::body::Body;
 use axum::http::{header, Method, Request, StatusCode};
 use hearth_connectors::monarch::SAMPLE_MONARCH_TRANSACTIONS_CSV;
+use hearth_core::config::HearthConfig;
+use hearth_core::db::{Database, MasterKey};
 use hearth_core::demo::{DEMO_ALEX_ID, DEMO_SAM_ID};
 use hearth_core::vault::SecretStore;
 use hearth_server::build_router;
 use hearth_server::state::AppState;
 use serde_json::{json, Value};
+use std::path::PathBuf;
+use std::process::Command;
+use std::sync::Arc;
+use tempfile::TempDir;
 use tower::ServiceExt;
 
-async fn send_json(
+async fn send_with_headers(
     app: &axum::Router,
     method: Method,
     uri: &str,
     cookie: Option<&str>,
+    extra_headers: &[(&str, &str)],
     body: Option<Value>,
 ) -> (StatusCode, axum::http::HeaderMap, Value) {
     let mut builder = Request::builder().method(method).uri(uri);
     if let Some(c) = cookie {
         builder = builder.header(header::COOKIE, c);
+    }
+    for &(name, val) in extra_headers {
+        builder = builder.header(name, val);
     }
     let req = if let Some(b) = body {
         builder
@@ -44,6 +54,16 @@ async fn send_json(
         })
     };
     (status, headers, json_val)
+}
+
+async fn send_json(
+    app: &axum::Router,
+    method: Method,
+    uri: &str,
+    cookie: Option<&str>,
+    body: Option<Value>,
+) -> (StatusCode, axum::http::HeaderMap, Value) {
+    send_with_headers(app, method, uri, cookie, &[], body).await
 }
 
 fn extract_session_cookie(headers: &axum::http::HeaderMap) -> String {
@@ -631,4 +651,364 @@ async fn spend_pulse_rules_dry_run_import_ai_and_privacy_endpoints() {
         send_json(&app, Method::POST, "/api/v1/demo/reset", None, None).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(reset["ok"], true);
+}
+
+#[tokio::test]
+async fn healthz_probes_sqlcipher_readiness_and_reports_demo_mode() {
+    let demo_app = build_router(AppState::new_in_memory_demo().unwrap());
+    let (status, _, body) = send_json(&demo_app, Method::GET, "/healthz", None, None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["status"], "ok");
+    assert_eq!(body["demo_mode"], true);
+
+    let prod_state = AppState::new_in_memory_fresh().unwrap();
+    let db_arc = Arc::clone(&prod_state.db);
+    let prod_app = build_router(prod_state);
+    let (status, _, body) = send_json(&prod_app, Method::GET, "/healthz", None, None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["status"], "ok");
+    assert_eq!(body["demo_mode"], false);
+
+    // Simulate an unavailable/poisoned database lock -> 503 Service Unavailable.
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let _guard = db_arc.lock().unwrap();
+        panic!("simulate poisoned db lock");
+    }));
+    let (status, _, body) = send_json(&prod_app, Method::GET, "/healthz", None, None).await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(body["status"], "error");
+    assert_eq!(body["demo_mode"], false);
+}
+
+#[tokio::test]
+async fn csrf_same_origin_protection_on_mutating_api_routes() {
+    let key = MasterKey::from_bytes([0x33; 32]);
+    let db = Database::open_in_memory(&key).unwrap();
+    let mut cfg = HearthConfig::default();
+    cfg.server.demo_mode = true;
+    cfg.server.cookie_secure = true;
+    cfg.server.public_url = Some("https://finance.tailnet.ts.net".to_string());
+    let state = AppState::new(db, &key, cfg, PathBuf::from("./dist")).unwrap();
+    let app = build_router(state);
+
+    let account_payload = || {
+        json!({
+            "name": "CSRF Test Checking",
+            "institution_name": "Test Bank",
+            "account_type": "checking",
+            "visibility": "shared",
+            "current_balance_cents": 10000
+        })
+    };
+
+    // 1. Missing Origin header (CLI/curl) works normally.
+    let (status, _, created) = send_with_headers(
+        &app,
+        Method::POST,
+        "/api/v1/accounts",
+        None,
+        &[("host", "127.0.0.1:8080")],
+        Some(account_payload()),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let acct_id = created["id"].as_str().unwrap().to_string();
+
+    // 2. Matching Origin + Host allowed on POST and PATCH.
+    let (status, _, created2) = send_with_headers(
+        &app,
+        Method::POST,
+        "/api/v1/accounts",
+        None,
+        &[
+            ("host", "127.0.0.1:8080"),
+            ("origin", "http://127.0.0.1:8080"),
+        ],
+        Some(account_payload()),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let acct_id2 = created2["id"].as_str().unwrap().to_string();
+
+    // Default port equivalence (Host: hearth.local, Origin: http://hearth.local:80).
+    let (status, _, _) = send_with_headers(
+        &app,
+        Method::PATCH,
+        &format!("/api/v1/accounts/{acct_id}"),
+        None,
+        &[("host", "hearth.local"), ("origin", "http://hearth.local:80")],
+        Some(json!({ "name": "Renamed Account" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    // 3. Matching configured server.public_url allowed even behind proxy Host.
+    let (status, _, _) = send_with_headers(
+        &app,
+        Method::DELETE,
+        &format!("/api/v1/accounts/{acct_id2}"),
+        None,
+        &[
+            ("host", "127.0.0.1:8080"),
+            ("origin", "https://finance.tailnet.ts.net"),
+        ],
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    // 4. Mismatched Origin rejected with 403 Forbidden JSON on POST, PATCH, PUT, DELETE.
+    let bad_cases = [
+        (
+            Method::POST,
+            "/api/v1/accounts".to_string(),
+            vec![("host", "127.0.0.1:8080"), ("origin", "https://evil.example")],
+            Some(account_payload()),
+        ),
+        (
+            Method::PATCH,
+            format!("/api/v1/accounts/{acct_id}"),
+            vec![("host", "127.0.0.1:8080"), ("origin", "http://127.0.0.1:3000")],
+            Some(json!({ "name": "Hijacked" })),
+        ),
+        (
+            Method::PUT,
+            format!("/api/v1/accounts/{acct_id}"),
+            vec![("host", "127.0.0.1:8080"), ("origin", "null")],
+            Some(json!({ "name": "Null Origin" })),
+        ),
+        (
+            Method::DELETE,
+            format!("/api/v1/accounts/{acct_id}"),
+            vec![("host", "127.0.0.1:8080"), ("origin", "https://127.0.0.1:8080")],
+            None,
+        ),
+        (
+            Method::POST,
+            "/api/v1/accounts".to_string(),
+            vec![("origin", "http://127.0.0.1:8080")],
+            Some(account_payload()),
+        ),
+    ];
+
+    for (method, path, headers, body) in bad_cases {
+        let (status, _, err_body) =
+            send_with_headers(&app, method.clone(), &path, None, &headers, body).await;
+        assert_eq!(
+            status,
+            StatusCode::FORBIDDEN,
+            "expected 403 for {method} {path} with headers {headers:?}, got {status} ({err_body})"
+        );
+        assert!(
+            err_body["error"].is_string(),
+            "expected JSON error body for 403, got {err_body}"
+        );
+    }
+
+    // 5. Safe GET requests remain unaffected even with an Origin header.
+    let (status, _, _) = send_with_headers(
+        &app,
+        Method::GET,
+        "/api/v1/accounts",
+        None,
+        &[("host", "127.0.0.1:8080"), ("origin", "https://evil.example")],
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    // 6. cookie_secure = true adds `; Secure` to session cookies.
+    let (status, headers, _) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/demo/switch-user",
+        None,
+        Some(json!({ "user_id": DEMO_SAM_ID })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let set_cookie = headers
+        .get(header::SET_COOKIE)
+        .unwrap()
+        .to_str()
+        .unwrap();
+    assert!(
+        set_cookie.contains("; Secure"),
+        "expected Secure flag on session cookie, got {set_cookie}"
+    );
+}
+
+#[test]
+fn server_binary_fails_fast_on_missing_key_file_and_existing_db_without_key() {
+    let dir = TempDir::new().unwrap();
+    let bin = env!("CARGO_BIN_EXE_hearth-server");
+
+    // 1. Missing HEARTH_MASTER_KEY_FILE fails fast.
+    let out = Command::new(bin)
+        .current_dir(dir.path())
+        .env_remove("HEARTH_MASTER_KEY")
+        .env_remove("HEARTH_DEMO_MODE")
+        .env_remove("HEARTH_CONFIG")
+        .env(
+            "HEARTH_MASTER_KEY_FILE",
+            dir.path().join("missing.key"),
+        )
+        .output()
+        .unwrap();
+    assert!(
+        !out.status.success(),
+        "expected non-zero exit when HEARTH_MASTER_KEY_FILE is missing"
+    );
+    let combined = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(
+        combined.contains("HEARTH_MASTER_KEY_FILE"),
+        "expected clear error mentioning HEARTH_MASTER_KEY_FILE, got: {combined}"
+    );
+
+    // 2. Existing DB without HEARTH_MASTER_KEY or HEARTH_MASTER_KEY_FILE fails fast.
+    let existing_db = dir.path().join("nested/hearth.db");
+    std::fs::create_dir_all(existing_db.parent().unwrap()).unwrap();
+    std::fs::write(&existing_db, b"existing-sqlcipher-file").unwrap();
+
+    let out = Command::new(bin)
+        .current_dir(dir.path())
+        .env_remove("HEARTH_MASTER_KEY")
+        .env_remove("HEARTH_MASTER_KEY_FILE")
+        .env_remove("HEARTH_DEMO_MODE")
+        .env_remove("HEARTH_CONFIG")
+        .env("HEARTH_DB_PATH", &existing_db)
+        .output()
+        .unwrap();
+    assert!(
+        !out.status.success(),
+        "expected non-zero exit when existing DB has no master key"
+    );
+    let combined = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(
+        combined.contains("HEARTH_MASTER_KEY"),
+        "expected clear error requiring HEARTH_MASTER_KEY, got: {combined}"
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn server_binary_boots_with_key_file_creates_db_dir_and_shuts_down_on_sigterm() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    struct ChildGuard(Option<std::process::Child>);
+    impl Drop for ChildGuard {
+        fn drop(&mut self) {
+            if let Some(mut c) = self.0.take() {
+                let _ = c.kill();
+                let _ = c.wait();
+            }
+        }
+    }
+
+    let dir = TempDir::new().unwrap();
+    let key_file = dir.path().join("master.key");
+    std::fs::write(
+        &key_file,
+        "  0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef \r\n",
+    )
+    .unwrap();
+    let db_path = dir.path().join("nested/sub/hearth.db");
+
+    let probe = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = probe.local_addr().unwrap().port();
+    drop(probe);
+
+    let child = Command::new(env!("CARGO_BIN_EXE_hearth-server"))
+        .current_dir(dir.path())
+        .env_remove("HEARTH_MASTER_KEY")
+        .env_remove("HEARTH_DEMO_MODE")
+        .env_remove("HEARTH_CONFIG")
+        .env("HEARTH_HOST", "127.0.0.1")
+        .env("HEARTH_PORT", port.to_string())
+        .env("HEARTH_DB_PATH", &db_path)
+        .env("HEARTH_MASTER_KEY_FILE", &key_file)
+        .env("HEARTH_COOKIE_SECURE", "true")
+        .env("HEARTH_PUBLIC_URL", "https://hearth.tailnet.ts.net")
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut guard = ChildGuard(Some(child));
+
+    let addr = format!("127.0.0.1:{port}");
+    let mut stream = None;
+    for _ in 0..100 {
+        if let Ok(s) = tokio::net::TcpStream::connect(&addr).await {
+            stream = Some(s);
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    let mut stream = stream.expect("server failed to bind and accept connections");
+
+    let health_req = format!("GET /healthz HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n\r\n");
+    stream.write_all(health_req.as_bytes()).await.unwrap();
+    let mut health_resp = String::new();
+    stream.read_to_string(&mut health_resp).await.unwrap();
+    assert!(
+        health_resp.starts_with("HTTP/1.1 200 OK"),
+        "expected 200 OK from /healthz, got: {health_resp}"
+    );
+    assert!(health_resp.contains(r#""status":"ok""#));
+    assert!(health_resp.contains(r#""demo_mode":false"#));
+    assert!(db_path.exists(), "nested DB file should have been created");
+
+    // Verify HEARTH_PUBLIC_URL + HEARTH_COOKIE_SECURE take effect in live binary.
+    let setup_body = r#"{"email":"admin@hearth.local","display_name":"Admin","password":"correct-horse-battery"}"#;
+    let setup_req = format!(
+        "POST /api/v1/auth/setup HTTP/1.1\r\nHost: {addr}\r\nOrigin: https://hearth.tailnet.ts.net\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{setup_body}",
+        setup_body.len()
+    );
+    let mut stream2 = tokio::net::TcpStream::connect(&addr).await.unwrap();
+    stream2.write_all(setup_req.as_bytes()).await.unwrap();
+    let mut setup_resp = String::new();
+    stream2.read_to_string(&mut setup_resp).await.unwrap();
+    assert!(
+        setup_resp.starts_with("HTTP/1.1 200 OK"),
+        "expected 200 OK from /api/v1/auth/setup with matching public_url Origin, got: {setup_resp}"
+    );
+    assert!(
+        setup_resp.contains("; Secure"),
+        "expected Secure flag on Set-Cookie via HEARTH_COOKIE_SECURE=true, got: {setup_resp}"
+    );
+
+    // Send SIGTERM and verify graceful exit.
+    let mut child = guard.0.take().unwrap();
+    let kill_status = Command::new("kill")
+        .arg("-TERM")
+        .arg(child.id().to_string())
+        .status()
+        .unwrap();
+    assert!(kill_status.success(), "failed to send SIGTERM");
+
+    let mut exited = None;
+    for _ in 0..100 {
+        if let Some(status) = child.try_wait().unwrap() {
+            exited = Some(status);
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    let exit_status = exited.unwrap_or_else(|| {
+        let _ = child.kill();
+        let _ = child.wait();
+        panic!("server did not shut down gracefully on SIGTERM within 5s");
+    });
+    assert!(
+        exit_status.success(),
+        "expected graceful zero exit status on SIGTERM, got: {exit_status}"
+    );
 }
