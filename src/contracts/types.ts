@@ -1,0 +1,446 @@
+// Hearth Finance — Core Wire Types (1:1 mirror of crates/core/src/types.rs & CONTRACTS.md)
+// All monetary amounts are signed integer cents:
+// - Negative = outflow / expense (e.g. -4599 = -$45.99)
+// - Positive = inflow / income / refund (e.g. 325000 = +$3,250.00)
+
+export type UserRole = "admin" | "member";
+
+export interface User {
+  id: string;
+  email: string;
+  display_name: string;
+  role: UserRole;
+  created_at: string;
+  updated_at: string;
+}
+
+export type PrivacyScope =
+  | "on_this_host"
+  | "on_your_network"
+  | "external_host"
+  | "blocked";
+
+export type NetworkPurpose =
+  | "bank_sync"
+  | "ai_decision"
+  | "ai_insights"
+  | "health_check";
+
+export interface NetworkLogEntry {
+  id: string;
+  purpose: NetworkPurpose;
+  provider_id: string;
+  method: string;
+  host: string;
+  path: string;
+  status_code: number | null;
+  bytes_sent: number;
+  bytes_received: number;
+  duration_ms: number;
+  privacy_scope: PrivacyScope;
+  error: string | null;
+  created_at: string;
+}
+
+export type ConnectorKind = "simplefin" | "teller" | "plaid" | "manual" | "import";
+
+export type ConnectionStatus =
+  | "healthy"
+  | "needs_reauth"
+  | "rate_limited"
+  | "error"
+  | "disconnected";
+
+export interface Connection {
+  id: string;
+  owner_user_id: string;
+  connector_kind: ConnectorKind;
+  display_name: string;
+  status: ConnectionStatus;
+  last_sync_at: string | null;
+  last_error: string | null;
+  cursor_json: string | null;
+  config_json: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export type AccountVisibility = "shared" | "private";
+
+export type AccountType =
+  | "checking"
+  | "savings"
+  | "credit"
+  | "investment"
+  | "loan"
+  | "mortgage"
+  | "cash"
+  | "other";
+
+export interface Account {
+  id: string;
+  connection_id: string | null;
+  owner_user_id: string;
+  visibility: AccountVisibility;
+  external_id: string | null;
+  name: string;
+  mask: string | null;
+  institution_name: string;
+  account_type: AccountType;
+  account_subtype: string | null;
+  currency: string;
+  current_balance_cents: number;
+  available_balance_cents: number | null;
+  is_manual: boolean;
+  is_hidden: boolean;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface NetWorthPoint {
+  date: string;
+  assets_cents: number;
+  liabilities_cents: number;
+  net_worth_cents: number;
+}
+
+export interface Category {
+  id: string;
+  group_name: string;
+  name: string;
+  icon: string;
+  color: string;
+  is_income: boolean;
+  is_transfer: boolean;
+  is_system: boolean;
+  sort_order: number;
+}
+
+export interface Tag {
+  id: string;
+  name: string;
+  color: string;
+}
+
+export interface Transaction {
+  id: string;
+  account_id: string;
+  external_id: string | null;
+  fingerprint: string;
+  posted_date: string;
+  authorized_date: string | null;
+  amount_cents: number;
+  currency: string;
+  raw_name: string;
+  merchant_name: string;
+  category_id: string | null;
+  notes: string;
+  is_pending: boolean;
+  is_reviewed: boolean;
+  is_hidden: boolean;
+  is_transfer: boolean;
+  transfer_pair_id: string | null;
+  parent_transaction_id: string | null;
+  ai_confidence: number | null;
+  ai_provider_id: string | null;
+  ai_suggested_category_id: string | null;
+  ai_scores?: Record<string, number>;
+  ai_privacy_scope?: PrivacyScope;
+  ai_latency_ms?: number;
+  user_locked_category: boolean;
+  tag_ids: string[];
+  created_at: string;
+  updated_at: string;
+}
+
+export interface TransactionSplitInput {
+  amount_cents: number;
+  category_id: string | null;
+  merchant_name?: string | null;
+  notes?: string | null;
+  tag_ids: string[];
+}
+
+export type RuleDirection = "outflow" | "inflow" | "any";
+
+export interface RuleConditions {
+  merchant_contains?: string | null;
+  merchant_regex?: string | null;
+  raw_name_contains?: string | null;
+  amount_min_cents?: number | null;
+  amount_max_cents?: number | null;
+  account_ids?: string[] | null;
+  direction?: RuleDirection | null;
+}
+
+export interface SplitRuleSpec {
+  category_id: string;
+  percentage: number;
+}
+
+export interface RuleActions {
+  set_category_id?: string | null;
+  rename_merchant?: string | null;
+  add_tag_ids?: string[] | null;
+  set_hidden?: boolean | null;
+  mark_reviewed?: boolean | null;
+  split_percentages?: SplitRuleSpec[] | null;
+}
+
+export interface Rule {
+  id: string;
+  name: string;
+  priority: number;
+  is_enabled: boolean;
+  conditions: RuleConditions;
+  actions: RuleActions;
+  stop_processing: boolean;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface RuleMatchPreview {
+  transaction_id: string;
+  posted_date: string;
+  amount_cents: number;
+  before_merchant: string;
+  after_merchant: string;
+  before_category_id: string | null;
+  after_category_id: string | null;
+}
+
+export interface RuleDryRunResult {
+  matched_count: number;
+  previews: RuleMatchPreview[];
+}
+
+export type BaselineWindow =
+  | "last_month"
+  | "avg_3m"
+  | "avg_6m"
+  | "same_month_last_year";
+
+export interface VarianceDriver {
+  merchant_name: string;
+  category_id: string;
+  category_name: string;
+  current_cents: number;
+  baseline_cents: number;
+  delta_cents: number;
+  current_visits: number;
+  baseline_avg_visits: number;
+  summary: string;
+}
+
+export interface SpendPulseRow {
+  category_id: string;
+  category_name: string;
+  group_name: string;
+  current_cents: number;
+  baseline_cents: number;
+  delta_cents: number;
+  variance_pct: number;
+  projected_month_end_cents: number;
+  sparkline_6m_cents: number[];
+  transaction_count: number;
+}
+
+export interface SpendPulseReport {
+  month: string;
+  as_of_day: number;
+  days_in_month: number;
+  baseline_window: BaselineWindow;
+  pace_adjusted: boolean;
+  total_current_cents: number;
+  total_baseline_cents: number;
+  total_delta_cents: number;
+  total_variance_pct: number;
+  total_projected_cents: number;
+  rows: SpendPulseRow[];
+  drivers: VarianceDriver[];
+}
+
+export interface CashFlowNode {
+  id: string;
+  label: string;
+  amount_cents: number;
+  kind: "income" | "expense" | "savings";
+}
+
+export interface CashFlowReport {
+  month: string;
+  income_cents: number;
+  expenses_cents: number;
+  net_savings_cents: number;
+  savings_rate_pct: number;
+  income_sources: CashFlowNode[];
+  expense_groups: CashFlowNode[];
+}
+
+export type RecurringCadence =
+  | "weekly"
+  | "biweekly"
+  | "monthly"
+  | "quarterly"
+  | "annual";
+
+export type RecurringStatus = "active" | "paused" | "canceled" | "price_hike";
+
+export interface RecurringSeries {
+  id: string;
+  merchant_name: string;
+  category_id: string | null;
+  account_id: string | null;
+  cadence: RecurringCadence;
+  expected_amount_cents: number;
+  last_amount_cents: number;
+  next_expected_date: string;
+  status: RecurringStatus;
+  price_change_pct: number | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface SavedReport {
+  id: string;
+  owner_user_id: string;
+  name: string;
+  report_type: string;
+  query_json: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export type DecisionKind = "choice" | "score" | "yes_no";
+
+export interface DecisionRequest {
+  task: string;
+  kind: DecisionKind;
+  prompt: string;
+  labels: string[];
+  context?: Record<string, unknown>;
+}
+
+export interface DecisionResponse {
+  label: string;
+  confidence: number;
+  scores: Record<string, number>;
+  latency_ms: number;
+  provider_id: string;
+  privacy_scope: PrivacyScope;
+  leaves_device: boolean;
+}
+
+export type QueryMetric =
+  | "spend_by_category"
+  | "spend_by_merchant"
+  | "income_vs_expense"
+  | "net_worth_trend"
+  | "transaction_list"
+  | "recurring_summary";
+
+export interface QuerySpec {
+  metric: QueryMetric;
+  start_date: string | null;
+  end_date: string | null;
+  category_names: string[];
+  merchant_contains: string | null;
+  include_transfers: boolean;
+  limit: number | null;
+}
+
+export interface InsightsCitation {
+  transaction_id: string;
+  merchant_name: string;
+  posted_date: string;
+  amount_cents: number;
+}
+
+export interface InsightsAnswer {
+  answer: string;
+  query_spec: QuerySpec;
+  citations: InsightsCitation[];
+  provider_id: string;
+  privacy_scope: PrivacyScope;
+  latency_ms: number;
+}
+
+export interface AiProviderProfile {
+  id: string;
+  role: "decision" | "insights";
+  name: string;
+  kind: string;
+  endpoint: string;
+  host: string;
+  model: string;
+  privacy_scope: PrivacyScope;
+  enabled: boolean;
+  auto_apply_threshold?: number;
+}
+
+export interface AiStatus {
+  local_only_mode: boolean;
+  decision_profile: AiProviderProfile;
+  insights_profile: AiProviderProfile;
+  shadow_profile?: AiProviderProfile | null;
+}
+
+export interface AuthStatus {
+  setup_required: boolean;
+  vault_locked: boolean;
+  demo_mode: boolean;
+  current_user: User | null;
+}
+
+export interface ImportPreviewRow {
+  row_index: number;
+  posted_date: string;
+  merchant_name: string;
+  category_name: string;
+  account_name: string;
+  amount_cents: number;
+  tags: string[];
+  status: "new" | "duplicate" | "pending_match";
+  reason?: string;
+}
+
+export interface ImportPreviewResponse {
+  format: "monarch_csv" | "csv" | "ofx" | "qfx" | "qif";
+  total_rows: number;
+  new_rows: number;
+  duplicate_rows: number;
+  missing_categories: string[];
+  rows: ImportPreviewRow[];
+}
+
+export interface ImportCommitResponse {
+  imported_count: number;
+  skipped_duplicates: number;
+  created_categories: string[];
+}
+
+export interface SyncResult {
+  added: number;
+  promoted_pending: number;
+  updated_accounts: number;
+  connection_id?: string;
+}
+
+export interface DraftRuleResponse {
+  rule: Omit<Rule, "id" | "created_at" | "updated_at">;
+  dry_run: RuleDryRunResult;
+  provider_id: string;
+  privacy_scope: PrivacyScope;
+  host?: string;
+}
+
+export type RouteId =
+  | "dashboard"
+  | "transactions"
+  | "spend-pulse"
+  | "accounts"
+  | "rules"
+  | "reports"
+  | "recurring"
+  | "import"
+  | "settings";

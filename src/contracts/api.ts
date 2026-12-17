@@ -1,0 +1,316 @@
+import { demoApi } from "../demo/demoApi";
+import type {
+  Account,
+  AiStatus,
+  AuthStatus,
+  BaselineWindow,
+  CashFlowReport,
+  Category,
+  Connection,
+  ConnectorKind,
+  DecisionRequest,
+  DecisionResponse,
+  DraftRuleResponse,
+  ImportCommitResponse,
+  ImportPreviewResponse,
+  InsightsAnswer,
+  NetworkLogEntry,
+  NetWorthPoint,
+  PrivacyScope,
+  RecurringSeries,
+  Rule,
+  RuleDryRunResult,
+  SavedReport,
+  SpendPulseReport,
+  SyncResult,
+  Tag,
+  Transaction,
+  TransactionSplitInput,
+  User,
+} from "./types";
+
+const API_BASE = "/api/v1";
+
+let forceDemoMode =
+  typeof import.meta !== "undefined" &&
+  (import.meta.env?.VITE_DEMO_MODE === "1" || import.meta.env?.MODE === "test");
+
+export function isUsingDemoAdapter(): boolean {
+  return forceDemoMode;
+}
+
+export function setDemoAdapterMode(enabled: boolean): void {
+  forceDemoMode = enabled;
+}
+
+async function fetchJson<T>(path: string, init?: RequestInit): Promise<T> {
+  const res = await fetch(`${API_BASE}${path}`, {
+    credentials: "include",
+    headers: {
+      "Content-Type": "application/json",
+      ...(init?.headers ?? {}),
+    },
+    ...init,
+  });
+  if (!res.ok) {
+    throw new Error(`HTTP ${res.status}: ${res.statusText}`);
+  }
+  return (await res.json()) as T;
+}
+
+async function withFallback<T>(
+  remote: () => Promise<T>,
+  fallback: () => Promise<T>,
+): Promise<T> {
+  if (forceDemoMode) return fallback();
+  try {
+    return await remote();
+  } catch {
+    forceDemoMode = true;
+    return fallback();
+  }
+}
+
+export const api = {
+  getAuthStatus: (): Promise<AuthStatus> =>
+    withFallback(() => fetchJson<AuthStatus>("/auth/status"), () => demoApi.getAuthStatus()),
+
+  switchDemoUser: (userId: string): Promise<User> =>
+    withFallback(
+      () => fetchJson<User>("/demo/switch-user", { method: "POST", body: JSON.stringify({ user_id: userId }) }),
+      () => demoApi.switchDemoUser(userId),
+    ),
+
+  resetDemo: (): Promise<void> =>
+    withFallback(
+      async () => {
+        await fetchJson("/demo/reset", { method: "POST" });
+      },
+      async () => {
+        demoApi.reset();
+      },
+    ),
+
+  getHouseholdUsers: (): Promise<User[]> =>
+    withFallback(() => fetchJson<User[]>("/household/users"), () => demoApi.getHouseholdUsers()),
+
+  addHouseholdUser: (input: { email: string; display_name: string; role: "admin" | "member" }): Promise<User> =>
+    withFallback(
+      () => fetchJson<User>("/household/users", { method: "POST", body: JSON.stringify(input) }),
+      () => demoApi.addHouseholdUser(input),
+    ),
+
+  getAccounts: (): Promise<Account[]> =>
+    withFallback(() => fetchJson<Account[]>("/accounts"), () => demoApi.getAccounts()),
+
+  updateAccount: (
+    id: string,
+    patch: Partial<Pick<Account, "name" | "visibility" | "is_hidden" | "current_balance_cents">>,
+  ): Promise<Account> =>
+    withFallback(
+      () => fetchJson<Account>(`/accounts/${id}`, { method: "PATCH", body: JSON.stringify(patch) }),
+      () => demoApi.updateAccount(id, patch),
+    ),
+
+  createManualAccount: (input: {
+    name: string;
+    institution_name: string;
+    account_type: Account["account_type"];
+    visibility: Account["visibility"];
+    current_balance_cents: number;
+  }): Promise<Account> =>
+    withFallback(
+      () => fetchJson<Account>("/accounts", { method: "POST", body: JSON.stringify({ ...input, is_manual: true }) }),
+      () => demoApi.createManualAccount(input),
+    ),
+
+  getNetWorth: (months = 12): Promise<NetWorthPoint[]> =>
+    withFallback(
+      () => fetchJson<NetWorthPoint[]>(`/accounts/net-worth?months=${months}`),
+      () => demoApi.getNetWorth(months),
+    ),
+
+  getCategories: (): Promise<Category[]> =>
+    withFallback(() => fetchJson<Category[]>("/categories"), () => demoApi.getCategories()),
+
+  getTags: (): Promise<Tag[]> =>
+    withFallback(() => fetchJson<Tag[]>("/tags"), () => demoApi.getTags()),
+
+  createTag: (name: string, color?: string): Promise<Tag> =>
+    withFallback(
+      () => fetchJson<Tag>("/tags", { method: "POST", body: JSON.stringify({ name, color }) }),
+      () => demoApi.createTag(name, color),
+    ),
+
+  getTransactions: (params?: { q?: string; unreviewed_only?: boolean; account_id?: string }): Promise<Transaction[]> => {
+    const qs = new URLSearchParams();
+    if (params?.q) qs.set("q", params.q);
+    if (params?.unreviewed_only) qs.set("unreviewed_only", "true");
+    if (params?.account_id) qs.set("account_id", params.account_id);
+    const suffix = qs.toString() ? `?${qs.toString()}` : "";
+    return withFallback(
+      () => fetchJson<Transaction[]>(`/transactions${suffix}`),
+      () => demoApi.getTransactions(params),
+    );
+  },
+
+  updateTransaction: (
+    id: string,
+    patch: Partial<Pick<Transaction, "category_id" | "merchant_name" | "notes" | "is_reviewed" | "is_hidden" | "tag_ids" | "user_locked_category">>,
+  ): Promise<Transaction> =>
+    withFallback(
+      () => fetchJson<Transaction>(`/transactions/${id}`, { method: "PATCH", body: JSON.stringify(patch) }),
+      () => demoApi.updateTransaction(id, patch),
+    ),
+
+  splitTransaction: (id: string, splits: TransactionSplitInput[]): Promise<Transaction[]> =>
+    withFallback(
+      () => fetchJson<Transaction[]>(`/transactions/${id}/split`, { method: "POST", body: JSON.stringify({ splits }) }),
+      () => demoApi.splitTransaction(id, splits),
+    ),
+
+  bulkUpdateTransactions: (
+    ids: string[],
+    patch: Partial<Pick<Transaction, "is_reviewed" | "category_id" | "tag_ids">>,
+  ): Promise<number> =>
+    withFallback(
+      () => fetchJson<number>("/transactions/bulk", { method: "POST", body: JSON.stringify({ ids, ...patch }) }),
+      () => demoApi.bulkUpdateTransactions(ids, patch),
+    ),
+
+  undo: (): Promise<{ undone: boolean; description?: string }> =>
+    withFallback(
+      () => fetchJson<{ undone: boolean; description?: string }>("/undo", { method: "POST" }),
+      () => demoApi.undo(),
+    ),
+
+  getConnections: (): Promise<Connection[]> =>
+    withFallback(() => fetchJson<Connection[]>("/connections"), () => demoApi.getConnections()),
+
+  addConnection: (input: { connector_kind: ConnectorKind; display_name: string; credentials?: Record<string, string> }): Promise<Connection> =>
+    withFallback(
+      () => fetchJson<Connection>("/connections", { method: "POST", body: JSON.stringify(input) }),
+      () => demoApi.addConnection(input),
+    ),
+
+  syncAllConnections: (): Promise<SyncResult> =>
+    withFallback(
+      () => fetchJson<SyncResult>("/connections/sync-all", { method: "POST" }),
+      () => demoApi.syncAllConnections(),
+    ),
+
+  getSpendPulse: (params: {
+    month?: string;
+    baseline?: BaselineWindow;
+    pace_adjusted?: boolean;
+  }): Promise<SpendPulseReport> => {
+    const qs = new URLSearchParams();
+    if (params.month) qs.set("month", params.month);
+    if (params.baseline) qs.set("baseline", params.baseline);
+    if (params.pace_adjusted !== undefined) qs.set("pace_adjusted", String(params.pace_adjusted));
+    return withFallback(
+      () => fetchJson<SpendPulseReport>(`/spend-pulse?${qs.toString()}`),
+      () => demoApi.getSpendPulse(params),
+    );
+  },
+
+  getCashFlow: (month?: string): Promise<CashFlowReport> =>
+    withFallback(
+      () => fetchJson<CashFlowReport>(`/analytics/cash-flow${month ? `?month=${month}` : ""}`),
+      () => demoApi.getCashFlow(month),
+    ),
+
+  getRules: (): Promise<Rule[]> =>
+    withFallback(() => fetchJson<Rule[]>("/rules"), () => demoApi.getRules()),
+
+  dryRunRule: (rule: Pick<Rule, "conditions" | "actions">): Promise<RuleDryRunResult> =>
+    withFallback(
+      () => fetchJson<RuleDryRunResult>("/rules/dry-run", { method: "POST", body: JSON.stringify(rule) }),
+      () => demoApi.dryRunRule(rule),
+    ),
+
+  createRule: (input: Omit<Rule, "id" | "created_at" | "updated_at">): Promise<Rule> =>
+    withFallback(
+      () => fetchJson<Rule>("/rules", { method: "POST", body: JSON.stringify(input) }),
+      () => demoApi.createRule(input),
+    ),
+
+  updateRule: (id: string, patch: Partial<Rule>): Promise<Rule> =>
+    withFallback(
+      () => fetchJson<Rule>(`/rules/${id}`, { method: "PATCH", body: JSON.stringify(patch) }),
+      () => demoApi.updateRule(id, patch),
+    ),
+
+  deleteRule: (id: string): Promise<void> =>
+    withFallback(
+      async () => {
+        await fetchJson(`/rules/${id}`, { method: "DELETE" });
+      },
+      () => demoApi.deleteRule(id),
+    ),
+
+  draftRule: (prompt: string): Promise<DraftRuleResponse> =>
+    withFallback(
+      () => fetchJson<DraftRuleResponse>("/ai/draft-rule", { method: "POST", body: JSON.stringify({ prompt }) }),
+      () => demoApi.draftRule(prompt),
+    ),
+
+  getRecurring: (): Promise<RecurringSeries[]> =>
+    withFallback(() => fetchJson<RecurringSeries[]>("/recurring"), () => demoApi.getRecurring()),
+
+  getSavedReports: (): Promise<SavedReport[]> =>
+    withFallback(() => fetchJson<SavedReport[]>("/reports"), () => demoApi.getSavedReports()),
+
+  createSavedReport: (input: { name: string; report_type: string; query_json: string }): Promise<SavedReport> =>
+    withFallback(
+      () => fetchJson<SavedReport>("/reports", { method: "POST", body: JSON.stringify(input) }),
+      () => demoApi.createSavedReport(input),
+    ),
+
+  deleteSavedReport: (id: string): Promise<void> =>
+    withFallback(
+      async () => {
+        await fetchJson(`/reports/${id}`, { method: "DELETE" });
+      },
+      () => demoApi.deleteSavedReport(id),
+    ),
+
+  getAiStatus: (): Promise<AiStatus> =>
+    withFallback(() => fetchJson<AiStatus>("/ai/status"), () => demoApi.getAiStatus()),
+
+  testAiDecision: (req: DecisionRequest): Promise<DecisionResponse> =>
+    withFallback(
+      () => fetchJson<DecisionResponse>("/ai/test-decision", { method: "POST", body: JSON.stringify(req) }),
+      () => demoApi.testAiDecision(req),
+    ),
+
+  askHearth: (question: string): Promise<InsightsAnswer> =>
+    withFallback(
+      () => fetchJson<InsightsAnswer>("/ai/ask", { method: "POST", body: JSON.stringify({ question }) }),
+      () => demoApi.askHearth(question),
+    ),
+
+  getNetworkLog: (scopeFilter?: PrivacyScope | "all"): Promise<NetworkLogEntry[]> =>
+    withFallback(
+      () => fetchJson<NetworkLogEntry[]>(`/privacy/network-log${scopeFilter && scopeFilter !== "all" ? `?scope=${scopeFilter}` : ""}`),
+      () => demoApi.getNetworkLog(scopeFilter),
+    ),
+
+  setLocalOnlyMode: (enabled: boolean): Promise<{ local_only_mode: boolean }> =>
+    withFallback(
+      () => fetchJson<{ local_only_mode: boolean }>("/privacy/local-only", { method: "PATCH", body: JSON.stringify({ local_only_mode: enabled }) }),
+      () => demoApi.setLocalOnlyMode(enabled),
+    ),
+
+  previewImport: (content: string, format: ImportPreviewResponse["format"] = "monarch_csv"): Promise<ImportPreviewResponse> =>
+    withFallback(
+      () => fetchJson<ImportPreviewResponse>("/import/preview", { method: "POST", body: JSON.stringify({ content, format }) }),
+      () => demoApi.previewImport(content, format),
+    ),
+
+  commitImport: (preview: ImportPreviewResponse): Promise<ImportCommitResponse> =>
+    withFallback(
+      () => fetchJson<ImportCommitResponse>("/import/commit", { method: "POST", body: JSON.stringify(preview) }),
+      () => demoApi.commitImport(preview),
+    ),
+};

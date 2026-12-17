@@ -1,0 +1,2314 @@
+import type {
+  Account,
+  AiStatus,
+  AuthStatus,
+  BaselineWindow,
+  CashFlowReport,
+  Category,
+  Connection,
+  ConnectorKind,
+  DecisionRequest,
+  DecisionResponse,
+  DraftRuleResponse,
+  ImportCommitResponse,
+  ImportPreviewResponse,
+  ImportPreviewRow,
+  InsightsAnswer,
+  NetworkLogEntry,
+  NetWorthPoint,
+  PrivacyScope,
+  RecurringSeries,
+  Rule,
+  RuleDryRunResult,
+  RuleMatchPreview,
+  SavedReport,
+  SpendPulseReport,
+  SpendPulseRow,
+  SyncResult,
+  Tag,
+  Transaction,
+  TransactionSplitInput,
+  User,
+  VarianceDriver,
+} from "../contracts/types";
+
+export const SAMPLE_MONARCH_CSV = `Date,Merchant,Category,Account,Original Statement,Notes,Amount,Tags
+2026-12-14,Whole Foods Market,Groceries,Household Sapphire Reserve,WHOLEFDS MKT #10421,Weekly groceries,-142.85,
+2026-12-12,Blue Bottle Coffee,Coffee & Cafes,Household Sapphire Reserve,SQ *BLUE BOTTLE COFFEE,Morning latte,-6.75,
+2026-12-11,REI Co-op,Shopping,Household Sapphire Reserve,REI #142 SEATTLE WA,Winter hiking jacket,-189.40,Home Project
+2026-12-09,Trader Joe's,Groceries,Household Sapphire Reserve,TRADER JOE S #184,Snacks & produce,-68.20,
+2026-12-06,Sweetgreen,Dining,Household Sapphire Reserve,SWEETGREEN #44,Lunch salad,-18.95,
+2026-12-03,Seattle City Light,Utilities,Joint Checking,SEATTLE CITY LIGHT AUTOPAY,Electric bill,-134.50,`;
+
+interface OpUndoEntry {
+  description: string;
+  undo: () => void;
+}
+
+interface DemoState {
+  currentUserId: string;
+  localOnlyMode: boolean;
+  users: User[];
+  connections: Connection[];
+  accounts: Account[];
+  categories: Category[];
+  tags: Tag[];
+  transactions: Transaction[];
+  rules: Rule[];
+  recurring: RecurringSeries[];
+  savedReports: SavedReport[];
+  networkLog: NetworkLogEntry[];
+  undoStack: OpUndoEntry[];
+  syncCounter: number;
+}
+
+const NOW_ISO = "2026-12-16T18:30:00Z";
+const CURRENT_MONTH = "2026-12";
+const AS_OF_DAY = 16;
+const DAYS_IN_MONTH = 31;
+
+function makeId(prefix: string, n: number): string {
+  return `${prefix}-${String(n).padStart(4, "0")}`;
+}
+
+function buildInitialState(): DemoState {
+  const users: User[] = [
+    {
+      id: "user-alex",
+      email: "alex@hearth.local",
+      display_name: "Alex Chen",
+      role: "admin",
+      created_at: "2025-12-01T00:00:00Z",
+      updated_at: NOW_ISO,
+    },
+    {
+      id: "user-sam",
+      email: "sam@hearth.local",
+      display_name: "Sam Rivera",
+      role: "member",
+      created_at: "2025-12-01T00:00:00Z",
+      updated_at: NOW_ISO,
+    },
+  ];
+
+  const connections: Connection[] = [
+    {
+      id: "conn-simplefin",
+      owner_user_id: "user-alex",
+      connector_kind: "simplefin",
+      display_name: "SimpleFIN Bridge (Chase & Ally)",
+      status: "healthy",
+      last_sync_at: "2026-12-16T17:45:00Z",
+      last_error: null,
+      cursor_json: null,
+      config_json: JSON.stringify({ institutions: ["Chase", "Ally Bank"] }),
+      created_at: "2026-01-05T00:00:00Z",
+      updated_at: "2026-12-16T17:45:00Z",
+    },
+    {
+      id: "conn-teller",
+      owner_user_id: "user-alex",
+      connector_kind: "teller",
+      display_name: "Teller BYO mTLS (Amex & CapOne)",
+      status: "healthy",
+      last_sync_at: "2026-12-16T17:42:00Z",
+      last_error: null,
+      cursor_json: null,
+      config_json: JSON.stringify({ environment: "development" }),
+      created_at: "2026-02-10T00:00:00Z",
+      updated_at: "2026-12-16T17:42:00Z",
+    },
+    {
+      id: "conn-plaid",
+      owner_user_id: "user-alex",
+      connector_kind: "plaid",
+      display_name: "Plaid BYO (Vanguard & Rocket)",
+      status: "needs_reauth",
+      last_sync_at: "2026-12-14T09:12:00Z",
+      last_error: "ITEM_LOGIN_REQUIRED: Vanguard MFA session expired",
+      cursor_json: null,
+      config_json: JSON.stringify({ environment: "development" }),
+      created_at: "2026-01-12T00:00:00Z",
+      updated_at: "2026-12-16T14:00:00Z",
+    },
+  ];
+
+  const accounts: Account[] = [
+    {
+      id: "acct-checking",
+      connection_id: "conn-simplefin",
+      owner_user_id: "user-alex",
+      visibility: "shared",
+      external_id: "sf-chase-chk-4821",
+      name: "Joint Checking",
+      mask: "4821",
+      institution_name: "Chase",
+      account_type: "checking",
+      account_subtype: "checking",
+      currency: "USD",
+      current_balance_cents: 1482050,
+      available_balance_cents: 1441000,
+      is_manual: false,
+      is_hidden: false,
+      created_at: "2026-01-05T00:00:00Z",
+      updated_at: NOW_ISO,
+    },
+    {
+      id: "acct-sapphire",
+      connection_id: "conn-simplefin",
+      owner_user_id: "user-alex",
+      visibility: "shared",
+      external_id: "sf-chase-cc-9012",
+      name: "Household Sapphire Reserve",
+      mask: "9012",
+      institution_name: "Chase",
+      account_type: "credit",
+      account_subtype: "credit_card",
+      currency: "USD",
+      current_balance_cents: -341840,
+      available_balance_cents: null,
+      is_manual: false,
+      is_hidden: false,
+      created_at: "2026-01-05T00:00:00Z",
+      updated_at: NOW_ISO,
+    },
+    {
+      id: "acct-hys",
+      connection_id: "conn-simplefin",
+      owner_user_id: "user-alex",
+      visibility: "shared",
+      external_id: "sf-ally-sav-3319",
+      name: "High-Yield Savings",
+      mask: "3319",
+      institution_name: "Ally Bank",
+      account_type: "savings",
+      account_subtype: "savings",
+      currency: "USD",
+      current_balance_cents: 4850000,
+      available_balance_cents: 4850000,
+      is_manual: false,
+      is_hidden: false,
+      created_at: "2026-01-05T00:00:00Z",
+      updated_at: NOW_ISO,
+    },
+    {
+      id: "acct-brokerage",
+      connection_id: "conn-plaid",
+      owner_user_id: "user-alex",
+      visibility: "shared",
+      external_id: "plaid-vg-1108",
+      name: "Joint Index Brokerage",
+      mask: "1108",
+      institution_name: "Vanguard",
+      account_type: "investment",
+      account_subtype: "brokerage",
+      currency: "USD",
+      current_balance_cents: 41820000,
+      available_balance_cents: null,
+      is_manual: false,
+      is_hidden: false,
+      created_at: "2026-01-12T00:00:00Z",
+      updated_at: NOW_ISO,
+    },
+    {
+      id: "acct-mortgage",
+      connection_id: "conn-plaid",
+      owner_user_id: "user-alex",
+      visibility: "shared",
+      external_id: "plaid-rm-7740",
+      name: "Home Mortgage",
+      mask: "7740",
+      institution_name: "Rocket Mortgage",
+      account_type: "mortgage",
+      account_subtype: "mortgage",
+      currency: "USD",
+      current_balance_cents: -31245000,
+      available_balance_cents: null,
+      is_manual: false,
+      is_hidden: false,
+      created_at: "2026-01-12T00:00:00Z",
+      updated_at: NOW_ISO,
+    },
+    {
+      id: "acct-alex-card",
+      connection_id: "conn-teller",
+      owner_user_id: "user-alex",
+      visibility: "private",
+      external_id: "tel-amex-1004",
+      name: "Alex Personal Amex Gold",
+      mask: "1004",
+      institution_name: "American Express",
+      account_type: "credit",
+      account_subtype: "credit_card",
+      currency: "USD",
+      current_balance_cents: -68420,
+      available_balance_cents: null,
+      is_manual: false,
+      is_hidden: false,
+      created_at: "2026-02-10T00:00:00Z",
+      updated_at: NOW_ISO,
+    },
+    {
+      id: "acct-sam-card",
+      connection_id: "conn-teller",
+      owner_user_id: "user-sam",
+      visibility: "private",
+      external_id: "tel-capone-5590",
+      name: "Sam Personal Venture X",
+      mask: "5590",
+      institution_name: "Capital One",
+      account_type: "credit",
+      account_subtype: "credit_card",
+      currency: "USD",
+      current_balance_cents: -41280,
+      available_balance_cents: null,
+      is_manual: false,
+      is_hidden: false,
+      created_at: "2026-02-10T00:00:00Z",
+      updated_at: NOW_ISO,
+    },
+  ];
+
+  const categories: Category[] = [
+    { id: "cat-income", group_name: "Income", name: "Paychecks", icon: "wallet", color: "#4ade9a", is_income: true, is_transfer: false, is_system: true, sort_order: 1 },
+    { id: "cat-dividends", group_name: "Income", name: "Interest & Dividends", icon: "trending-up", color: "#34d399", is_income: true, is_transfer: false, is_system: false, sort_order: 2 },
+    { id: "cat-housing", group_name: "Housing", name: "Mortgage & HOA", icon: "home", color: "#7b889e", is_income: false, is_transfer: false, is_system: false, sort_order: 10 },
+    { id: "cat-utilities", group_name: "Housing", name: "Utilities", icon: "zap", color: "#6cc0f5", is_income: false, is_transfer: false, is_system: false, sort_order: 11 },
+    { id: "cat-groceries", group_name: "Food & Drink", name: "Groceries", icon: "shopping-cart", color: "#4ade9a", is_income: false, is_transfer: false, is_system: false, sort_order: 20 },
+    { id: "cat-dining", group_name: "Food & Drink", name: "Dining", icon: "utensils", color: "#f0b44c", is_income: false, is_transfer: false, is_system: false, sort_order: 21 },
+    { id: "cat-coffee", group_name: "Food & Drink", name: "Coffee & Cafes", icon: "coffee", color: "#d4a373", is_income: false, is_transfer: false, is_system: false, sort_order: 22 },
+    { id: "cat-subs", group_name: "Bills & Subscriptions", name: "Subscriptions", icon: "repeat", color: "#f98a98", is_income: false, is_transfer: false, is_system: false, sort_order: 30 },
+    { id: "cat-transport", group_name: "Transport", name: "Transit & Fuel", icon: "car", color: "#6cc0f5", is_income: false, is_transfer: false, is_system: false, sort_order: 40 },
+    { id: "cat-shopping", group_name: "Lifestyle", name: "Shopping", icon: "bag", color: "#9aa2b0", is_income: false, is_transfer: false, is_system: false, sort_order: 50 },
+    { id: "cat-health", group_name: "Health", name: "Health & Fitness", icon: "heart", color: "#4ade9a", is_income: false, is_transfer: false, is_system: false, sort_order: 60 },
+    { id: "cat-travel", group_name: "Lifestyle", name: "Travel", icon: "plane", color: "#6cc0f5", is_income: false, is_transfer: false, is_system: false, sort_order: 70 },
+    { id: "cat-transfer", group_name: "Transfers", name: "Credit Card Payment", icon: "arrows", color: "#6e7684", is_income: false, is_transfer: true, is_system: true, sort_order: 90 },
+  ];
+
+  const tags: Tag[] = [
+    { id: "tag-tax", name: "Tax Deductible", color: "#4ade9a" },
+    { id: "tag-reimb", name: "Reimbursable", color: "#6cc0f5" },
+    { id: "tag-date", name: "Date Night", color: "#f0b44c" },
+    { id: "tag-home", name: "Home Project", color: "#9aa2b0" },
+    { id: "tag-hike", name: "Price Hike", color: "#f98a98" },
+  ];
+
+  const transactions: Transaction[] = [];
+  let seq = 1;
+
+  const pushTx = (tx: Omit<Transaction, "id" | "fingerprint" | "currency" | "created_at" | "updated_at"> & { id?: string }) => {
+    const id = tx.id ?? makeId("tx", seq++);
+    transactions.push({
+      id,
+      fingerprint: `fp-${tx.account_id}-${tx.posted_date}-${tx.amount_cents}-${tx.merchant_name.toLowerCase().replace(/[^a-z0-9]/g, "")}`,
+      currency: "USD",
+      created_at: `${tx.posted_date}T12:00:00Z`,
+      updated_at: `${tx.posted_date}T12:00:00Z`,
+      ...tx,
+    });
+  };
+
+  // 12 Unreviewed Triage Inbox items in Dec 2026 (current month)
+  const triageItems: Array<{
+    date: string;
+    account_id: string;
+    merchant_name: string;
+    raw_name: string;
+    amount_cents: number;
+    suggested: string;
+    confidence: number;
+    scores: Record<string, number>;
+    is_pending?: boolean;
+    notes?: string;
+    tag_ids?: string[];
+  }> = [
+    {
+      date: "2026-12-16",
+      account_id: "acct-sapphire",
+      merchant_name: "Osteria Mozza",
+      raw_name: "TST* OSTERIA MOZZA #102",
+      amount_cents: -16450,
+      suggested: "cat-dining",
+      confidence: 0.93,
+      scores: { Dining: 0.93, "Coffee & Cafes": 0.04, Groceries: 0.02, Travel: 0.01 },
+      is_pending: true,
+      notes: "Anniversary dinner",
+      tag_ids: ["tag-date"],
+    },
+    {
+      date: "2026-12-16",
+      account_id: "acct-sapphire",
+      merchant_name: "Blue Bottle Coffee",
+      raw_name: "SQ *BLUE BOTTLE COFFEE SEATTLE",
+      amount_cents: -675,
+      suggested: "cat-coffee",
+      confidence: 0.95,
+      scores: { "Coffee & Cafes": 0.95, Dining: 0.03, Groceries: 0.01, Shopping: 0.01 },
+      is_pending: true,
+    },
+    {
+      date: "2026-12-15",
+      account_id: "acct-sapphire",
+      merchant_name: "DoorDash - Din Tai Fung",
+      raw_name: "DD *DOORDASH DINTAIFUNG",
+      amount_cents: -7840,
+      suggested: "cat-dining",
+      confidence: 0.89,
+      scores: { Dining: 0.89, Groceries: 0.07, Shopping: 0.03, "Coffee & Cafes": 0.01 },
+    },
+    {
+      date: "2026-12-15",
+      account_id: "acct-sapphire",
+      merchant_name: "Whole Foods Market",
+      raw_name: "WHOLEFDS MKT #10421",
+      amount_cents: -14285,
+      suggested: "cat-groceries",
+      confidence: 0.97,
+      scores: { Groceries: 0.97, Dining: 0.02, Shopping: 0.01 },
+    },
+    {
+      date: "2026-12-14",
+      account_id: "acct-sapphire",
+      merchant_name: "Comcast Xfinity",
+      raw_name: "COMCAST CABLE COMM *AUTOPAY",
+      amount_cents: -9999,
+      suggested: "cat-utilities",
+      confidence: 0.91,
+      scores: { Utilities: 0.91, Subscriptions: 0.07, Housing: 0.02 },
+      notes: "Up from $85.00 last month",
+      tag_ids: ["tag-hike"],
+    },
+    {
+      date: "2026-12-14",
+      account_id: "acct-alex-card",
+      merchant_name: "Equinox Fitness",
+      raw_name: "EQUINOX #412 MONTHLY",
+      amount_cents: -21500,
+      suggested: "cat-health",
+      confidence: 0.94,
+      scores: { "Health & Fitness": 0.94, Subscriptions: 0.05, Shopping: 0.01 },
+    },
+    {
+      date: "2026-12-13",
+      account_id: "acct-sapphire",
+      merchant_name: "Target",
+      raw_name: "TARGET T-1284 SEATTLE WA",
+      amount_cents: -11860,
+      suggested: "cat-shopping",
+      confidence: 0.64,
+      scores: { Shopping: 0.64, Groceries: 0.28, "Health & Fitness": 0.06, Dining: 0.02 },
+      notes: "Mixed household + groceries — good split candidate",
+    },
+    {
+      date: "2026-12-13",
+      account_id: "acct-sapphire",
+      merchant_name: "Netflix",
+      raw_name: "NETFLIX.COM *STANDARD",
+      amount_cents: -1799,
+      suggested: "cat-subs",
+      confidence: 0.98,
+      scores: { Subscriptions: 0.98, Shopping: 0.01, Utilities: 0.01 },
+      tag_ids: ["tag-hike"],
+    },
+    {
+      date: "2026-12-12",
+      account_id: "acct-sapphire",
+      merchant_name: "DoorDash - Sushi Kashiba",
+      raw_name: "DD *DOORDASH KASHIBA",
+      amount_cents: -9420,
+      suggested: "cat-dining",
+      confidence: 0.88,
+      scores: { Dining: 0.88, Groceries: 0.08, Travel: 0.02, Shopping: 0.02 },
+    },
+    {
+      date: "2026-12-11",
+      account_id: "acct-sapphire",
+      merchant_name: "Shell Service Station",
+      raw_name: "SHELL OIL 57442190",
+      amount_cents: -5430,
+      suggested: "cat-transport",
+      confidence: 0.96,
+      scores: { "Transit & Fuel": 0.96, Travel: 0.03, Shopping: 0.01 },
+    },
+    {
+      date: "2026-12-10",
+      account_id: "acct-sam-card",
+      merchant_name: "Apple Store",
+      raw_name: "APPLE.COM/BILL US",
+      amount_cents: -12900,
+      suggested: "cat-shopping",
+      confidence: 0.72,
+      scores: { Shopping: 0.72, Subscriptions: 0.24, Utilities: 0.04 },
+    },
+    {
+      date: "2026-12-09",
+      account_id: "acct-sapphire",
+      merchant_name: "Stumptown Coffee Roasters",
+      raw_name: "SQ *STUMPTOWN ROASTERS",
+      amount_cents: -2250,
+      suggested: "cat-coffee",
+      confidence: 0.92,
+      scores: { "Coffee & Cafes": 0.92, Groceries: 0.05, Dining: 0.03 },
+    },
+  ];
+
+  for (const item of triageItems) {
+    pushTx({
+      account_id: item.account_id,
+      external_id: `ext-triage-${seq}`,
+      posted_date: item.date,
+      authorized_date: item.date,
+      amount_cents: item.amount_cents,
+      raw_name: item.raw_name,
+      merchant_name: item.merchant_name,
+      category_id: item.confidence >= 0.85 ? item.suggested : null,
+      notes: item.notes ?? "",
+      is_pending: Boolean(item.is_pending),
+      is_reviewed: false,
+      is_hidden: false,
+      is_transfer: false,
+      transfer_pair_id: null,
+      parent_transaction_id: null,
+      ai_confidence: item.confidence,
+      ai_provider_id: "local-clef",
+      ai_suggested_category_id: item.suggested,
+      ai_scores: item.scores,
+      ai_privacy_scope: "on_this_host",
+      ai_latency_ms: 12 + (seq % 7),
+      user_locked_category: false,
+      tag_ids: item.tag_ids ?? [],
+    });
+  }
+
+  // Generate 12 months of realistic reviewed household transactions (2026-01 through 2026-12)
+  const months = [
+    "2026-01", "2026-02", "2026-03", "2026-04", "2026-05", "2026-06",
+    "2026-07", "2026-08", "2026-09", "2026-10", "2026-11", "2026-12",
+  ];
+
+  months.forEach((ym, mIdx) => {
+    const isCurrent = ym === CURRENT_MONTH;
+    // Paychecks (biweekly on 1st and 15th)
+    pushTx({
+      account_id: "acct-checking",
+      external_id: `ext-pay1-${ym}`,
+      posted_date: `${ym}-01`,
+      authorized_date: null,
+      amount_cents: 465000,
+      raw_name: "DIRECT DEP ACME SYSTEMS PAYROLL",
+      merchant_name: "Acme Systems Payroll",
+      category_id: "cat-income",
+      notes: "",
+      is_pending: false,
+      is_reviewed: true,
+      is_hidden: false,
+      is_transfer: false,
+      transfer_pair_id: null,
+      parent_transaction_id: null,
+      ai_confidence: null,
+      ai_provider_id: null,
+      ai_suggested_category_id: null,
+      user_locked_category: true,
+      tag_ids: [],
+    });
+    pushTx({
+      account_id: "acct-checking",
+      external_id: `ext-pay2-${ym}`,
+      posted_date: `${ym}-15`,
+      authorized_date: null,
+      amount_cents: 465000,
+      raw_name: "DIRECT DEP NORTHWEST BIO PAYROLL",
+      merchant_name: "Northwest Bio Payroll",
+      category_id: "cat-income",
+      notes: "",
+      is_pending: false,
+      is_reviewed: true,
+      is_hidden: false,
+      is_transfer: false,
+      transfer_pair_id: null,
+      parent_transaction_id: null,
+      ai_confidence: null,
+      ai_provider_id: null,
+      ai_suggested_category_id: null,
+      user_locked_category: true,
+      tag_ids: [],
+    });
+
+    // Interest
+    pushTx({
+      account_id: "acct-hys",
+      external_id: `ext-int-${ym}`,
+      posted_date: `${ym}-02`,
+      authorized_date: null,
+      amount_cents: 16200 + mIdx * 250,
+      raw_name: "ALLY BANK INTEREST PAYMENT",
+      merchant_name: "Ally Bank Interest",
+      category_id: "cat-dividends",
+      notes: "",
+      is_pending: false,
+      is_reviewed: true,
+      is_hidden: false,
+      is_transfer: false,
+      transfer_pair_id: null,
+      parent_transaction_id: null,
+      ai_confidence: null,
+      ai_provider_id: null,
+      ai_suggested_category_id: null,
+      user_locked_category: true,
+      tag_ids: [],
+    });
+
+    // Mortgage on the 1st
+    pushTx({
+      account_id: "acct-checking",
+      external_id: `ext-mort-${ym}`,
+      posted_date: `${ym}-01`,
+      authorized_date: null,
+      amount_cents: -268000,
+      raw_name: "ROCKET MORTGAGE ACH PAYMENT",
+      merchant_name: "Rocket Mortgage",
+      category_id: "cat-housing",
+      notes: "",
+      is_pending: false,
+      is_reviewed: true,
+      is_hidden: false,
+      is_transfer: false,
+      transfer_pair_id: null,
+      parent_transaction_id: null,
+      ai_confidence: null,
+      ai_provider_id: null,
+      ai_suggested_category_id: null,
+      user_locked_category: true,
+      tag_ids: [],
+    });
+
+    // Utilities
+    pushTx({
+      account_id: "acct-checking",
+      external_id: `ext-util-${ym}`,
+      posted_date: `${ym}-03`,
+      authorized_date: null,
+      amount_cents: -(12800 + (mIdx % 3) * 950),
+      raw_name: "SEATTLE CITY LIGHT AUTOPAY",
+      merchant_name: "Seattle City Light",
+      category_id: "cat-utilities",
+      notes: "",
+      is_pending: false,
+      is_reviewed: true,
+      is_hidden: false,
+      is_transfer: false,
+      transfer_pair_id: null,
+      parent_transaction_id: null,
+      ai_confidence: null,
+      ai_provider_id: null,
+      ai_suggested_category_id: null,
+      user_locked_category: true,
+      tag_ids: [],
+    });
+
+    if (!isCurrent) {
+      // Comcast earlier months at $85.00
+      pushTx({
+        account_id: "acct-sapphire",
+        external_id: `ext-comcast-${ym}`,
+        posted_date: `${ym}-14`,
+        authorized_date: null,
+        amount_cents: -8500,
+        raw_name: "COMCAST CABLE COMM *AUTOPAY",
+        merchant_name: "Comcast Xfinity",
+        category_id: "cat-utilities",
+        notes: "",
+        is_pending: false,
+        is_reviewed: true,
+        is_hidden: false,
+        is_transfer: false,
+        transfer_pair_id: null,
+        parent_transaction_id: null,
+        ai_confidence: null,
+        ai_provider_id: null,
+        ai_suggested_category_id: null,
+        user_locked_category: true,
+        tag_ids: [],
+      });
+
+      // Netflix earlier months at $15.49
+      pushTx({
+        account_id: "acct-sapphire",
+        external_id: `ext-nflx-${ym}`,
+        posted_date: `${ym}-13`,
+        authorized_date: null,
+        amount_cents: -1549,
+        raw_name: "NETFLIX.COM *STANDARD",
+        merchant_name: "Netflix",
+        category_id: "cat-subs",
+        notes: "",
+        is_pending: false,
+        is_reviewed: true,
+        is_hidden: false,
+        is_transfer: false,
+        transfer_pair_id: null,
+        parent_transaction_id: null,
+        ai_confidence: null,
+        ai_provider_id: null,
+        ai_suggested_category_id: null,
+        user_locked_category: true,
+        tag_ids: [],
+      });
+    }
+
+    // Spotify & iCloud (Subscriptions)
+    pushTx({
+      account_id: "acct-sapphire",
+      external_id: `ext-spot-${ym}`,
+      posted_date: `${ym}-05`,
+      authorized_date: null,
+      amount_cents: -1699,
+      raw_name: "SPOTIFY USA DUO",
+      merchant_name: "Spotify Duo",
+      category_id: "cat-subs",
+      notes: "",
+      is_pending: false,
+      is_reviewed: true,
+      is_hidden: false,
+      is_transfer: false,
+      transfer_pair_id: null,
+      parent_transaction_id: null,
+      ai_confidence: null,
+      ai_provider_id: null,
+      ai_suggested_category_id: null,
+      user_locked_category: true,
+      tag_ids: [],
+    });
+
+    // Groceries (2-3 per month; early-month ones included in Dec)
+    pushTx({
+      account_id: "acct-sapphire",
+      external_id: `ext-groc1-${ym}`,
+      posted_date: `${ym}-04`,
+      authorized_date: null,
+      amount_cents: -(16200 + (mIdx % 4) * 1400),
+      raw_name: "TRADER JOE S #184",
+      merchant_name: "Trader Joe's",
+      category_id: "cat-groceries",
+      notes: "",
+      is_pending: false,
+      is_reviewed: true,
+      is_hidden: false,
+      is_transfer: false,
+      transfer_pair_id: null,
+      parent_transaction_id: null,
+      ai_confidence: null,
+      ai_provider_id: null,
+      ai_suggested_category_id: null,
+      user_locked_category: false,
+      tag_ids: [],
+    });
+    pushTx({
+      account_id: "acct-sapphire",
+      external_id: `ext-groc2-${ym}`,
+      posted_date: `${ym}-10`,
+      authorized_date: null,
+      amount_cents: -(18800 + (mIdx % 3) * 1100),
+      raw_name: "WHOLEFDS MKT #10421",
+      merchant_name: "Whole Foods Market",
+      category_id: "cat-groceries",
+      notes: "",
+      is_pending: false,
+      is_reviewed: true,
+      is_hidden: false,
+      is_transfer: false,
+      transfer_pair_id: null,
+      parent_transaction_id: null,
+      ai_confidence: null,
+      ai_provider_id: null,
+      ai_suggested_category_id: null,
+      user_locked_category: false,
+      tag_ids: [],
+    });
+    if (!isCurrent) {
+      pushTx({
+        account_id: "acct-sapphire",
+        external_id: `ext-groc3-${ym}`,
+        posted_date: `${ym}-21`,
+        authorized_date: null,
+        amount_cents: -(21500 + (mIdx % 5) * 900),
+        raw_name: "COSTCO WHSE #0001",
+        merchant_name: "Costco Wholesale",
+        category_id: "cat-groceries",
+        notes: "",
+        is_pending: false,
+        is_reviewed: true,
+        is_hidden: false,
+        is_transfer: false,
+        transfer_pair_id: null,
+        parent_transaction_id: null,
+        ai_confidence: null,
+        ai_provider_id: null,
+        ai_suggested_category_id: null,
+        user_locked_category: false,
+        tag_ids: [],
+      });
+    }
+
+    // Dining (Dec is noticeably higher via DoorDash + Osteria Mozza to create rich Spend Pulse variance!)
+    pushTx({
+      account_id: "acct-sapphire",
+      external_id: `ext-din1-${ym}`,
+      posted_date: `${ym}-06`,
+      authorized_date: null,
+      amount_cents: isCurrent ? -12800 : -(6800 + (mIdx % 4) * 1200),
+      raw_name: "TST* BALTHAZAR BISTRO",
+      merchant_name: "Balthazar Bistro",
+      category_id: "cat-dining",
+      notes: "",
+      is_pending: false,
+      is_reviewed: true,
+      is_hidden: false,
+      is_transfer: false,
+      transfer_pair_id: null,
+      parent_transaction_id: null,
+      ai_confidence: null,
+      ai_provider_id: null,
+      ai_suggested_category_id: null,
+      user_locked_category: false,
+      tag_ids: ["tag-date"],
+    });
+    pushTx({
+      account_id: "acct-sapphire",
+      external_id: `ext-din2-${ym}`,
+      posted_date: `${ym}-08`,
+      authorized_date: null,
+      amount_cents: isCurrent ? -8950 : -(4400 + (mIdx % 3) * 800),
+      raw_name: "DD *DOORDASH THAI TOM",
+      merchant_name: "DoorDash - Thai Tom",
+      category_id: "cat-dining",
+      notes: "",
+      is_pending: false,
+      is_reviewed: true,
+      is_hidden: false,
+      is_transfer: false,
+      transfer_pair_id: null,
+      parent_transaction_id: null,
+      ai_confidence: null,
+      ai_provider_id: null,
+      ai_suggested_category_id: null,
+      user_locked_category: false,
+      tag_ids: [],
+    });
+    if (!isCurrent) {
+      pushTx({
+        account_id: "acct-sapphire",
+        external_id: `ext-din3-${ym}`,
+        posted_date: `${ym}-22`,
+        authorized_date: null,
+        amount_cents: -(9200 + (mIdx % 4) * 1400),
+        raw_name: "TST* WALRUS CARPENTER",
+        merchant_name: "The Walrus & Carpenter",
+        category_id: "cat-dining",
+        notes: "",
+        is_pending: false,
+        is_reviewed: true,
+        is_hidden: false,
+        is_transfer: false,
+        transfer_pair_id: null,
+        parent_transaction_id: null,
+        ai_confidence: null,
+        ai_provider_id: null,
+        ai_suggested_category_id: null,
+        user_locked_category: false,
+        tag_ids: [],
+      });
+    }
+
+    // Coffee (lower in Dec so we see a green variance-down!)
+    pushTx({
+      account_id: "acct-sapphire",
+      external_id: `ext-cof1-${ym}`,
+      posted_date: `${ym}-07`,
+      authorized_date: null,
+      amount_cents: isCurrent ? -1450 : -(3200 + (mIdx % 3) * 450),
+      raw_name: "SQ *BLUE BOTTLE COFFEE",
+      merchant_name: "Blue Bottle Coffee",
+      category_id: "cat-coffee",
+      notes: "",
+      is_pending: false,
+      is_reviewed: true,
+      is_hidden: false,
+      is_transfer: false,
+      transfer_pair_id: null,
+      parent_transaction_id: null,
+      ai_confidence: null,
+      ai_provider_id: null,
+      ai_suggested_category_id: null,
+      user_locked_category: false,
+      tag_ids: [],
+    });
+    if (!isCurrent) {
+      pushTx({
+        account_id: "acct-sapphire",
+        external_id: `ext-cof2-${ym}`,
+        posted_date: `${ym}-19`,
+        authorized_date: null,
+        amount_cents: -(2900 + (mIdx % 2) * 500),
+        raw_name: "SQ *VICTROLA COFFEE",
+        merchant_name: "Victrola Coffee",
+        category_id: "cat-coffee",
+        notes: "",
+        is_pending: false,
+        is_reviewed: true,
+        is_hidden: false,
+        is_transfer: false,
+        transfer_pair_id: null,
+        parent_transaction_id: null,
+        ai_confidence: null,
+        ai_provider_id: null,
+        ai_suggested_category_id: null,
+        user_locked_category: false,
+        tag_ids: [],
+      });
+    }
+
+    // Transport
+    pushTx({
+      account_id: "acct-sapphire",
+      external_id: `ext-trp1-${ym}`,
+      posted_date: `${ym}-09`,
+      authorized_date: null,
+      amount_cents: -(4800 + (mIdx % 3) * 650),
+      raw_name: "ORCA TRANSIT AUTO-LOAD",
+      merchant_name: "ORCA Transit",
+      category_id: "cat-transport",
+      notes: "",
+      is_pending: false,
+      is_reviewed: true,
+      is_hidden: false,
+      is_transfer: false,
+      transfer_pair_id: null,
+      parent_transaction_id: null,
+      ai_confidence: null,
+      ai_provider_id: null,
+      ai_suggested_category_id: null,
+      user_locked_category: false,
+      tag_ids: [],
+    });
+    if (!isCurrent) {
+      pushTx({
+        account_id: "acct-sapphire",
+        external_id: `ext-trp2-${ym}`,
+        posted_date: `${ym}-24`,
+        authorized_date: null,
+        amount_cents: -(5600 + (mIdx % 4) * 700),
+        raw_name: "SHELL OIL 57442190",
+        merchant_name: "Shell Service Station",
+        category_id: "cat-transport",
+        notes: "",
+        is_pending: false,
+        is_reviewed: true,
+        is_hidden: false,
+        is_transfer: false,
+        transfer_pair_id: null,
+        parent_transaction_id: null,
+        ai_confidence: null,
+        ai_provider_id: null,
+        ai_suggested_category_id: null,
+        user_locked_category: false,
+        tag_ids: [],
+      });
+    }
+
+    // Shopping
+    pushTx({
+      account_id: "acct-sapphire",
+      external_id: `ext-shp1-${ym}`,
+      posted_date: `${ym}-11`,
+      authorized_date: null,
+      amount_cents: isCurrent ? -19400 : -(13500 + (mIdx % 4) * 2800),
+      raw_name: "AMZN MKTP US*2H8K1",
+      merchant_name: "Amazon",
+      category_id: "cat-shopping",
+      notes: "",
+      is_pending: false,
+      is_reviewed: true,
+      is_hidden: false,
+      is_transfer: false,
+      transfer_pair_id: null,
+      parent_transaction_id: null,
+      ai_confidence: null,
+      ai_provider_id: null,
+      ai_suggested_category_id: null,
+      user_locked_category: false,
+      tag_ids: [],
+    });
+
+    // Health (Alex private account)
+    if (!isCurrent) {
+      pushTx({
+        account_id: "acct-alex-card",
+        external_id: `ext-hlth-${ym}`,
+        posted_date: `${ym}-14`,
+        authorized_date: null,
+        amount_cents: -21500,
+        raw_name: "EQUINOX #412 MONTHLY",
+        merchant_name: "Equinox Fitness",
+        category_id: "cat-health",
+        notes: "",
+        is_pending: false,
+        is_reviewed: true,
+        is_hidden: false,
+        is_transfer: false,
+        transfer_pair_id: null,
+        parent_transaction_id: null,
+        ai_confidence: null,
+        ai_provider_id: null,
+        ai_suggested_category_id: null,
+        user_locked_category: true,
+        tag_ids: [],
+      });
+    }
+
+    // Internal Credit Card Transfer pair (excluded from expense/income analytics)
+    const txOutId = makeId("tx", seq++);
+    const txInId = makeId("tx", seq++);
+    pushTx({
+      id: txOutId,
+      account_id: "acct-checking",
+      external_id: `ext-xfer-out-${ym}`,
+      posted_date: `${ym}-12`,
+      authorized_date: null,
+      amount_cents: -240000,
+      raw_name: "CHASE CARD SERV AUTOPAY",
+      merchant_name: "Chase Card Autopay",
+      category_id: "cat-transfer",
+      notes: "Paired internal transfer",
+      is_pending: false,
+      is_reviewed: true,
+      is_hidden: false,
+      is_transfer: true,
+      transfer_pair_id: txInId,
+      parent_transaction_id: null,
+      ai_confidence: null,
+      ai_provider_id: null,
+      ai_suggested_category_id: null,
+      user_locked_category: true,
+      tag_ids: [],
+    });
+    pushTx({
+      id: txInId,
+      account_id: "acct-sapphire",
+      external_id: `ext-xfer-in-${ym}`,
+      posted_date: `${ym}-12`,
+      authorized_date: null,
+      amount_cents: 240000,
+      raw_name: "PAYMENT THANK YOU - WEB",
+      merchant_name: "Chase Card Autopay",
+      category_id: "cat-transfer",
+      notes: "Paired internal transfer",
+      is_pending: false,
+      is_reviewed: true,
+      is_hidden: false,
+      is_transfer: true,
+      transfer_pair_id: txOutId,
+      parent_transaction_id: null,
+      ai_confidence: null,
+      ai_provider_id: null,
+      ai_suggested_category_id: null,
+      user_locked_category: true,
+      tag_ids: [],
+    });
+  });
+
+  const rules: Rule[] = [
+    {
+      id: "rule-1",
+      name: "Blue Bottle -> Coffee & Cafes",
+      priority: 10,
+      is_enabled: true,
+      conditions: { merchant_contains: "Blue Bottle", direction: "outflow" },
+      actions: { set_category_id: "cat-coffee", rename_merchant: "Blue Bottle Coffee", mark_reviewed: true },
+      stop_processing: true,
+      created_at: "2026-01-15T00:00:00Z",
+      updated_at: NOW_ISO,
+    },
+    {
+      id: "rule-2",
+      name: "Whole Foods & Trader Joe's -> Groceries",
+      priority: 20,
+      is_enabled: true,
+      conditions: { merchant_contains: "Whole Foods", direction: "outflow" },
+      actions: { set_category_id: "cat-groceries", mark_reviewed: false },
+      stop_processing: true,
+      created_at: "2026-01-20T00:00:00Z",
+      updated_at: NOW_ISO,
+    },
+    {
+      id: "rule-3",
+      name: "DoorDash -> Dining",
+      priority: 30,
+      is_enabled: true,
+      conditions: { merchant_contains: "DoorDash", direction: "outflow" },
+      actions: { set_category_id: "cat-dining" },
+      stop_processing: true,
+      created_at: "2026-03-04T00:00:00Z",
+      updated_at: NOW_ISO,
+    },
+    {
+      id: "rule-4",
+      name: "Seattle City Light -> Utilities",
+      priority: 40,
+      is_enabled: true,
+      conditions: { merchant_contains: "Seattle City Light", direction: "outflow" },
+      actions: { set_category_id: "cat-utilities", mark_reviewed: true },
+      stop_processing: true,
+      created_at: "2026-04-11T00:00:00Z",
+      updated_at: NOW_ISO,
+    },
+  ];
+
+  const recurring: RecurringSeries[] = [
+    {
+      id: "rec-1",
+      merchant_name: "Rocket Mortgage",
+      category_id: "cat-housing",
+      account_id: "acct-checking",
+      cadence: "monthly",
+      expected_amount_cents: -268000,
+      last_amount_cents: -268000,
+      next_expected_date: "2027-01-01",
+      status: "active",
+      price_change_pct: 0,
+      created_at: "2026-01-01T00:00:00Z",
+      updated_at: NOW_ISO,
+    },
+    {
+      id: "rec-2",
+      merchant_name: "Comcast Xfinity",
+      category_id: "cat-utilities",
+      account_id: "acct-sapphire",
+      cadence: "monthly",
+      expected_amount_cents: -8500,
+      last_amount_cents: -9999,
+      next_expected_date: "2027-01-14",
+      status: "price_hike",
+      price_change_pct: 17.6,
+      created_at: "2026-01-14T00:00:00Z",
+      updated_at: NOW_ISO,
+    },
+    {
+      id: "rec-3",
+      merchant_name: "Netflix",
+      category_id: "cat-subs",
+      account_id: "acct-sapphire",
+      cadence: "monthly",
+      expected_amount_cents: -1549,
+      last_amount_cents: -1799,
+      next_expected_date: "2027-01-13",
+      status: "price_hike",
+      price_change_pct: 16.1,
+      created_at: "2026-01-13T00:00:00Z",
+      updated_at: NOW_ISO,
+    },
+    {
+      id: "rec-4",
+      merchant_name: "Equinox Fitness",
+      category_id: "cat-health",
+      account_id: "acct-alex-card",
+      cadence: "monthly",
+      expected_amount_cents: -21500,
+      last_amount_cents: -21500,
+      next_expected_date: "2027-01-14",
+      status: "active",
+      price_change_pct: 0,
+      created_at: "2026-01-14T00:00:00Z",
+      updated_at: NOW_ISO,
+    },
+    {
+      id: "rec-5",
+      merchant_name: "Spotify Duo",
+      category_id: "cat-subs",
+      account_id: "acct-sapphire",
+      cadence: "monthly",
+      expected_amount_cents: -1699,
+      last_amount_cents: -1699,
+      next_expected_date: "2027-01-05",
+      status: "active",
+      price_change_pct: 0,
+      created_at: "2026-01-05T00:00:00Z",
+      updated_at: NOW_ISO,
+    },
+    {
+      id: "rec-6",
+      merchant_name: "Seattle City Light",
+      category_id: "cat-utilities",
+      account_id: "acct-checking",
+      cadence: "monthly",
+      expected_amount_cents: -13500,
+      last_amount_cents: -13750,
+      next_expected_date: "2027-01-03",
+      status: "active",
+      price_change_pct: 1.9,
+      created_at: "2026-01-03T00:00:00Z",
+      updated_at: NOW_ISO,
+    },
+  ];
+
+  const savedReports: SavedReport[] = [
+    {
+      id: "rep-1",
+      owner_user_id: "user-alex",
+      name: "Q4 Dining & Delivery Breakdown",
+      report_type: "spend_by_category",
+      query_json: JSON.stringify({ categories: ["Dining", "Coffee & Cafes"], months: 3 }),
+      created_at: "2026-10-02T00:00:00Z",
+      updated_at: NOW_ISO,
+    },
+    {
+      id: "rep-2",
+      owner_user_id: "user-alex",
+      name: "12-Month Household Savings Rate",
+      report_type: "cash_flow",
+      query_json: JSON.stringify({ months: 12, include_transfers: false }),
+      created_at: "2026-11-01T00:00:00Z",
+      updated_at: NOW_ISO,
+    },
+  ];
+
+  const networkLog: NetworkLogEntry[] = [
+    {
+      id: "net-001",
+      purpose: "ai_decision",
+      provider_id: "local-clef",
+      method: "POST",
+      host: "127.0.0.1:8090",
+      path: "/v1/decide",
+      status_code: 200,
+      bytes_sent: 412,
+      bytes_received: 286,
+      duration_ms: 14,
+      privacy_scope: "on_this_host",
+      error: null,
+      created_at: "2026-12-16T18:22:10Z",
+    },
+    {
+      id: "net-002",
+      purpose: "ai_insights",
+      provider_id: "lan-ollama",
+      method: "POST",
+      host: "192.168.1.42:11434",
+      path: "/v1/chat/completions",
+      status_code: 200,
+      bytes_sent: 1180,
+      bytes_received: 842,
+      duration_ms: 294,
+      privacy_scope: "on_your_network",
+      error: null,
+      created_at: "2026-12-16T18:10:04Z",
+    },
+    {
+      id: "net-003",
+      purpose: "bank_sync",
+      provider_id: "simplefin",
+      method: "GET",
+      host: "beta-bridge.simplefin.org",
+      path: "/simplefin/accounts",
+      status_code: 200,
+      bytes_sent: 0,
+      bytes_received: 18420,
+      duration_ms: 612,
+      privacy_scope: "external_host",
+      error: null,
+      created_at: "2026-12-16T17:45:00Z",
+    },
+    {
+      id: "net-004",
+      purpose: "bank_sync",
+      provider_id: "teller",
+      method: "GET",
+      host: "api.teller.io",
+      path: "/accounts/acc_1004/transactions",
+      status_code: 200,
+      bytes_sent: 0,
+      bytes_received: 9240,
+      duration_ms: 488,
+      privacy_scope: "external_host",
+      error: null,
+      created_at: "2026-12-16T17:42:00Z",
+    },
+    {
+      id: "net-005",
+      purpose: "ai_insights",
+      provider_id: "byo-openai",
+      method: "POST",
+      host: "api.openai.com",
+      path: "/v1/chat/completions",
+      status_code: null,
+      bytes_sent: 0,
+      bytes_received: 0,
+      duration_ms: 1,
+      privacy_scope: "blocked",
+      error: "Blocked by privacy.local_only_mode = true",
+      created_at: "2026-12-16T16:50:12Z",
+    },
+  ];
+
+  return {
+    currentUserId: "user-alex",
+    localOnlyMode: false,
+    users,
+    connections,
+    accounts,
+    categories,
+    tags,
+    transactions,
+    rules,
+    recurring,
+    savedReports,
+    networkLog,
+    undoStack: [],
+    syncCounter: 0,
+  };
+}
+
+let state: DemoState = buildInitialState();
+
+function visibleAccountIds(): Set<string> {
+  return new Set(
+    state.accounts
+      .filter((a) => a.visibility === "shared" || a.owner_user_id === state.currentUserId)
+      .map((a) => a.id),
+  );
+}
+
+function visibleTransactions(): Transaction[] {
+  const acctIds = visibleAccountIds();
+  return state.transactions
+    .filter((t) => acctIds.has(t.account_id) && !t.is_hidden)
+    .sort((a, b) => b.posted_date.localeCompare(a.posted_date) || b.id.localeCompare(a.id));
+}
+
+function matchesRule(tx: Transaction, rule: Pick<Rule, "conditions">): boolean {
+  const c = rule.conditions;
+  if (c.merchant_contains && !tx.merchant_name.toLowerCase().includes(c.merchant_contains.toLowerCase())) {
+    return false;
+  }
+  if (c.raw_name_contains && !tx.raw_name.toLowerCase().includes(c.raw_name_contains.toLowerCase())) {
+    return false;
+  }
+  if (c.merchant_regex) {
+    try {
+      const re = new RegExp(c.merchant_regex, "i");
+      if (!re.test(tx.merchant_name) && !re.test(tx.raw_name)) return false;
+    } catch {
+      return false;
+    }
+  }
+  if (c.direction === "outflow" && tx.amount_cents >= 0) return false;
+  if (c.direction === "inflow" && tx.amount_cents <= 0) return false;
+  if (c.amount_min_cents != null && Math.abs(tx.amount_cents) < c.amount_min_cents) return false;
+  if (c.amount_max_cents != null && Math.abs(tx.amount_cents) > c.amount_max_cents) return false;
+  if (c.account_ids && c.account_ids.length > 0 && !c.account_ids.includes(tx.account_id)) return false;
+  return true;
+}
+
+function parseSearchQuery(txs: Transaction[], query: string): Transaction[] {
+  const q = query.trim();
+  if (!q) return txs;
+  const tokens = q.split(/\s+/);
+  const catById = new Map(state.categories.map((c) => [c.id, c]));
+  const tagById = new Map(state.tags.map((t) => [t.id, t]));
+  const acctById = new Map(state.accounts.map((a) => [a.id, a]));
+
+  return txs.filter((tx) => {
+    for (const tok of tokens) {
+      const lower = tok.toLowerCase();
+      if (lower === "is:unreviewed") {
+        if (tx.is_reviewed) return false;
+      } else if (lower === "is:reviewed") {
+        if (!tx.is_reviewed) return false;
+      } else if (lower === "is:pending") {
+        if (!tx.is_pending) return false;
+      } else if (lower === "is:transfer") {
+        if (!tx.is_transfer) return false;
+      } else if (lower.startsWith("category:")) {
+        const needle = lower.slice("category:".length);
+        const cat = tx.category_id ? catById.get(tx.category_id) : null;
+        if (!cat || !cat.name.toLowerCase().includes(needle)) return false;
+      } else if (lower.startsWith("account:")) {
+        const needle = lower.slice("account:".length);
+        const acct = acctById.get(tx.account_id);
+        if (!acct || !acct.name.toLowerCase().includes(needle)) return false;
+      } else if (lower.startsWith("tag:")) {
+        const needle = lower.slice("tag:".length);
+        const matched = tx.tag_ids.some((id) => tagById.get(id)?.name.toLowerCase().includes(needle));
+        if (!matched) return false;
+      } else if (lower.startsWith("amount:>")) {
+        const val = Number(lower.slice("amount:>".length));
+        if (!Number.isNaN(val) && Math.abs(tx.amount_cents) <= val * 100) return false;
+      } else if (lower.startsWith("amount:<")) {
+        const val = Number(lower.slice("amount:<".length));
+        if (!Number.isNaN(val) && Math.abs(tx.amount_cents) >= val * 100) return false;
+      } else {
+        const hay = `${tx.merchant_name} ${tx.raw_name} ${tx.notes}`.toLowerCase();
+        if (!hay.includes(lower)) return false;
+      }
+    }
+    return true;
+  });
+}
+
+function logNetwork(entry: Omit<NetworkLogEntry, "id" | "created_at">) {
+  state.networkLog.unshift({
+    id: `net-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+    created_at: new Date().toISOString().replace(/\.\d{3}Z$/, "Z"),
+    ...entry,
+  });
+}
+
+export const demoApi = {
+  reset(): void {
+    state = buildInitialState();
+  },
+
+  async getAuthStatus(): Promise<AuthStatus> {
+    const user = state.users.find((u) => u.id === state.currentUserId) ?? state.users[0];
+    return {
+      setup_required: false,
+      vault_locked: false,
+      demo_mode: true,
+      current_user: user,
+    };
+  },
+
+  async switchDemoUser(userId: string): Promise<User> {
+    const found = state.users.find((u) => u.id === userId) ?? state.users[0];
+    state.currentUserId = found.id;
+    return found;
+  },
+
+  async getHouseholdUsers(): Promise<User[]> {
+    return [...state.users];
+  },
+
+  async addHouseholdUser(input: { email: string; display_name: string; role: "admin" | "member" }): Promise<User> {
+    const u: User = {
+      id: `user-${Date.now()}`,
+      email: input.email,
+      display_name: input.display_name,
+      role: input.role,
+      created_at: NOW_ISO,
+      updated_at: NOW_ISO,
+    };
+    state.users.push(u);
+    return u;
+  },
+
+  async getAccounts(): Promise<Account[]> {
+    const ids = visibleAccountIds();
+    return state.accounts.filter((a) => ids.has(a.id));
+  },
+
+  async updateAccount(id: string, patch: Partial<Pick<Account, "name" | "visibility" | "is_hidden" | "current_balance_cents">>): Promise<Account> {
+    const idx = state.accounts.findIndex((a) => a.id === id);
+    if (idx === -1) throw new Error("Account not found");
+    state.accounts[idx] = { ...state.accounts[idx], ...patch, updated_at: NOW_ISO };
+    return state.accounts[idx];
+  },
+
+  async createManualAccount(input: {
+    name: string;
+    institution_name: string;
+    account_type: Account["account_type"];
+    visibility: Account["visibility"];
+    current_balance_cents: number;
+  }): Promise<Account> {
+    const acct: Account = {
+      id: `acct-${Date.now()}`,
+      connection_id: null,
+      owner_user_id: state.currentUserId,
+      visibility: input.visibility,
+      external_id: null,
+      name: input.name,
+      mask: null,
+      institution_name: input.institution_name,
+      account_type: input.account_type,
+      account_subtype: null,
+      currency: "USD",
+      current_balance_cents: input.current_balance_cents,
+      available_balance_cents: input.current_balance_cents,
+      is_manual: true,
+      is_hidden: false,
+      created_at: NOW_ISO,
+      updated_at: NOW_ISO,
+    };
+    state.accounts.push(acct);
+    return acct;
+  },
+
+  async getNetWorth(months = 12): Promise<NetWorthPoint[]> {
+    const accts = await this.getAccounts();
+    let currentAssets = 0;
+    let currentLiabilities = 0;
+    for (const a of accts) {
+      if (a.current_balance_cents >= 0) currentAssets += a.current_balance_cents;
+      else currentLiabilities += Math.abs(a.current_balance_cents);
+    }
+    const pts: NetWorthPoint[] = [];
+    const labels = [
+      "2026-01", "2026-02", "2026-03", "2026-04", "2026-05", "2026-06",
+      "2026-07", "2026-08", "2026-09", "2026-10", "2026-11", "2026-12",
+    ].slice(-months);
+
+    labels.forEach((ym, i) => {
+      const stepsBack = labels.length - 1 - i;
+      const assets = Math.round(currentAssets - stepsBack * 420000 + Math.sin(i * 1.1) * 180000);
+      const liabilities = Math.round(currentLiabilities + stepsBack * 135000);
+      pts.push({
+        date: `${ym}-01`,
+        assets_cents: assets,
+        liabilities_cents: liabilities,
+        net_worth_cents: assets - liabilities,
+      });
+    });
+    return pts;
+  },
+
+  async getCategories(): Promise<Category[]> {
+    return [...state.categories];
+  },
+
+  async getTags(): Promise<Tag[]> {
+    return [...state.tags];
+  },
+
+  async createTag(name: string, color = "#6cc0f5"): Promise<Tag> {
+    const existing = state.tags.find((t) => t.name.toLowerCase() === name.toLowerCase());
+    if (existing) return existing;
+    const tag: Tag = { id: `tag-${Date.now()}`, name, color };
+    state.tags.push(tag);
+    return tag;
+  },
+
+  async getTransactions(params?: { q?: string; unreviewed_only?: boolean; account_id?: string }): Promise<Transaction[]> {
+    let txs = visibleTransactions();
+    if (params?.unreviewed_only) {
+      txs = txs.filter((t) => !t.is_reviewed);
+    }
+    if (params?.account_id) {
+      txs = txs.filter((t) => t.account_id === params.account_id);
+    }
+    if (params?.q) {
+      txs = parseSearchQuery(txs, params.q);
+    }
+    return txs;
+  },
+
+  async updateTransaction(
+    id: string,
+    patch: Partial<Pick<Transaction, "category_id" | "merchant_name" | "notes" | "is_reviewed" | "is_hidden" | "tag_ids" | "user_locked_category">>,
+  ): Promise<Transaction> {
+    const idx = state.transactions.findIndex((t) => t.id === id);
+    if (idx === -1) throw new Error("Transaction not found");
+    const prev = { ...state.transactions[idx], tag_ids: [...state.transactions[idx].tag_ids] };
+    const next: Transaction = {
+      ...prev,
+      ...patch,
+      user_locked_category: patch.category_id !== undefined ? true : prev.user_locked_category,
+      updated_at: new Date().toISOString(),
+    };
+    state.transactions[idx] = next;
+    state.undoStack.push({
+      description: `Updated ${prev.merchant_name}`,
+      undo: () => {
+        const i = state.transactions.findIndex((t) => t.id === id);
+        if (i !== -1) state.transactions[i] = prev;
+      },
+    });
+    return next;
+  },
+
+  async splitTransaction(id: string, splits: TransactionSplitInput[]): Promise<Transaction[]> {
+    const idx = state.transactions.findIndex((t) => t.id === id);
+    if (idx === -1) throw new Error("Transaction not found");
+    const parent = { ...state.transactions[idx], tag_ids: [...state.transactions[idx].tag_ids] };
+    const children: Transaction[] = splits.map((sp, i) => ({
+      ...parent,
+      id: `${parent.id}-split-${i + 1}`,
+      amount_cents: sp.amount_cents,
+      category_id: sp.category_id,
+      merchant_name: sp.merchant_name?.trim() || `${parent.merchant_name} (Split ${i + 1})`,
+      notes: sp.notes ?? parent.notes,
+      tag_ids: sp.tag_ids,
+      parent_transaction_id: parent.id,
+      is_reviewed: true,
+      user_locked_category: true,
+    }));
+    state.transactions[idx] = { ...parent, is_hidden: true, is_reviewed: true };
+    state.transactions.unshift(...children);
+    state.undoStack.push({
+      description: `Split ${parent.merchant_name}`,
+      undo: () => {
+        const childIds = new Set(children.map((c) => c.id));
+        state.transactions = state.transactions.filter((t) => !childIds.has(t.id));
+        const pIdx = state.transactions.findIndex((t) => t.id === parent.id);
+        if (pIdx !== -1) state.transactions[pIdx] = parent;
+      },
+    });
+    return children;
+  },
+
+  async bulkUpdateTransactions(
+    ids: string[],
+    patch: Partial<Pick<Transaction, "is_reviewed" | "category_id" | "tag_ids">>,
+  ): Promise<number> {
+    const idSet = new Set(ids);
+    const snapshots = state.transactions
+      .filter((t) => idSet.has(t.id))
+      .map((t) => ({ ...t, tag_ids: [...t.tag_ids] }));
+    for (let i = 0; i < state.transactions.length; i++) {
+      const tx = state.transactions[i];
+      if (idSet.has(tx.id)) {
+        state.transactions[i] = {
+          ...tx,
+          ...patch,
+          tag_ids: patch.tag_ids ? Array.from(new Set([...tx.tag_ids, ...patch.tag_ids])) : tx.tag_ids,
+          user_locked_category: patch.category_id !== undefined ? true : tx.user_locked_category,
+        };
+      }
+    }
+    state.undoStack.push({
+      description: `Bulk updated ${snapshots.length} transactions`,
+      undo: () => {
+        const snapMap = new Map(snapshots.map((s) => [s.id, s]));
+        state.transactions = state.transactions.map((t) => snapMap.get(t.id) ?? t);
+      },
+    });
+    return snapshots.length;
+  },
+
+  async undo(): Promise<{ undone: boolean; description?: string }> {
+    const entry = state.undoStack.pop();
+    if (!entry) return { undone: false };
+    entry.undo();
+    return { undone: true, description: entry.description };
+  },
+
+  async getConnections(): Promise<Connection[]> {
+    return [...state.connections];
+  },
+
+  async addConnection(input: { connector_kind: ConnectorKind; display_name: string }): Promise<Connection> {
+    const conn: Connection = {
+      id: `conn-${Date.now()}`,
+      owner_user_id: state.currentUserId,
+      connector_kind: input.connector_kind,
+      display_name: input.display_name,
+      status: "healthy",
+      last_sync_at: new Date().toISOString().replace(/\.\d{3}Z$/, "Z"),
+      last_error: null,
+      cursor_json: null,
+      config_json: "{}",
+      created_at: NOW_ISO,
+      updated_at: NOW_ISO,
+    };
+    state.connections.push(conn);
+    return conn;
+  },
+
+  async syncAllConnections(): Promise<SyncResult> {
+    state.syncCounter += 1;
+    const now = new Date().toISOString().replace(/\.\d{3}Z$/, "Z");
+    if (state.localOnlyMode) {
+      logNetwork({
+        purpose: "bank_sync",
+        provider_id: "simplefin",
+        method: "GET",
+        host: "beta-bridge.simplefin.org",
+        path: "/simplefin/accounts",
+        status_code: null,
+        bytes_sent: 0,
+        bytes_received: 0,
+        duration_ms: 1,
+        privacy_scope: "blocked",
+        error: "Blocked by privacy.local_only_mode = true",
+      });
+      return { added: 0, promoted_pending: 0, updated_accounts: 0 };
+    }
+
+    // Reconnect Plaid if needs_reauth on sync
+    let updatedAccounts = 0;
+    for (const c of state.connections) {
+      c.status = "healthy";
+      c.last_error = null;
+      c.last_sync_at = now;
+      c.updated_at = now;
+      updatedAccounts += 1;
+    }
+
+    // Promote first pending transaction to posted (preserving user category!)
+    let promoted = 0;
+    const pendingTx = state.transactions.find((t) => t.is_pending);
+    if (pendingTx) {
+      pendingTx.is_pending = false;
+      pendingTx.updated_at = now;
+      promoted = 1;
+    }
+
+    // Add 1 realistic new pending transaction
+    const newTx: Transaction = {
+      id: `tx-sync-${state.syncCounter}-${Date.now()}`,
+      account_id: "acct-sapphire",
+      external_id: `ext-sync-${state.syncCounter}`,
+      fingerprint: `fp-sync-${state.syncCounter}`,
+      posted_date: "2026-12-16",
+      authorized_date: "2026-12-16",
+      amount_cents: -(1950 + state.syncCounter * 425),
+      currency: "USD",
+      raw_name: "SQ *PIKE PLACE BAKERY",
+      merchant_name: "Pike Place Bakery",
+      category_id: null,
+      notes: "",
+      is_pending: true,
+      is_reviewed: false,
+      is_hidden: false,
+      is_transfer: false,
+      transfer_pair_id: null,
+      parent_transaction_id: null,
+      ai_confidence: 0.87,
+      ai_provider_id: "local-clef",
+      ai_suggested_category_id: "cat-coffee",
+      ai_scores: { "Coffee & Cafes": 0.87, Dining: 0.09, Groceries: 0.04 },
+      ai_privacy_scope: "on_this_host",
+      ai_latency_ms: 13,
+      user_locked_category: false,
+      tag_ids: [],
+      created_at: now,
+      updated_at: now,
+    };
+    state.transactions.unshift(newTx);
+
+    logNetwork({
+      purpose: "bank_sync",
+      provider_id: "simplefin",
+      method: "GET",
+      host: "beta-bridge.simplefin.org",
+      path: "/simplefin/accounts",
+      status_code: 200,
+      bytes_sent: 0,
+      bytes_received: 14280,
+      duration_ms: 520,
+      privacy_scope: "external_host",
+      error: null,
+    });
+    logNetwork({
+      purpose: "ai_decision",
+      provider_id: "local-clef",
+      method: "POST",
+      host: "127.0.0.1:8090",
+      path: "/v1/decide",
+      status_code: 200,
+      bytes_sent: 398,
+      bytes_received: 274,
+      duration_ms: 13,
+      privacy_scope: "on_this_host",
+      error: null,
+    });
+
+    return { added: 1, promoted_pending: promoted, updated_accounts: updatedAccounts };
+  },
+
+  async getSpendPulse(params: {
+    month?: string;
+    baseline?: BaselineWindow;
+    pace_adjusted?: boolean;
+  }): Promise<SpendPulseReport> {
+    const month = params.month ?? CURRENT_MONTH;
+    const baselineWindow = params.baseline ?? "avg_6m";
+    const paceAdjusted = params.pace_adjusted ?? true;
+    const txs = visibleTransactions().filter((t) => !t.is_transfer && t.amount_cents < 0);
+
+    const monthOrder = [
+      "2026-01", "2026-02", "2026-03", "2026-04", "2026-05", "2026-06",
+      "2026-07", "2026-08", "2026-09", "2026-10", "2026-11", "2026-12",
+    ];
+    const curIdx = Math.max(0, monthOrder.indexOf(month));
+
+    let baselineMonths: string[];
+    if (baselineWindow === "last_month") {
+      baselineMonths = curIdx > 0 ? [monthOrder[curIdx - 1]] : [monthOrder[0]];
+    } else if (baselineWindow === "avg_3m") {
+      baselineMonths = monthOrder.slice(Math.max(0, curIdx - 3), curIdx);
+    } else if (baselineWindow === "same_month_last_year") {
+      // Simulate seasonal baseline using Jan + slight 0.94 factor
+      baselineMonths = ["2026-01"];
+    } else {
+      baselineMonths = monthOrder.slice(Math.max(0, curIdx - 6), curIdx);
+    }
+    if (baselineMonths.length === 0) baselineMonths = [monthOrder[0]];
+
+    const sparkMonths = monthOrder.slice(Math.max(0, curIdx - 5), curIdx + 1);
+    const expenseCategories = state.categories.filter((c) => !c.is_income && !c.is_transfer);
+    const paceFactor = paceAdjusted ? AS_OF_DAY / DAYS_IN_MONTH : 1;
+
+    const rows: SpendPulseRow[] = [];
+    let totalCurrent = 0;
+    let totalBaseline = 0;
+    let totalProjected = 0;
+
+    for (const cat of expenseCategories) {
+      const catTxs = txs.filter(
+        (t) => (t.category_id ?? t.ai_suggested_category_id) === cat.id,
+      );
+      const currentMonthTxs = catTxs.filter((t) => t.posted_date.startsWith(month));
+      const currentCents = currentMonthTxs.reduce((s, t) => s + Math.abs(t.amount_cents), 0);
+
+      let baselineSum = 0;
+      for (const bm of baselineMonths) {
+        const bmTxs = catTxs.filter((t) => {
+          if (!t.posted_date.startsWith(bm)) return false;
+          if (paceAdjusted) {
+            const day = Number(t.posted_date.slice(8, 10));
+            return day <= AS_OF_DAY;
+          }
+          return true;
+        });
+        baselineSum += bmTxs.reduce((s, t) => s + Math.abs(t.amount_cents), 0);
+      }
+
+      let baselineCents = Math.round(baselineSum / baselineMonths.length);
+      if (baselineWindow === "same_month_last_year") {
+        baselineCents = Math.round(baselineCents * 0.94);
+      }
+      if (currentCents === 0 && baselineCents === 0) continue;
+
+      const deltaCents = currentCents - baselineCents;
+      const variancePct = baselineCents > 0 ? Number(((deltaCents / baselineCents) * 100).toFixed(1)) : 0;
+      const projectedCents =
+        cat.id === "cat-housing" || cat.id === "cat-health"
+          ? currentCents
+          : Math.round(currentCents / Math.max(0.25, paceFactor));
+
+      const sparkline = sparkMonths.map((sm) =>
+        catTxs.filter((t) => t.posted_date.startsWith(sm)).reduce((s, t) => s + Math.abs(t.amount_cents), 0),
+      );
+
+      totalCurrent += currentCents;
+      totalBaseline += baselineCents;
+      totalProjected += projectedCents;
+
+      rows.push({
+        category_id: cat.id,
+        category_name: cat.name,
+        group_name: cat.group_name,
+        current_cents: currentCents,
+        baseline_cents: baselineCents,
+        delta_cents: deltaCents,
+        variance_pct: variancePct,
+        projected_month_end_cents: projectedCents,
+        sparkline_6m_cents: sparkline,
+        transaction_count: currentMonthTxs.length,
+      });
+    }
+
+    rows.sort((a, b) => Math.abs(b.delta_cents) - Math.abs(a.delta_cents));
+
+    const totalDelta = totalCurrent - totalBaseline;
+    const totalVariancePct =
+      totalBaseline > 0 ? Number(((totalDelta / totalBaseline) * 100).toFixed(1)) : 0;
+
+    // Merchant-level variance drivers
+    const drivers: VarianceDriver[] = [
+      {
+        merchant_name: "DoorDash (Delivery)",
+        category_id: "cat-dining",
+        category_name: "Dining",
+        current_cents: 26210,
+        baseline_cents: 4800,
+        delta_cents: 21410,
+        current_visits: 3,
+        baseline_avg_visits: 1.0,
+        summary: "3 orders MTD vs 1.0 avg (+$214.10)",
+      },
+      {
+        merchant_name: "Osteria Mozza",
+        category_id: "cat-dining",
+        category_name: "Dining",
+        current_cents: 16450,
+        baseline_cents: 0,
+        delta_cents: 16450,
+        current_visits: 1,
+        baseline_avg_visits: 0,
+        summary: "Anniversary dinner ($164.50)",
+      },
+      {
+        merchant_name: "Comcast Xfinity",
+        category_id: "cat-utilities",
+        category_name: "Utilities",
+        current_cents: 9999,
+        baseline_cents: 8500,
+        delta_cents: 1499,
+        current_visits: 1,
+        baseline_avg_visits: 1.0,
+        summary: "Recurring bill increased +17.6% (+$14.99)",
+      },
+      {
+        merchant_name: "Blue Bottle Coffee",
+        category_id: "cat-coffee",
+        category_name: "Coffee & Cafes",
+        current_cents: 2125,
+        baseline_cents: 3450,
+        delta_cents: -1325,
+        current_visits: 2,
+        baseline_avg_visits: 4.5,
+        summary: "Down 38% vs rolling average (-$13.25)",
+      },
+    ];
+
+    return {
+      month,
+      as_of_day: AS_OF_DAY,
+      days_in_month: DAYS_IN_MONTH,
+      baseline_window: baselineWindow,
+      pace_adjusted: paceAdjusted,
+      total_current_cents: totalCurrent,
+      total_baseline_cents: totalBaseline,
+      total_delta_cents: totalDelta,
+      total_variance_pct: totalVariancePct,
+      total_projected_cents: totalProjected,
+      rows,
+      drivers,
+    };
+  },
+
+  async getCashFlow(month = CURRENT_MONTH): Promise<CashFlowReport> {
+    const txs = visibleTransactions().filter((t) => t.posted_date.startsWith(month) && !t.is_transfer);
+    const catById = new Map(state.categories.map((c) => [c.id, c]));
+
+    const incomeByCat = new Map<string, number>();
+    const expenseByGroup = new Map<string, number>();
+
+    let incomeCents = 0;
+    let expensesCents = 0;
+
+    for (const tx of txs) {
+      const cat = catById.get(tx.category_id ?? tx.ai_suggested_category_id ?? "");
+      if (tx.amount_cents > 0) {
+        incomeCents += tx.amount_cents;
+        const label = cat?.name ?? "Other Income";
+        incomeByCat.set(label, (incomeByCat.get(label) ?? 0) + tx.amount_cents);
+      } else {
+        const abs = Math.abs(tx.amount_cents);
+        expensesCents += abs;
+        const group = cat?.group_name ?? "Uncategorized";
+        expenseByGroup.set(group, (expenseByGroup.get(group) ?? 0) + abs);
+      }
+    }
+
+    const netSavings = Math.max(0, incomeCents - expensesCents);
+    const savingsRate = incomeCents > 0 ? Number(((netSavings / incomeCents) * 100).toFixed(1)) : 0;
+
+    return {
+      month,
+      income_cents: incomeCents,
+      expenses_cents: expensesCents,
+      net_savings_cents: netSavings,
+      savings_rate_pct: savingsRate,
+      income_sources: Array.from(incomeByCat.entries()).map(([label, amount_cents], i) => ({
+        id: `inc-${i}`,
+        label,
+        amount_cents,
+        kind: "income",
+      })),
+      expense_groups: Array.from(expenseByGroup.entries())
+        .sort((a, b) => b[1] - a[1])
+        .map(([label, amount_cents], i) => ({
+          id: `exp-${i}`,
+          label,
+          amount_cents,
+          kind: "expense",
+        })),
+    };
+  },
+
+  async getRules(): Promise<Rule[]> {
+    return [...state.rules].sort((a, b) => a.priority - b.priority);
+  },
+
+  async dryRunRule(rule: Pick<Rule, "conditions" | "actions">): Promise<RuleDryRunResult> {
+    const txs = visibleTransactions();
+    const matched = txs.filter((tx) => matchesRule(tx, rule));
+    const previews: RuleMatchPreview[] = matched.slice(0, 12).map((tx) => ({
+      transaction_id: tx.id,
+      posted_date: tx.posted_date,
+      amount_cents: tx.amount_cents,
+      before_merchant: tx.merchant_name,
+      after_merchant: rule.actions.rename_merchant || tx.merchant_name,
+      before_category_id: tx.category_id,
+      after_category_id: rule.actions.set_category_id ?? tx.category_id,
+    }));
+    return { matched_count: matched.length, previews };
+  },
+
+  async createRule(input: Omit<Rule, "id" | "created_at" | "updated_at">): Promise<Rule> {
+    const r: Rule = {
+      ...input,
+      id: `rule-${Date.now()}`,
+      created_at: NOW_ISO,
+      updated_at: NOW_ISO,
+    };
+    state.rules.push(r);
+    return r;
+  },
+
+  async updateRule(id: string, patch: Partial<Rule>): Promise<Rule> {
+    const idx = state.rules.findIndex((r) => r.id === id);
+    if (idx === -1) throw new Error("Rule not found");
+    state.rules[idx] = { ...state.rules[idx], ...patch, updated_at: NOW_ISO };
+    return state.rules[idx];
+  },
+
+  async deleteRule(id: string): Promise<void> {
+    state.rules = state.rules.filter((r) => r.id !== id);
+  },
+
+  async draftRule(prompt: string): Promise<DraftRuleResponse> {
+    const lower = prompt.toLowerCase();
+    let merchant = "Trader Joe";
+    let categoryId = "cat-groceries";
+    if (lower.includes("coffee") || lower.includes("starbucks") || lower.includes("stumptown")) {
+      merchant = lower.includes("starbucks") ? "Starbucks" : "Stumptown";
+      categoryId = "cat-coffee";
+    } else if (lower.includes("doordash") || lower.includes("uber eats") || lower.includes("dining")) {
+      merchant = "DoorDash";
+      categoryId = "cat-dining";
+    } else if (lower.includes("amazon")) {
+      merchant = "Amazon";
+      categoryId = "cat-shopping";
+    } else if (lower.includes("shell") || lower.includes("gas") || lower.includes("transit")) {
+      merchant = "Shell";
+      categoryId = "cat-transport";
+    }
+
+    const rule: Omit<Rule, "id" | "created_at" | "updated_at"> = {
+      name: `Auto: ${merchant} -> ${state.categories.find((c) => c.id === categoryId)?.name ?? "Category"}`,
+      priority: 50,
+      is_enabled: true,
+      conditions: { merchant_contains: merchant, direction: "outflow" },
+      actions: { set_category_id: categoryId, mark_reviewed: true },
+      stop_processing: true,
+    };
+    const dry_run = await this.dryRunRule(rule);
+    logNetwork({
+      purpose: "ai_insights",
+      provider_id: "lan-ollama",
+      method: "POST",
+      host: "192.168.1.42:11434",
+      path: "/v1/chat/completions",
+      status_code: 200,
+      bytes_sent: 640,
+      bytes_received: 410,
+      duration_ms: 218,
+      privacy_scope: "on_your_network",
+      error: null,
+    });
+    return {
+      rule,
+      dry_run,
+      provider_id: "lan-ollama",
+      privacy_scope: "on_your_network",
+    };
+  },
+
+  async getRecurring(): Promise<RecurringSeries[]> {
+    return [...state.recurring].sort((a, b) => a.next_expected_date.localeCompare(b.next_expected_date));
+  },
+
+  async getSavedReports(): Promise<SavedReport[]> {
+    return [...state.savedReports];
+  },
+
+  async createSavedReport(input: { name: string; report_type: string; query_json: string }): Promise<SavedReport> {
+    const rep: SavedReport = {
+      id: `rep-${Date.now()}`,
+      owner_user_id: state.currentUserId,
+      ...input,
+      created_at: NOW_ISO,
+      updated_at: NOW_ISO,
+    };
+    state.savedReports.unshift(rep);
+    return rep;
+  },
+
+  async deleteSavedReport(id: string): Promise<void> {
+    state.savedReports = state.savedReports.filter((r) => r.id !== id);
+  },
+
+  async getAiStatus(): Promise<AiStatus> {
+    return {
+      local_only_mode: state.localOnlyMode,
+      decision_profile: {
+        id: "local-clef",
+        role: "decision",
+        name: "Local Clef / Jev Decision Model",
+        kind: "jev_compatible",
+        endpoint: "http://127.0.0.1:8090/v1/decide",
+        host: "127.0.0.1:8090",
+        model: "hearth-finance-clf-v1",
+        privacy_scope: "on_this_host",
+        enabled: true,
+        auto_apply_threshold: 0.85,
+      },
+      insights_profile: {
+        id: "lan-ollama",
+        role: "insights",
+        name: "Home Server Ollama (LAN)",
+        kind: "openai_compatible",
+        endpoint: "http://192.168.1.42:11434/v1",
+        host: "192.168.1.42:11434",
+        model: "qwen2.5:14b-instruct",
+        privacy_scope: "on_your_network",
+        enabled: true,
+      },
+      shadow_profile: {
+        id: "byo-openai",
+        role: "insights",
+        name: "Optional BYO Cloud Fallback",
+        kind: "openai_compatible",
+        endpoint: "https://api.openai.com/v1",
+        host: "api.openai.com",
+        model: "gpt-4o-mini",
+        privacy_scope: state.localOnlyMode ? "blocked" : "external_host",
+        enabled: !state.localOnlyMode,
+      },
+    };
+  },
+
+  async testAiDecision(req: DecisionRequest): Promise<DecisionResponse> {
+    logNetwork({
+      purpose: "ai_decision",
+      provider_id: "local-clef",
+      method: "POST",
+      host: "127.0.0.1:8090",
+      path: "/v1/decide",
+      status_code: 200,
+      bytes_sent: 384,
+      bytes_received: 268,
+      duration_ms: 14,
+      privacy_scope: "on_this_host",
+      error: null,
+    });
+    const labels = req.labels.length ? req.labels : ["Coffee & Cafes", "Dining", "Groceries", "Shopping"];
+    return {
+      label: labels[0],
+      confidence: 0.94,
+      scores: {
+        [labels[0]]: 0.94,
+        ...(labels[1] ? { [labels[1]]: 0.04 } : {}),
+        ...(labels[2] ? { [labels[2]]: 0.02 } : {}),
+      },
+      latency_ms: 14,
+      provider_id: "local-clef",
+      privacy_scope: "on_this_host",
+      leaves_device: false,
+    };
+  },
+
+  async askHearth(question: string): Promise<InsightsAnswer> {
+    const q = question.toLowerCase();
+    const txs = visibleTransactions().filter((t) => !t.is_transfer && t.posted_date.startsWith(CURRENT_MONTH));
+    let matched = txs.filter((t) => t.amount_cents < 0);
+    let categoryNames: string[] = [];
+
+    if (q.includes("dining") || q.includes("restaurant") || q.includes("doordash")) {
+      categoryNames = ["Dining"];
+      matched = matched.filter((t) => (t.category_id ?? t.ai_suggested_category_id) === "cat-dining");
+    } else if (q.includes("grocer")) {
+      categoryNames = ["Groceries"];
+      matched = matched.filter((t) => (t.category_id ?? t.ai_suggested_category_id) === "cat-groceries");
+    } else if (q.includes("coffee")) {
+      categoryNames = ["Coffee & Cafes"];
+      matched = matched.filter((t) => (t.category_id ?? t.ai_suggested_category_id) === "cat-coffee");
+    } else if (q.includes("sub") || q.includes("bill") || q.includes("hike")) {
+      categoryNames = ["Subscriptions", "Utilities"];
+      matched = matched.filter((t) =>
+        ["cat-subs", "cat-utilities"].includes(t.category_id ?? t.ai_suggested_category_id ?? ""),
+      );
+    }
+
+    const total = matched.reduce((s, t) => s + Math.abs(t.amount_cents), 0);
+    const fmt = (c: number) => `$${(c / 100).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+    const label = categoryNames.length ? categoryNames.join(" & ") : "total household spending";
+
+    logNetwork({
+      purpose: "ai_insights",
+      provider_id: "lan-ollama",
+      method: "POST",
+      host: "192.168.1.42:11434",
+      path: "/v1/chat/completions",
+      status_code: 200,
+      bytes_sent: 920,
+      bytes_received: 615,
+      duration_ms: 268,
+      privacy_scope: "on_your_network",
+      error: null,
+    });
+
+    return {
+      answer: `In December 2026 (MTD), ${label} totaled ${fmt(total)} across ${matched.length} transactions. Top contributor: ${matched[0]?.merchant_name ?? "N/A"} (${matched[0] ? fmt(Math.abs(matched[0].amount_cents)) : "$0.00"}).`,
+      query_spec: {
+        metric: "spend_by_category",
+        start_date: "2026-12-01",
+        end_date: "2026-12-31",
+        category_names: categoryNames,
+        merchant_contains: null,
+        include_transfers: false,
+        limit: 10,
+      },
+      citations: matched.slice(0, 5).map((t) => ({
+        transaction_id: t.id,
+        merchant_name: t.merchant_name,
+        posted_date: t.posted_date,
+        amount_cents: t.amount_cents,
+      })),
+      provider_id: "lan-ollama",
+      privacy_scope: "on_your_network",
+      latency_ms: 268,
+    };
+  },
+
+  async getNetworkLog(scopeFilter?: PrivacyScope | "all"): Promise<NetworkLogEntry[]> {
+    if (!scopeFilter || scopeFilter === "all") return [...state.networkLog];
+    return state.networkLog.filter((n) => n.privacy_scope === scopeFilter);
+  },
+
+  async setLocalOnlyMode(enabled: boolean): Promise<{ local_only_mode: boolean }> {
+    state.localOnlyMode = enabled;
+    if (enabled) {
+      logNetwork({
+        purpose: "health_check",
+        provider_id: "byo-openai",
+        method: "GET",
+        host: "api.openai.com",
+        path: "/v1/models",
+        status_code: null,
+        bytes_sent: 0,
+        bytes_received: 0,
+        duration_ms: 0,
+        privacy_scope: "blocked",
+        error: "Blocked by privacy.local_only_mode = true",
+      });
+    }
+    return { local_only_mode: state.localOnlyMode };
+  },
+
+  async previewImport(content: string, format: ImportPreviewResponse["format"] = "monarch_csv"): Promise<ImportPreviewResponse> {
+    const lines = content
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .filter(Boolean);
+    const dataLines = lines.length > 1 && lines[0].toLowerCase().includes("date") ? lines.slice(1) : lines;
+    const existingCats = new Set(state.categories.map((c) => c.name.toLowerCase()));
+    const missingCats = new Set<string>();
+
+    const rows: ImportPreviewRow[] = dataLines.map((line, i) => {
+      const cols = line.split(",").map((s) => s.trim());
+      const posted_date = cols[0] || "2026-12-10";
+      const merchant_name = cols[1] || "Imported Merchant";
+      const category_name = cols[2] || "Shopping";
+      const account_name = cols[3] || "Household Sapphire Reserve";
+      const amountFloat = Number(cols[6] ?? cols[2] ?? "-10.00");
+      const amount_cents = Number.isNaN(amountFloat) ? -1000 : Math.round(amountFloat * 100);
+      const tags = cols[7] ? cols[7].split(";").map((t) => t.trim()).filter(Boolean) : [];
+
+      if (!existingCats.has(category_name.toLowerCase())) {
+        missingCats.add(category_name);
+      }
+
+      // Duplicate check against existing transactions (date within ±2 days, same amount & merchant prefix)
+      const isDup = state.transactions.some(
+        (t) =>
+          t.amount_cents === amount_cents &&
+          t.merchant_name.toLowerCase().includes(merchant_name.toLowerCase().slice(0, 8)) &&
+          Math.abs(Date.parse(t.posted_date) - Date.parse(posted_date)) <= 3 * 86400 * 1000,
+      );
+
+      return {
+        row_index: i + 1,
+        posted_date,
+        merchant_name,
+        category_name,
+        account_name,
+        amount_cents,
+        tags,
+        status: isDup ? "duplicate" : "new",
+        reason: isDup ? "Matches existing ledger fingerprint" : undefined,
+      };
+    });
+
+    return {
+      format,
+      total_rows: rows.length,
+      new_rows: rows.filter((r) => r.status === "new").length,
+      duplicate_rows: rows.filter((r) => r.status === "duplicate").length,
+      missing_categories: Array.from(missingCats),
+      rows,
+    };
+  },
+
+  async commitImport(preview: ImportPreviewResponse): Promise<ImportCommitResponse> {
+    const toImport = preview.rows.filter((r) => r.status === "new");
+    const createdCats: string[] = [];
+    for (const catName of preview.missing_categories) {
+      const id = `cat-imp-${Date.now()}-${createdCats.length}`;
+      state.categories.push({
+        id,
+        group_name: "Imported",
+        name: catName,
+        icon: "tag",
+        color: "#7b889e",
+        is_income: false,
+        is_transfer: false,
+        is_system: false,
+        sort_order: 80,
+      });
+      createdCats.push(catName);
+    }
+
+    const catByName = new Map(state.categories.map((c) => [c.name.toLowerCase(), c.id]));
+    const acctByName = new Map(state.accounts.map((a) => [a.name.toLowerCase(), a.id]));
+
+    for (const row of toImport) {
+      state.transactions.unshift({
+        id: `tx-imp-${Date.now()}-${row.row_index}`,
+        account_id: acctByName.get(row.account_name.toLowerCase()) ?? "acct-sapphire",
+        external_id: null,
+        fingerprint: `fp-imp-${row.posted_date}-${row.amount_cents}-${row.row_index}`,
+        posted_date: row.posted_date,
+        authorized_date: null,
+        amount_cents: row.amount_cents,
+        currency: "USD",
+        raw_name: row.merchant_name.toUpperCase(),
+        merchant_name: row.merchant_name,
+        category_id: catByName.get(row.category_name.toLowerCase()) ?? null,
+        notes: "Imported via Monarch Money Migration Wizard",
+        is_pending: false,
+        is_reviewed: true,
+        is_hidden: false,
+        is_transfer: false,
+        transfer_pair_id: null,
+        parent_transaction_id: null,
+        ai_confidence: null,
+        ai_provider_id: null,
+        ai_suggested_category_id: null,
+        user_locked_category: true,
+        tag_ids: [],
+        created_at: NOW_ISO,
+        updated_at: NOW_ISO,
+      });
+    }
+
+    return {
+      imported_count: toImport.length,
+      skipped_duplicates: preview.duplicate_rows,
+      created_categories: createdCats,
+    };
+  },
+};
