@@ -1,0 +1,70 @@
+# Hearth Finance — Example Configuration (`config.toml`)
+#
+# Strict schema (`#[serde(deny_unknown_fields)]`): unknown keys and plaintext secrets
+# (such as `api_key`, `password`, `token`, `secret`, `access_url`) are rejected at startup.
+# Credentials live exclusively in the envelope-encrypted SQLCipher vault and are referenced
+# here only by vault key name (`secret_key_name`).
+#
+# Environment variables (`HEARTH_HOST`, `HEARTH_PORT`, `HEARTH_DB_PATH`, `HEARTH_DEMO_MODE`,
+# `HEARTH_LOCAL_ONLY`, `HEARTH_COOKIE_SECURE`, `HEARTH_PUBLIC_URL`) override matching settings.
+
+[server]
+host = "0.0.0.0"
+port = 8080
+# Set when serving behind an HTTPS reverse proxy (e.g. Tailscale Serve or Caddy):
+# public_url = "https://hearth.your-tailnet.ts.net"
+demo_mode = false
+cookie_secure = false
+session_ttl_hours = 336
+
+[database]
+path = "/data/hearth.db"
+
+[privacy]
+# When true, blocks any outbound HTTP request targeting an external_host.
+local_only_mode = false
+redact_logs = true
+
+[sync]
+enabled = true
+interval_minutes = 360
+lookback_days = 30
+
+[ai.decision]
+# Modes: "off", "jev", "jev_compatible", "logprob", "fallback", "compare"
+mode = "off"
+auto_apply_threshold = 0.85
+timeout_ms = 8000
+
+# Optional primary decision endpoint (e.g., local Clef / Ollama / llama.cpp on host):
+# [ai.decision.primary]
+# provider_id = "local-clef"
+# kind = "jev_compatible"
+# endpoint = "http://host.docker.internal:8787/v1/decide"
+# model = "clef-finance-v1"
+# secret_key_name = "ai.decision.primary.api_key"
+
+# Optional fallback endpoint when `mode = "fallback"`:
+# [ai.decision.fallback]
+# provider_id = "fallback-logprob"
+# kind = "logprob"
+# endpoint = "http://host.docker.internal:11434/v1"
+# model = "qwen2.5:7b-instruct"
+# secret_key_name = "ai.decision.fallback.api_key"
+
+# Optional shadow endpoint when `mode = "compare"`:
+# [ai.decision.shadow]
+# provider_id = "shadow-local"
+# kind = "jev_compatible"
+# endpoint = "http://host.docker.internal:8788/v1/decide"
+# model = "clef-finance-v2"
+
+[ai.insights]
+enabled = false
+provider_id = "local-ollama"
+# In Docker Compose, `host.docker.internal` reaches the host and is logged as `on_this_host`.
+endpoint = "http://host.docker.internal:11434/v1"
+model = "qwen2.5:7b-instruct"
+# Optional vault key reference if using an authenticated endpoint (never the secret itself):
+# secret_key_name = "ai.insights.api_key"
+timeout_ms = 30000
