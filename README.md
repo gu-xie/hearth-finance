@@ -159,6 +159,8 @@ Supported `bump` inputs are `auto` (publishes the current `Cargo.toml` version i
 - [CHANGELOG.md](./CHANGELOG.md) — Versioned release notes and shipped capabilities.
 - [CONTRACTS.md](./CONTRACTS.md) — Security invariants, SQLCipher schema, Rust/TypeScript wire types, `DecisionRequest`/`DecisionResponse` JSON contract, and HTTP/SSE API specification.
 - [docs/IMPLEMENTATION_PLAN.md](./docs/IMPLEMENTATION_PLAN.md) — End-to-end architecture, crate breakdown, mock/demo strategy, and milestone plan.
+- [docs/SAAS_ARCHITECTURE_PLAN.md](./docs/SAAS_ARCHITECTURE_PLAN.md) — Privacy Vault (BYOV) & Micro-SaaS (`hearthmoney.app`) architecture spec, design decisions, security invariants, and delivered Phase 1 & Phase 2 PR status.
+- [docs/CLOUDFLARE_DEPLOY.md](./docs/CLOUDFLARE_DEPLOY.md) — Step-by-step Cloudflare Workers, Durable Objects, Neon Postgres/Hyperdrive, Google OAuth, and Phase 2 deployment runbook.
 - [docs/DESIGN_SYSTEM.md](./docs/DESIGN_SYSTEM.md) — Visual direction, embedded high-resolution mockups, color/typography tokens, `PrivacyBadge` & Spend Pulse variance contracts, and keyboard shortcuts.
 - [docs/BRAND_IDENTITY.md](./docs/BRAND_IDENTITY.md) — Sibling brand architecture (Hearth Mail ↔ Hearth Money), logo concept explorations & selection rationale, construction grid, colorways, and production icon/favicon asset manifest.
 - [docs/WALKTHROUGH.md](./docs/WALKTHROUGH.md) — End-to-end verification report, test/E2E audit results, and Mac Mini / Tailscale deployment runbook.
@@ -181,6 +183,7 @@ Supported `bump` inputs are `auto` (publishes the current `Cargo.toml` version i
 | **#4** (Phase 3) | Rules engine, Spend Pulse variance analytics, recurring/transfers, `crates/classify` Decision Models, `crates/insights` Q&A | Complete |
 | **#5** (Phase 4) | React 19 + TypeScript SPA implementing the Hearth Design System (Dashboard, Triage, Spend Pulse, Accounts, Rules, Reports, Recurring, Import, Privacy/AI Settings) | Complete |
 | **#6** (Phase 5) | Multi-stage `Dockerfile`, `docker-compose.yml`, `./scripts/demo.sh`, GitHub Actions CI, and full end-to-end browser verification | Complete ([walkthrough](./docs/WALKTHROUGH.md)) |
+| **#35–#54** (SaaS Phase 1 & 2) | **Hearth Money** rename, Cloudflare Worker + `VaultRelayDO`, Google OAuth allowlist/waitlist, 14-day trial & Admin Console, `hearth-vault` agent, landing/legal/vault UX, Postgres `FORCE RLS` schema + HKDF + SSRF guard, Stripe + Resend, and Managed Plaid Link | Complete ([spec](./docs/SAAS_ARCHITECTURE_PLAN.md)) |
 
 ---
 
