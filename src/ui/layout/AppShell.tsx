@@ -50,7 +50,9 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
     unreviewedCount,
     switchUser,
     simulateSync,
+    simulateFlaky,
     resetDemo,
+    logout,
     toasts,
     dismissToast,
     performUndo,
@@ -63,6 +65,7 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [cmdQuery, setCmdQuery] = useState("");
   const [syncing, setSyncing] = useState(false);
+  const [flaking, setFlaking] = useState(false);
 
   const meta = ROUTE_TITLES[route];
 
@@ -72,6 +75,15 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
       await simulateSync();
     } finally {
       setSyncing(false);
+    }
+  };
+
+  const handleFlaky = async () => {
+    setFlaking(true);
+    try {
+      await simulateFlaky();
+    } finally {
+      setFlaking(false);
     }
   };
 
@@ -150,6 +162,15 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
               <Icon name="refresh" size={12} />
               {syncing ? "Syncing..." : "Simulate Sync"}
             </button>
+            <button
+              type="button"
+              className="btn btn-sm"
+              onClick={() => void handleFlaky()}
+              disabled={flaking}
+            >
+              <Icon name="alert" size={12} />
+              {flaking ? "Injecting Fault..." : "Simulate Flaky"}
+            </button>
             <button type="button" className="btn btn-sm btn-ghost" onClick={() => void resetDemo()}>
               Reset Demo
             </button>
@@ -210,11 +231,11 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
             <div className="user-chip">
               <div style={{ display: "flex", alignItems: "center", gap: 8, minWidth: 0 }}>
                 <span className="user-avatar">
-                  {currentUser?.display_name?.slice(0, 1) ?? "A"}
+                  {currentUser?.display_name?.slice(0, 1) ?? "?"}
                 </span>
                 <div style={{ minWidth: 0 }}>
                   <div style={{ fontWeight: 500, fontSize: 12, color: "var(--text-primary)" }}>
-                    {currentUser?.display_name ?? "Alex Chen"}
+                    {currentUser?.display_name ?? "Signed In"}
                   </div>
                   <div style={{ fontSize: 11, color: "var(--text-muted)" }}>
                     {currentUser?.role === "admin" ? "Household Admin" : "Household Member"}
@@ -225,6 +246,17 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
                 Read-Only
               </span>
             </div>
+            {!demoMode && currentUser && (
+              <button
+                type="button"
+                className="btn btn-sm btn-ghost"
+                style={{ width: "100%", justifyContent: "flex-start" }}
+                onClick={() => void logout()}
+              >
+                <Icon name="lock" size={12} />
+                <span>Sign Out</span>
+              </button>
+            )}
           </div>
         </aside>
 

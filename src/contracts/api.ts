@@ -14,6 +14,7 @@ import type {
   ImportCommitResponse,
   ImportPreviewResponse,
   InsightsAnswer,
+  MockConnectorMode,
   NetworkLogEntry,
   NetWorthPoint,
   PrivacyScope,
@@ -26,14 +27,36 @@ import type {
   Tag,
   Transaction,
   TransactionSplitInput,
+  UpdateAiConfig,
   User,
+  UserRole,
 } from "./types";
 
 const API_BASE = "/api/v1";
 
+const DEFAULT_SSE_EVENTS = [
+  "sync_completed",
+  "sync_error",
+  "transaction_updated",
+  "import_completed",
+  "demo_reset",
+  "connection_health",
+  "privacy_updated",
+] as const;
+
 let forceDemoMode =
   typeof import.meta !== "undefined" &&
   (import.meta.env?.VITE_DEMO_MODE === "1" || import.meta.env?.MODE === "test");
+
+export class ApiError extends Error {
+  status: number;
+
+  constructor(status: number, message: string) {
+    super(message);
+    this.name = "ApiError";
+    this.status = status;
+  }
+}
 
 export function isUsingDemoAdapter(): boolean {
   return forceDemoMode;
@@ -41,6 +64,40 @@ export function isUsingDemoAdapter(): boolean {
 
 export function setDemoAdapterMode(enabled: boolean): void {
   forceDemoMode = enabled;
+}
+
+async function parseErrorMessage(res: Response): Promise<string> {
+  let message = `HTTP ${res.status}: ${res.statusText || "Request failed"}`;
+  try {
+    if (typeof res.text === "function") {
+      const text = await res.text();
+      if (text) {
+        try {
+          const parsed = JSON.parse(text) as { error?: unknown; message?: unknown };
+          if (typeof parsed?.error === "string" && parsed.error.trim()) {
+            return parsed.error;
+          }
+          if (typeof parsed?.message === "string" && parsed.message.trim()) {
+            return parsed.message;
+          }
+        } catch {
+          return text;
+        }
+        return text;
+      }
+    } else if (typeof res.json === "function") {
+      const parsed = (await res.json()) as { error?: unknown; message?: unknown };
+      if (typeof parsed?.error === "string" && parsed.error.trim()) {
+        return parsed.error;
+      }
+      if (typeof parsed?.message === "string" && parsed.message.trim()) {
+        return parsed.message;
+      }
+    }
+  } catch {
+    // Keep default status message
+  }
+  return message;
 }
 
 async function fetchJson<T>(path: string, init?: RequestInit): Promise<T> {
@@ -53,7 +110,11 @@ async function fetchJson<T>(path: string, init?: RequestInit): Promise<T> {
     ...init,
   });
   if (!res.ok) {
-    throw new Error(`HTTP ${res.status}: ${res.statusText}`);
+    const message = await parseErrorMessage(res);
+    throw new ApiError(res.status, message);
+  }
+  if (res.status === 204) {
+    return undefined as T;
   }
   return (await res.json()) as T;
 }
@@ -63,17 +124,32 @@ async function withFallback<T>(
   fallback: () => Promise<T>,
 ): Promise<T> {
   if (forceDemoMode) return fallback();
-  try {
-    return await remote();
-  } catch {
-    forceDemoMode = true;
-    return fallback();
-  }
+  return remote();
 }
 
 export const api = {
   getAuthStatus: (): Promise<AuthStatus> =>
     withFallback(() => fetchJson<AuthStatus>("/auth/status"), () => demoApi.getAuthStatus()),
+
+  setupAdmin: (input: { email: string; display_name: string; password: string }): Promise<User> =>
+    withFallback(
+      () => fetchJson<User>("/auth/setup", { method: "POST", body: JSON.stringify(input) }),
+      () => demoApi.setupAdmin(input),
+    ),
+
+  login: (input: { email: string; password: string }): Promise<User> =>
+    withFallback(
+      () => fetchJson<User>("/auth/login", { method: "POST", body: JSON.stringify(input) }),
+      () => demoApi.login(input),
+    ),
+
+  logout: (): Promise<void> =>
+    withFallback(
+      async () => {
+        await fetchJson("/auth/logout", { method: "POST" });
+      },
+      () => demoApi.logout(),
+    ),
 
   switchDemoUser: (userId: string): Promise<User> =>
     withFallback(
@@ -91,10 +167,28 @@ export const api = {
       },
     ),
 
+  simulateFlakyConnection: (input?: {
+    connection_id?: string;
+    mode?: MockConnectorMode;
+  }): Promise<Connection> =>
+    withFallback(
+      () =>
+        fetchJson<Connection>("/demo/simulate-flaky", {
+          method: "POST",
+          body: JSON.stringify(input ?? {}),
+        }),
+      () => demoApi.simulateFlakyConnection(input),
+    ),
+
   getHouseholdUsers: (): Promise<User[]> =>
     withFallback(() => fetchJson<User[]>("/household/users"), () => demoApi.getHouseholdUsers()),
 
-  addHouseholdUser: (input: { email: string; display_name: string; role: "admin" | "member" }): Promise<User> =>
+  addHouseholdUser: (input: {
+    email: string;
+    display_name: string;
+    role: UserRole;
+    password?: string;
+  }): Promise<User> =>
     withFallback(
       () => fetchJson<User>("/household/users", { method: "POST", body: JSON.stringify(input) }),
       () => demoApi.addHouseholdUser(input),
@@ -187,7 +281,12 @@ export const api = {
   getConnections: (): Promise<Connection[]> =>
     withFallback(() => fetchJson<Connection[]>("/connections"), () => demoApi.getConnections()),
 
-  addConnection: (input: { connector_kind: ConnectorKind; display_name: string; credentials?: Record<string, string> }): Promise<Connection> =>
+  addConnection: (input: {
+    connector_kind: ConnectorKind;
+    display_name: string;
+    credentials?: Record<string, string>;
+    config?: Record<string, unknown>;
+  }): Promise<Connection> =>
     withFallback(
       () => fetchJson<Connection>("/connections", { method: "POST", body: JSON.stringify(input) }),
       () => demoApi.addConnection(input),
@@ -278,6 +377,12 @@ export const api = {
   getAiStatus: (): Promise<AiStatus> =>
     withFallback(() => fetchJson<AiStatus>("/ai/status"), () => demoApi.getAiStatus()),
 
+  updateAiConfig: (input: UpdateAiConfig): Promise<AiStatus> =>
+    withFallback(
+      () => fetchJson<AiStatus>("/ai/config", { method: "PATCH", body: JSON.stringify(input) }),
+      () => demoApi.updateAiConfig(input),
+    ),
+
   testAiDecision: (req: DecisionRequest): Promise<DecisionResponse> =>
     withFallback(
       () => fetchJson<DecisionResponse>("/ai/test-decision", { method: "POST", body: JSON.stringify(req) }),
@@ -313,4 +418,41 @@ export const api = {
       () => fetchJson<ImportCommitResponse>("/import/commit", { method: "POST", body: JSON.stringify(preview) }),
       () => demoApi.commitImport(preview),
     ),
+
+  getExportJsonUrl: (): string => `${API_BASE}/export/json`,
+
+  getExportCsvUrl: (): string => `${API_BASE}/export/csv`,
+
+  subscribeEvents: (
+    onEvent: (eventName: string, data: unknown) => void,
+    events: readonly string[] = DEFAULT_SSE_EVENTS,
+  ): (() => void) => {
+    if (forceDemoMode || typeof EventSource === "undefined") {
+      return () => {};
+    }
+    const source = new EventSource(`${API_BASE}/events`, { withCredentials: true });
+    const listeners = new Map<string, EventListener>();
+    for (const evt of events) {
+      const handler: EventListener = (e) => {
+        const msg = e as MessageEvent<string>;
+        let parsed: unknown = msg.data;
+        if (typeof msg.data === "string" && msg.data.length > 0) {
+          try {
+            parsed = JSON.parse(msg.data);
+          } catch {
+            parsed = msg.data;
+          }
+        }
+        onEvent(evt, parsed);
+      };
+      source.addEventListener(evt, handler);
+      listeners.set(evt, handler);
+    }
+    return () => {
+      for (const [evt, handler] of listeners) {
+        source.removeEventListener(evt, handler);
+      }
+      source.close();
+    };
+  },
 };

@@ -2,6 +2,7 @@ import React, { useEffect, useState } from "react";
 import { api } from "../../contracts/api";
 import type { Category, RecurringSeries } from "../../contracts/types";
 import { useApp } from "../../state/AppContext";
+import { formatYearMonth, getCurrentYearMonth } from "../../utils/date";
 import { MoneyCell } from "../shared/MoneyCell";
 import { VariancePill } from "../shared/VariancePill";
 
@@ -27,6 +28,7 @@ export const RecurringPage: React.FC = () => {
   const catById = new Map(categories.map((c) => [c.id, c]));
   const totalMonthly = series.reduce((s, r) => s + Math.abs(r.last_amount_cents), 0);
   const priceHikes = series.filter((r) => r.status === "price_hike");
+  const calendarMonth = series[0]?.next_expected_date.slice(0, 7) || getCurrentYearMonth();
 
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
@@ -66,7 +68,7 @@ export const RecurringPage: React.FC = () => {
       {/* Upcoming Bills Calendar Strip */}
       <div className="card">
         <div className="card-header">
-          <h2 className="card-title">Upcoming Bills Calendar (Jan 2027)</h2>
+          <h2 className="card-title">Upcoming Bills Calendar ({formatYearMonth(calendarMonth, "short")})</h2>
           <span className="section-label">Predicted from transaction cadence</span>
         </div>
         <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(175px, 1fr))", gap: 10 }}>

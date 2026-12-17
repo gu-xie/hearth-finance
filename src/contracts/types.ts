@@ -365,6 +365,34 @@ export interface InsightsAnswer {
   latency_ms: number;
 }
 
+export type DecisionRouterMode =
+  | "off"
+  | "jev"
+  | "jev_compatible"
+  | "logprob"
+  | "fallback"
+  | "compare";
+
+export interface UpdateAiConfig {
+  decision_mode?: DecisionRouterMode;
+  decision_endpoint?: string;
+  decision_model?: string;
+  decision_provider_id?: string;
+  decision_api_key?: string;
+  auto_apply_threshold?: number;
+  insights_enabled?: boolean;
+  insights_endpoint?: string;
+  insights_model?: string;
+  insights_provider_id?: string;
+  insights_api_key?: string;
+}
+
+export type MockConnectorMode =
+  | "healthy"
+  | "needs_reauth"
+  | "rate_limited"
+  | "error";
+
 export interface AiProviderProfile {
   id: string;
   role: "decision" | "insights";
