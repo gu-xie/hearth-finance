@@ -340,6 +340,49 @@ a {
   }
 }
 
+@media (max-width: 760px) {
+  .topbar {
+    padding: 0 10px;
+    gap: 6px;
+  }
+
+  .topbar-left {
+    flex: 1;
+    gap: 6px;
+  }
+
+  .topbar-title {
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .topbar-subtitle {
+    display: none;
+  }
+
+  .topbar-right {
+    flex-shrink: 0;
+    gap: 4px;
+  }
+
+  .topbar-right .kbd {
+    display: none;
+  }
+
+  .topbar-right .btn-sm > span {
+    display: none;
+  }
+
+  .card-header {
+    flex-wrap: wrap;
+  }
+
+  .segmented {
+    flex-wrap: wrap;
+    max-width: 100%;
+  }
+}
+
 /* ============================================================================
  * Cards, Panels, Buttons & Inputs
  * ============================================================================ */
@@ -350,6 +393,7 @@ a {
   border-radius: var(--radius-lg);
   box-shadow: var(--specular-top);
   padding: 16px;
+  min-width: 0;
 }
 
 .card-compact {
@@ -688,7 +732,7 @@ a {
 
 @media (max-width: 1120px) {
   .grid-main-aside {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
   }
   .grid-4 {
     grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -699,7 +743,7 @@ a {
   .grid-2,
   .grid-3,
   .grid-4 {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
   }
 }
 
