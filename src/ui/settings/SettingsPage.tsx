@@ -35,7 +35,17 @@ function normalizeDecisionMode(profile: AiProviderProfile): DecisionRouterMode {
 }
 
 export const SettingsPage: React.FC = () => {
-  const { currentUser, refreshTick, triggerRefresh, pushToast } = useApp();
+  const {
+    currentUser,
+    demoMode,
+    sandboxStatus,
+    sandboxBusy,
+    loadSampleData,
+    clearSampleData,
+    refreshTick,
+    triggerRefresh,
+    pushToast,
+  } = useApp();
   const isAdmin = currentUser?.role === "admin";
 
   const [users, setUsers] = useState<User[]>([]);
@@ -225,11 +235,13 @@ export const SettingsPage: React.FC = () => {
     }
   };
 
+  const localOnlyOn = Boolean(aiStatus?.local_only_mode);
+
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
-      {/* Local-Only Mode & Privacy Hard Rules */}
+      {/* Local-Only Mode & Privacy Hard Rules (True Pill Switch) */}
       <div className="card">
-        <div className="card-header" style={{ marginBottom: 6 }}>
+        <div className="card-header" style={{ marginBottom: 4 }}>
           <div>
             <h2 className="card-title">Local-Only Privacy Guard</h2>
             <div style={{ fontSize: 12, color: "var(--text-muted)", marginTop: 2 }}>
@@ -237,21 +249,31 @@ export const SettingsPage: React.FC = () => {
               server and logged below.
             </div>
           </div>
-          <button
-            type="button"
-            className={`btn ${aiStatus?.local_only_mode ? "btn-primary" : ""}`}
-            onClick={() => void handleToggleLocalOnly()}
-            aria-pressed={Boolean(aiStatus?.local_only_mode)}
-            disabled={!isAdmin}
-            title={isAdmin ? undefined : "Household admin role required"}
-          >
-            <Icon name="lock" size={13} />
-            {aiStatus?.local_only_mode ? "Local-Only Mode: ON" : "Local-Only Mode: OFF"}
-          </button>
+          <div style={{ display: "inline-flex", alignItems: "center", gap: 10 }}>
+            <span
+              className={`badge ${localOnlyOn ? "badge-local" : "chip-shared"}`}
+              style={{ fontSize: 11 }}
+            >
+              <Icon name="lock" size={11} />
+              {localOnlyOn ? "Local-Only: ON" : "Local-Only: OFF"}
+            </span>
+            <button
+              type="button"
+              role="switch"
+              aria-checked={localOnlyOn}
+              aria-label="Toggle Local-Only Mode"
+              className={`toggle-switch ${localOnlyOn ? "checked" : ""}`}
+              onClick={() => void handleToggleLocalOnly()}
+              disabled={!isAdmin}
+              title={isAdmin ? "Toggle Local-Only Mode" : "Household admin role required"}
+            >
+              <span className="toggle-switch-thumb" />
+            </button>
+          </div>
         </div>
       </div>
 
-      {/* AI Decision & Insights Profile Cards */}
+      {/* AI Decision & Insights Profile Cards (Balanced 3-Col Grid — P1-5) */}
       <div className="grid-3">
         {aiStatus &&
           [aiStatus.decision_profile, aiStatus.insights_profile, aiStatus.shadow_profile]
@@ -286,6 +308,25 @@ export const SettingsPage: React.FC = () => {
                 )}
               </div>
             ))}
+
+        {/* 3rd Policy Card when no shadow profile is active (eliminates 2-of-3 blank void) */}
+        {aiStatus && !aiStatus.shadow_profile && (
+          <div className="card card-compact" data-testid="external-cloud-policy-card">
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 6 }}>
+              <span className="section-label">External Cloud API</span>
+              <PrivacyBadge scope={localOnlyOn ? "blocked" : "on_this_host"} />
+            </div>
+            <div style={{ fontWeight: 600, fontSize: 14, marginTop: 8 }}>
+              {localOnlyOn ? "External Cloud API (Blocked)" : "No Cloud AI Configured"}
+            </div>
+            <div className="mono" style={{ fontSize: 11, color: "var(--text-muted)", marginTop: 4 }}>
+              {localOnlyOn ? "All external_host egress blocked" : "Zero financial data leaves server"}
+            </div>
+            <div style={{ fontSize: 11, color: "var(--text-secondary)", marginTop: 4 }}>
+              Optional BYO cloud providers only send anonymized category/merchant summaries when explicitly enabled.
+            </div>
+          </div>
+        )}
       </div>
 
       {testResult && (
@@ -296,6 +337,59 @@ export const SettingsPage: React.FC = () => {
             <span className="tabular-nums mono">{testResult.latency_ms}ms</span>
           </div>
           <PrivacyBadge scope={testResult.privacy_scope} />
+        </div>
+      )}
+
+      {/* Sample / Sandbox Data Management Card (Admin, Non-Demo) */}
+      {isAdmin && !demoMode && (
+        <div className="card" data-testid="sandbox-settings-card">
+          <div className="card-header" style={{ marginBottom: 8 }}>
+            <div>
+              <h2 className="card-title">Sample / Sandbox Dataset</h2>
+              <div style={{ fontSize: 12, color: "var(--text-muted)", marginTop: 2 }}>
+                Populate a reversible 12-month household dataset to explore charts, triage AI scores, and Spend Pulse. Clearing removes only sample records and never touches real accounts or sessions.
+              </div>
+            </div>
+            <span className={`badge ${sandboxStatus?.has_sample_data ? "badge-cloud" : "chip-shared"}`}>
+              <Icon name="database" size={11} />
+              {sandboxStatus?.has_sample_data ? "Sample Data Active" : "Clean Vault"}
+            </span>
+          </div>
+
+          {sandboxStatus?.has_sample_data && (
+            <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginBottom: 12 }}>
+              <span className="badge chip-shared tabular-nums">
+                {sandboxStatus.sample_accounts} sample accounts
+              </span>
+              <span className="badge chip-shared tabular-nums">
+                {sandboxStatus.sample_transactions} sample transactions
+              </span>
+              <span className="badge chip-shared tabular-nums">
+                {sandboxStatus.sample_connections} sample connections
+              </span>
+            </div>
+          )}
+
+          <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+            <button
+              type="button"
+              className="btn btn-primary btn-sm"
+              onClick={() => void loadSampleData()}
+              disabled={sandboxBusy}
+            >
+              <Icon name="database" size={12} />
+              {sandboxBusy ? "Working..." : "Load 12-Month Sample Data"}
+            </button>
+            <button
+              type="button"
+              className="btn btn-sm btn-danger"
+              onClick={() => void clearSampleData()}
+              disabled={sandboxBusy || !sandboxStatus?.has_sample_data}
+            >
+              <Icon name="trash" size={12} />
+              Clear Sample Data
+            </button>
+          </div>
         </div>
       )}
 
@@ -470,34 +564,36 @@ export const SettingsPage: React.FC = () => {
           <h2 className="card-title">Household Members</h2>
           <span className="section-label">Shared + Private Account Isolation</span>
         </div>
-        <table className="data-table">
-          <thead>
-            <tr>
-              <th>Member</th>
-              <th>Email</th>
-              <th>Role</th>
-              <th>Access Scope</th>
-            </tr>
-          </thead>
-          <tbody>
-            {users.map((u) => (
-              <tr key={u.id}>
-                <td style={{ fontWeight: 500 }}>{u.display_name}</td>
-                <td className="mono" style={{ fontSize: 12, color: "var(--text-muted)" }}>
-                  {u.email}
-                </td>
-                <td>
-                  <span className="badge chip-shared" style={{ textTransform: "capitalize" }}>
-                    {u.role}
-                  </span>
-                </td>
-                <td style={{ fontSize: 12, color: "var(--text-secondary)" }}>
-                  Shared household accounts + own private accounts
-                </td>
+        <div style={{ overflowX: "auto" }}>
+          <table className="data-table">
+            <thead>
+              <tr>
+                <th>Member</th>
+                <th>Email</th>
+                <th>Role</th>
+                <th>Access Scope</th>
               </tr>
-            ))}
-          </tbody>
-        </table>
+            </thead>
+            <tbody>
+              {users.map((u) => (
+                <tr key={u.id}>
+                  <td style={{ fontWeight: 500 }}>{u.display_name}</td>
+                  <td className="mono" style={{ fontSize: 12, color: "var(--text-muted)" }}>
+                    {u.email}
+                  </td>
+                  <td>
+                    <span className="badge chip-shared" style={{ textTransform: "capitalize" }}>
+                      {u.role}
+                    </span>
+                  </td>
+                  <td style={{ fontSize: 12, color: "var(--text-secondary)" }}>
+                    Shared household accounts + own private accounts
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
 
         {isAdmin && (
           <div style={{ padding: "14px 16px", borderTop: "1px solid var(--border-hairline)" }}>

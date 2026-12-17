@@ -959,6 +959,25 @@ button.mobile-menu-btn,
   flex: 1;
   overflow-y: auto;
   min-height: 0;
+  padding-bottom: 64px;
+}
+
+.tx-header-row {
+  position: sticky;
+  top: 0;
+  z-index: 5;
+  display: grid;
+  grid-template-columns: 24px 86px minmax(160px, 1.4fr) minmax(120px, 1fr) 130px 100px 28px;
+  align-items: center;
+  gap: 10px;
+  padding: 7px 16px;
+  background: var(--bg-canvas);
+  border-bottom: 1px solid var(--border-hairline);
+  font-size: var(--text-xs);
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--text-muted);
+  font-weight: 600;
 }
 
 .tx-row {
@@ -972,17 +991,81 @@ button.mobile-menu-btn,
   transition: background var(--dur-fast) var(--ease-snappy);
 }
 
+.tx-cell-cat {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+}
+
+.tx-cell-acct {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11px;
+  color: var(--text-muted);
+  min-width: 0;
+}
+
 .tx-row:hover {
   background: var(--bg-surface-hover);
 }
 
 .tx-row.focused {
   background: var(--bg-surface-active);
-  box-shadow: inset 2px 0 0 var(--accent-text);
+  box-shadow: inset 2.5px 0 0 var(--green);
 }
 
 .tx-row.unreviewed {
   font-weight: 500;
+}
+
+.filter-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 9px;
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--border-hairline);
+  background: var(--bg-surface);
+  color: var(--text-secondary);
+  font-size: var(--text-sm);
+  font-family: var(--font-mono);
+  cursor: pointer;
+  transition: background var(--dur-fast) var(--ease-snappy), border-color var(--dur-fast) var(--ease-snappy), color var(--dur-fast) var(--ease-snappy);
+}
+
+.filter-chip:hover {
+  border-color: var(--border-strong);
+  color: var(--text-primary);
+}
+
+.filter-chip.active {
+  background: var(--green-soft);
+  border-color: rgba(74, 222, 154, 0.32);
+  color: var(--green);
+}
+
+.triage-inspector-backdrop {
+  display: none;
+}
+
+.triage-inspector-handle,
+.inspector-close-btn {
+  display: none;
+}
+
+.raw-statement-card {
+  padding: 10px 12px;
+  border-radius: var(--radius-md);
+  background: var(--bg-canvas);
+  border: 1px solid var(--border-hairline);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--text-secondary);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
 }
 
 .triage-inspector {
@@ -994,10 +1077,18 @@ button.mobile-menu-btn,
   padding: 14px 16px;
   display: flex;
   flex-direction: column;
-  gap: 14px;
+  gap: 12px;
 }
 
 @media (max-width: 1279px) {
+  .triage-inspector-backdrop.open {
+    display: block;
+    position: fixed;
+    inset: 0;
+    background: rgba(0, 0, 0, 0.45);
+    z-index: 38;
+  }
+
   .triage-inspector {
     position: fixed;
     top: var(--topbar-height);
@@ -1013,9 +1104,23 @@ button.mobile-menu-btn,
   .triage-inspector.closed-mobile {
     display: none;
   }
+
+  .inspector-close-btn {
+    display: inline-flex;
+  }
 }
 
 @media (max-width: 767px) {
+  .triage-list {
+    padding-bottom: 16px;
+  }
+
+  .tx-header-row {
+    grid-template-columns: 22px 1fr auto;
+    gap: 6px;
+    padding: 7px 12px;
+  }
+
   .tx-row {
     grid-template-columns: 22px 1fr auto;
     gap: 6px;
@@ -1026,13 +1131,23 @@ button.mobile-menu-btn,
     display: none;
   }
 
+  .triage-inspector-handle {
+    display: block;
+    width: 36px;
+    height: 4px;
+    border-radius: var(--radius-pill);
+    background: var(--border-strong);
+    margin: 0 auto 4px;
+    flex-shrink: 0;
+  }
+
   .triage-inspector {
     top: auto;
     left: 0;
     right: 0;
     bottom: 0;
     width: 100%;
-    max-height: 75vh;
+    max-height: 78vh;
     border-left: none;
     border-top: 1px solid var(--border-strong);
     border-radius: var(--radius-lg) var(--radius-lg) 0 0;
@@ -1369,6 +1484,82 @@ button.mobile-menu-btn,
   .shortcut-bar {
     display: none;
   }
+}
+
+/* Check-Pill Toggle (Spend Pulse Pace Adjusted) */
+.check-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 11px;
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--border-strong);
+  background: var(--bg-surface);
+  font-size: var(--text-md);
+  cursor: pointer;
+  user-select: none;
+  transition: background var(--dur-fast) var(--ease-snappy), border-color var(--dur-fast) var(--ease-snappy);
+}
+
+.check-pill.checked {
+  background: var(--green-soft);
+  border-color: rgba(74, 222, 154, 0.34);
+}
+
+.check-pill input[type="checkbox"] {
+  accent-color: var(--confirm-bg);
+  margin: 0;
+  cursor: pointer;
+}
+
+/* Spend Pulse Group Subheaders & Clickable Driver Cards */
+.table-group-row td {
+  padding: 6px 10px;
+  background: var(--bg-canvas);
+  font-size: var(--text-xs);
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--text-muted);
+  font-weight: 600;
+  border-bottom: 1px solid var(--border-hairline);
+}
+
+.driver-card {
+  width: 100%;
+  text-align: left;
+  padding: 10px 12px;
+  border-radius: var(--radius-md);
+  background: var(--bg-canvas);
+  border: 1px solid var(--border-hairline);
+  cursor: pointer;
+  transition: border-color var(--dur-fast) var(--ease-snappy), background var(--dur-fast) var(--ease-snappy);
+}
+
+.driver-card:hover {
+  border-color: var(--border-strong);
+  background: var(--bg-surface-hover);
+}
+
+/* Import Drag-and-Drop Zone */
+.dropzone {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 20px 16px;
+  border-radius: var(--radius-md);
+  border: 1.5px dashed var(--border-strong);
+  background: var(--bg-canvas);
+  text-align: center;
+  transition: border-color var(--dur-fast) var(--ease-snappy), background var(--dur-fast) var(--ease-snappy);
+  cursor: pointer;
+}
+
+.dropzone:hover,
+.dropzone.drag-active {
+  border-color: var(--green);
+  background: var(--green-soft);
 }
 
 .auth-card {

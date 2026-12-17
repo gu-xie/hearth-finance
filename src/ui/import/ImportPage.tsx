@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useRef, useState } from "react";
 import { api } from "../../contracts/api";
 import type { ImportCommitResponse, ImportPreviewResponse } from "../../contracts/types";
 import { SAMPLE_MONARCH_CSV } from "../../demo/demoApi";
@@ -6,13 +6,24 @@ import { useApp } from "../../state/AppContext";
 import { Icon } from "../shared/Icon";
 import { MoneyCell } from "../shared/MoneyCell";
 
+function detectFormatFromName(name: string): ImportPreviewResponse["format"] {
+  const ext = name.toLowerCase();
+  if (ext.endsWith(".ofx")) return "ofx";
+  if (ext.endsWith(".qfx")) return "qfx";
+  if (ext.endsWith(".qif")) return "qif";
+  return "monarch_csv";
+}
+
 export const ImportPage: React.FC = () => {
   const { triggerRefresh, pushToast } = useApp();
   const [format, setFormat] = useState<ImportPreviewResponse["format"]>("monarch_csv");
   const [rawContent, setRawContent] = useState("");
+  const [loadedFileName, setLoadedFileName] = useState<string | null>(null);
+  const [dragActive, setDragActive] = useState(false);
   const [preview, setPreview] = useState<ImportPreviewResponse | null>(null);
   const [commitResult, setCommitResult] = useState<ImportCommitResponse | null>(null);
   const [loading, setLoading] = useState(false);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   const runPreview = async (content: string, fmt: ImportPreviewResponse["format"]) => {
     if (!content.trim()) return;
@@ -21,6 +32,8 @@ export const ImportPage: React.FC = () => {
     try {
       const res = await api.previewImport(content, fmt);
       setPreview(res);
+    } catch (err) {
+      pushToast(err instanceof Error ? err.message : "Failed to preview import");
     } finally {
       setLoading(false);
     }
@@ -28,25 +41,33 @@ export const ImportPage: React.FC = () => {
 
   const handleLoadSampleMonarch = async () => {
     setFormat("monarch_csv");
+    setLoadedFileName("monarch-sample-transactions.csv");
     setRawContent(SAMPLE_MONARCH_CSV);
     await runPreview(SAMPLE_MONARCH_CSV, "monarch_csv");
+  };
+
+  const loadFile = async (file: File) => {
+    const text = await file.text();
+    const detected = detectFormatFromName(file.name);
+    setFormat(detected);
+    setLoadedFileName(file.name);
+    setRawContent(text);
+    await runPreview(text, detected);
   };
 
   const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
-    const text = await file.text();
-    const ext = file.name.toLowerCase();
-    const detected: ImportPreviewResponse["format"] = ext.endsWith(".ofx")
-      ? "ofx"
-      : ext.endsWith(".qfx")
-        ? "qfx"
-        : ext.endsWith(".qif")
-          ? "qif"
-          : "monarch_csv";
-    setFormat(detected);
-    setRawContent(text);
-    await runPreview(text, detected);
+    await loadFile(file);
+  };
+
+  const handleDrop = async (e: React.DragEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    e.stopPropagation();
+    setDragActive(false);
+    const file = e.dataTransfer?.files?.[0];
+    if (!file) return;
+    await loadFile(file);
   };
 
   const handleCommit = async () => {
@@ -59,6 +80,8 @@ export const ImportPage: React.FC = () => {
       pushToast(
         `Imported ${res.imported_count} transactions (${res.skipped_duplicates} duplicates skipped)`,
       );
+    } catch (err) {
+      pushToast(err instanceof Error ? err.message : "Failed to commit import");
     } finally {
       setLoading(false);
     }
@@ -106,22 +129,63 @@ export const ImportPage: React.FC = () => {
             ))}
           </div>
 
-          <label className="btn btn-sm" style={{ cursor: "pointer" }}>
-            Upload File (.csv / .ofx / .qfx)
-            <input
-              type="file"
-              accept=".csv,.ofx,.qfx,.qif"
-              style={{ display: "none" }}
-              onChange={(e) => void handleFileUpload(e)}
-            />
-          </label>
+          {loadedFileName && (
+            <span className="badge badge-local">
+              <Icon name="check" size={11} /> {loadedFileName}
+            </span>
+          )}
+        </div>
+
+        {/* Drag-and-Drop File Dropzone */}
+        <div
+          className={`dropzone ${dragActive ? "drag-active" : ""}`}
+          role="button"
+          tabIndex={0}
+          aria-label="Drop CSV, OFX, QFX, or QIF file here or click to browse"
+          data-testid="import-dropzone"
+          onClick={() => fileInputRef.current?.click()}
+          onKeyDown={(e) => {
+            if (e.key === "Enter" || e.key === " ") {
+              e.preventDefault();
+              fileInputRef.current?.click();
+            }
+          }}
+          onDragOver={(e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            setDragActive(true);
+          }}
+          onDragLeave={(e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            setDragActive(false);
+          }}
+          onDrop={(e) => void handleDrop(e)}
+          style={{ marginBottom: 12 }}
+        >
+          <span className="empty-state-icon">
+            <Icon name="import" size={16} />
+          </span>
+          <div style={{ fontWeight: 600, fontSize: 13 }}>
+            {dragActive ? "Drop file to preview import" : "Drag & drop your Monarch CSV, Bank CSV, or OFX/QFX file"}
+          </div>
+          <div style={{ fontSize: 11, color: "var(--text-muted)" }}>
+            or click to browse local files · Parsed locally without leaving your server
+          </div>
+          <input
+            ref={fileInputRef}
+            type="file"
+            accept=".csv,.ofx,.qfx,.qif"
+            style={{ display: "none" }}
+            onChange={(e) => void handleFileUpload(e)}
+          />
         </div>
 
         <textarea
           className="textarea mono"
           rows={5}
           style={{ width: "100%", fontSize: 11 }}
-          placeholder="Paste Monarch Money transactions.csv or upload a file above..."
+          placeholder="Or paste Monarch Money transactions.csv content directly here..."
           value={rawContent}
           onChange={(e) => setRawContent(e.target.value)}
         />
@@ -133,7 +197,7 @@ export const ImportPage: React.FC = () => {
             disabled={!rawContent.trim() || loading}
             onClick={() => void runPreview(rawContent, format)}
           >
-            Preview &amp; Check Duplicates
+            {loading ? "Checking..." : "Preview & Check Duplicates"}
           </button>
         </div>
       </div>
@@ -171,44 +235,46 @@ export const ImportPage: React.FC = () => {
             </button>
           </div>
 
-          <table className="data-table">
-            <thead>
-              <tr>
-                <th>Date</th>
-                <th>Merchant</th>
-                <th>Category</th>
-                <th>Account</th>
-                <th>Dedup Status</th>
-                <th className="num">Amount</th>
-              </tr>
-            </thead>
-            <tbody>
-              {preview.rows.map((row) => (
-                <tr key={row.row_index}>
-                  <td className="tabular-nums" style={{ color: "var(--text-muted)" }}>
-                    {row.posted_date}
-                  </td>
-                  <td style={{ fontWeight: 500 }}>{row.merchant_name}</td>
-                  <td>
-                    <span className="badge chip-shared">{row.category_name}</span>
-                  </td>
-                  <td style={{ color: "var(--text-secondary)", fontSize: 12 }}>{row.account_name}</td>
-                  <td>
-                    {row.status === "duplicate" ? (
-                      <span className="badge badge-cloud" title={row.reason}>
-                        Duplicate (Skipped)
-                      </span>
-                    ) : (
-                      <span className="badge badge-local">New</span>
-                    )}
-                  </td>
-                  <td className="num">
-                    <MoneyCell cents={row.amount_cents} />
-                  </td>
+          <div style={{ overflowX: "auto" }}>
+            <table className="data-table">
+              <thead>
+                <tr>
+                  <th>Date</th>
+                  <th>Merchant</th>
+                  <th>Category</th>
+                  <th>Account</th>
+                  <th>Dedup Status</th>
+                  <th className="num">Amount</th>
                 </tr>
-              ))}
-            </tbody>
-          </table>
+              </thead>
+              <tbody>
+                {preview.rows.map((row) => (
+                  <tr key={row.row_index}>
+                    <td className="tabular-nums" style={{ color: "var(--text-muted)" }}>
+                      {row.posted_date}
+                    </td>
+                    <td style={{ fontWeight: 500 }}>{row.merchant_name}</td>
+                    <td>
+                      <span className="badge chip-shared">{row.category_name}</span>
+                    </td>
+                    <td style={{ color: "var(--text-secondary)", fontSize: 12 }}>{row.account_name}</td>
+                    <td>
+                      {row.status === "duplicate" ? (
+                        <span className="badge badge-cloud" title={row.reason}>
+                          Duplicate (Skipped)
+                        </span>
+                      ) : (
+                        <span className="badge badge-local">New</span>
+                      )}
+                    </td>
+                    <td className="num">
+                      <MoneyCell cents={row.amount_cents} />
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
         </div>
       )}
     </div>
