@@ -295,6 +295,7 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
                 className={`btn btn-sm ${privacyBlur ? "btn-primary" : ""}`}
                 onClick={togglePrivacyBlur}
                 aria-pressed={privacyBlur}
+                aria-label="Toggle Privacy Blur"
                 title="Toggle Privacy Blur (P)"
               >
                 <Icon name={privacyBlur ? "eye-off" : "eye"} size={13} />

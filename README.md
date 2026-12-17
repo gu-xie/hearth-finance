@@ -129,6 +129,7 @@ Back up both the `hearth_data` volume (`/data/hearth.db`) and your `secrets/mast
 - [CONTRACTS.md](./CONTRACTS.md) — Security invariants, SQLCipher schema, Rust/TypeScript wire types, `DecisionRequest`/`DecisionResponse` JSON contract, and HTTP/SSE API specification.
 - [docs/IMPLEMENTATION_PLAN.md](./docs/IMPLEMENTATION_PLAN.md) — End-to-end architecture, crate breakdown, mock/demo strategy, and milestone plan.
 - [docs/DESIGN_SYSTEM.md](./docs/DESIGN_SYSTEM.md) — Visual direction, embedded high-resolution mockups, color/typography tokens, `PrivacyBadge` & Spend Pulse variance contracts, and keyboard shortcuts.
+- [docs/WALKTHROUGH.md](./docs/WALKTHROUGH.md) — End-to-end verification report, test/E2E audit results, and Mac Mini / Tailscale deployment runbook.
 - [design/DESIGN_TOKENS.md](./design/DESIGN_TOKENS.md) — Implementation-ready CSS token reference (`tokens.css`).
 - [design/mockups/](./design/mockups/) — High-resolution UI mockups:
   - [`dashboard-dark.jpg`](./design/mockups/dashboard-dark.jpg)
@@ -147,7 +148,7 @@ Back up both the `hearth_data` volume (`/data/hearth.db`) and your `secrets/mast
 | **#3** (Phase 2) | `FinanceConnector` trait, SimpleFIN, Teller BYO, Plaid BYO, CSV/OFX/QFX/QIF, Monarch importer, deduplication | Complete |
 | **#4** (Phase 3) | Rules engine, Spend Pulse variance analytics, recurring/transfers, `crates/classify` Decision Models, `crates/insights` Q&A | Complete |
 | **#5** (Phase 4) | React 19 + TypeScript SPA implementing the Hearth Design System (Dashboard, Triage, Spend Pulse, Accounts, Rules, Reports, Recurring, Import, Privacy/AI Settings) | Complete |
-| **#6** (Phase 5) | Multi-stage `Dockerfile`, `docker-compose.yml`, `./scripts/demo.sh`, GitHub Actions CI, and full end-to-end browser verification | Packaging & CI complete; browser E2E pending |
+| **#6** (Phase 5) | Multi-stage `Dockerfile`, `docker-compose.yml`, `./scripts/demo.sh`, GitHub Actions CI, and full end-to-end browser verification | Complete ([walkthrough](./docs/WALKTHROUGH.md)) |
 
 ---
 
