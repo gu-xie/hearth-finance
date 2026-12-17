@@ -2,6 +2,7 @@ import React from "react";
 import type { RouteId } from "./contracts/types";
 import { AppProvider, useApp } from "./state/AppContext";
 import { AccountsPage } from "./ui/accounts/AccountsPage";
+import { AdminPage } from "./ui/admin/AdminPage";
 import { AuthPage } from "./ui/auth/AuthPage";
 import { DashboardPage } from "./ui/dashboard/DashboardPage";
 import { ImportPage } from "./ui/import/ImportPage";
@@ -35,6 +36,8 @@ const ActiveView: React.FC = () => {
       return <ImportPage />;
     case "settings":
       return <SettingsPage />;
+    case "admin":
+      return <AdminPage />;
   }
 };
 

@@ -85,6 +85,27 @@ export interface SessionContext {
   household_role: HouseholdRole;
 }
 
+export interface EntitlementSummary {
+  status: SubscriptionStatus;
+  plan_code: PlanCode;
+  is_writable: boolean;
+  is_trial_expired: boolean;
+  trial_ends_at: string | null;
+  days_remaining: number | null;
+  read_only_reason: string | null;
+}
+
+export interface AdminHouseholdOverview {
+  household: HouseholdRecord;
+  entitlement: EntitlementSummary;
+  member_count: number;
+  vault_count: number;
+  primary_vault_device_name: string | null;
+  primary_vault_last_seen_at: string | null;
+  ai_decision_calls_month: number;
+  ai_insights_calls_month: number;
+}
+
 export interface VaultRecord {
   id: string;
   household_id: string;

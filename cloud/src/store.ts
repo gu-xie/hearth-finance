@@ -1,5 +1,7 @@
 import { normalizeEmail, randomHex } from "./crypto";
+import { computeEntitlement } from "./entitlements";
 import type {
+  AdminHouseholdOverview,
   CloudUser,
   DbExecutor,
   HouseholdInviteRecord,
@@ -10,6 +12,7 @@ import type {
   PlatformRole,
   SessionContext,
   WaitlistRequestRecord,
+  WaitlistStatus,
 } from "./types";
 
 export interface ControlPlaneStore {
@@ -83,6 +86,20 @@ export interface ControlPlaneStore {
     note: string;
   }): Promise<{ record: WaitlistRequestRecord; created: boolean }>;
   markWaitlistApprovedByEmail(email: string): Promise<void>;
+
+  // Admin & Household Lifecycle
+  listWaitlistRequests(): Promise<WaitlistRequestRecord[]>;
+  updateWaitlistStatus(
+    id: string,
+    status: WaitlistStatus,
+    reviewerUserId: string,
+  ): Promise<WaitlistRequestRecord | null>;
+  listPlatformInvites(): Promise<PlatformInviteRecord[]>;
+  revokePlatformInvite(id: string): Promise<boolean>;
+  listHouseholdsOverview(): Promise<AdminHouseholdOverview[]>;
+  extendHouseholdTrial(householdId: string, addDays: number): Promise<HouseholdRecord | null>;
+  setHouseholdComped(householdId: string, comped: boolean): Promise<HouseholdRecord | null>;
+  softDeleteHousehold(householdId: string): Promise<boolean>;
 }
 
 function makeId(prefix: string): string {
@@ -567,6 +584,142 @@ export class PostgresControlPlaneStore implements ControlPlaneStore {
       [normalizeEmail(email)],
     );
   }
+
+  async listWaitlistRequests(): Promise<WaitlistRequestRecord[]> {
+    const res = await this.db.query(
+      `SELECT * FROM waitlist_requests ORDER BY
+         CASE status WHEN 'pending' THEN 0 WHEN 'approved' THEN 1 ELSE 2 END,
+         created_at DESC`,
+    );
+    return res.rows.map(mapWaitlist);
+  }
+
+  async updateWaitlistStatus(
+    id: string,
+    status: WaitlistStatus,
+    reviewerUserId: string,
+  ): Promise<WaitlistRequestRecord | null> {
+    const res = await this.db.query(
+      `UPDATE waitlist_requests
+       SET status = $2, reviewed_at = NOW(), reviewed_by_user_id = $3
+       WHERE id = $1
+       RETURNING *`,
+      [id, status, reviewerUserId],
+    );
+    return res.rows[0] ? mapWaitlist(res.rows[0]) : null;
+  }
+
+  async listPlatformInvites(): Promise<PlatformInviteRecord[]> {
+    const res = await this.db.query(
+      `SELECT * FROM platform_invites ORDER BY created_at DESC`,
+    );
+    return res.rows.map(mapPlatformInvite);
+  }
+
+  async revokePlatformInvite(id: string): Promise<boolean> {
+    const res = await this.db.query(
+      `UPDATE platform_invites SET status = 'revoked' WHERE id = $1 AND status = 'pending'`,
+      [id],
+    );
+    return (res.rowCount ?? 0) > 0;
+  }
+
+  async listHouseholdsOverview(): Promise<AdminHouseholdOverview[]> {
+    const yearMonth = new Date().toISOString().slice(0, 7);
+    const res = await this.db.query(
+      `SELECT
+         h.*,
+         (SELECT COUNT(*)::int FROM household_members hm WHERE hm.household_id = h.id) AS member_count,
+         (SELECT COUNT(*)::int FROM vaults v WHERE v.household_id = h.id AND v.revoked_at IS NULL) AS vault_count,
+         pv.device_name AS primary_vault_device_name,
+         pv.last_seen_at AS primary_vault_last_seen_at,
+         COALESCE(ai.decision_calls, 0) AS ai_decision_calls_month,
+         COALESCE(ai.insights_calls, 0) AS ai_insights_calls_month
+       FROM households h
+       LEFT JOIN vaults pv
+         ON pv.household_id = h.id AND pv.is_primary = TRUE AND pv.revoked_at IS NULL
+       LEFT JOIN ai_usage_monthly ai
+         ON ai.household_id = h.id AND ai.year_month = $1
+       WHERE h.deleted_at IS NULL
+       ORDER BY h.created_at DESC`,
+      [yearMonth],
+    );
+    return res.rows.map((r) => {
+      const household = mapHousehold(r);
+      return {
+        household,
+        entitlement: computeEntitlement(household),
+        member_count: Number(r.member_count ?? 0),
+        vault_count: Number(r.vault_count ?? 0),
+        primary_vault_device_name:
+          r.primary_vault_device_name == null ? null : String(r.primary_vault_device_name),
+        primary_vault_last_seen_at: toIsoOrNull(r.primary_vault_last_seen_at),
+        ai_decision_calls_month: Number(r.ai_decision_calls_month ?? 0),
+        ai_insights_calls_month: Number(r.ai_insights_calls_month ?? 0),
+      };
+    });
+  }
+
+  async extendHouseholdTrial(householdId: string, addDays: number): Promise<HouseholdRecord | null> {
+    const res = await this.db.query(
+      `UPDATE households
+       SET subscription_status = CASE
+             WHEN subscription_status IN ('comped', 'active') THEN subscription_status
+             ELSE 'trialing'
+           END,
+           trial_ends_at = GREATEST(COALESCE(trial_ends_at, NOW()), NOW()) + ($2 || ' days')::interval,
+           updated_at = NOW()
+       WHERE id = $1 AND deleted_at IS NULL
+       RETURNING *`,
+      [householdId, String(addDays)],
+    );
+    return res.rows[0] ? mapHousehold(res.rows[0]) : null;
+  }
+
+  async setHouseholdComped(householdId: string, comped: boolean): Promise<HouseholdRecord | null> {
+    const res = await this.db.query(
+      `UPDATE households
+       SET subscription_status = CASE WHEN $2 THEN 'comped' ELSE 'trialing' END,
+           plan_code = CASE WHEN $2 THEN 'comped' ELSE 'beta_trial' END,
+           trial_ends_at = CASE
+             WHEN $2 THEN NULL
+             ELSE GREATEST(COALESCE(trial_ends_at, NOW()), NOW() + interval '14 days')
+           END,
+           updated_at = NOW()
+       WHERE id = $1 AND deleted_at IS NULL
+       RETURNING *`,
+      [householdId, comped],
+    );
+    return res.rows[0] ? mapHousehold(res.rows[0]) : null;
+  }
+
+  async softDeleteHousehold(householdId: string): Promise<boolean> {
+    await this.db.query("BEGIN");
+    try {
+      const res = await this.db.query(
+        `UPDATE households SET deleted_at = NOW(), updated_at = NOW()
+         WHERE id = $1 AND deleted_at IS NULL`,
+        [householdId],
+      );
+      if ((res.rowCount ?? 0) === 0) {
+        await this.db.query("ROLLBACK");
+        return false;
+      }
+      await this.db.query(`UPDATE vaults SET revoked_at = NOW() WHERE household_id = $1`, [
+        householdId,
+      ]);
+      await this.db.query(`DELETE FROM sessions WHERE active_household_id = $1`, [householdId]);
+      await this.db.query(
+        `UPDATE household_invites SET status = 'revoked' WHERE household_id = $1 AND status = 'pending'`,
+        [householdId],
+      );
+      await this.db.query("COMMIT");
+      return true;
+    } catch (err) {
+      await this.db.query("ROLLBACK");
+      throw err;
+    }
+  }
 }
 
 /**
@@ -917,5 +1070,99 @@ export class InMemoryControlPlaneStore implements ControlPlaneStore {
       rec.status = "approved";
       rec.reviewed_at = new Date().toISOString();
     }
+  }
+
+  async listWaitlistRequests(): Promise<WaitlistRequestRecord[]> {
+    const order: Record<WaitlistStatus, number> = { pending: 0, approved: 1, dismissed: 2 };
+    return Array.from(this.waitlist.values())
+      .sort((a, b) => order[a.status] - order[b.status] || b.created_at.localeCompare(a.created_at))
+      .map((r) => ({ ...r }));
+  }
+
+  async updateWaitlistStatus(
+    id: string,
+    status: WaitlistStatus,
+    reviewerUserId: string,
+  ): Promise<WaitlistRequestRecord | null> {
+    for (const rec of this.waitlist.values()) {
+      if (rec.id === id) {
+        rec.status = status;
+        rec.reviewed_at = new Date().toISOString();
+        rec.reviewed_by_user_id = reviewerUserId;
+        return { ...rec };
+      }
+    }
+    return null;
+  }
+
+  async listPlatformInvites(): Promise<PlatformInviteRecord[]> {
+    return Array.from(this.platformInvites.values())
+      .sort((a, b) => b.created_at.localeCompare(a.created_at))
+      .map((r) => ({ ...r }));
+  }
+
+  async revokePlatformInvite(id: string): Promise<boolean> {
+    const inv = this.platformInvites.get(id);
+    if (!inv || inv.status !== "pending") return false;
+    inv.status = "revoked";
+    return true;
+  }
+
+  async listHouseholdsOverview(): Promise<AdminHouseholdOverview[]> {
+    return Array.from(this.households.values())
+      .filter((h) => !h.deleted_at)
+      .sort((a, b) => b.created_at.localeCompare(a.created_at))
+      .map((h) => ({
+        household: { ...h },
+        entitlement: computeEntitlement(h),
+        member_count: this.memberships.filter((m) => m.household_id === h.id).length,
+        vault_count: 0,
+        primary_vault_device_name: null,
+        primary_vault_last_seen_at: null,
+        ai_decision_calls_month: 0,
+        ai_insights_calls_month: 0,
+      }));
+  }
+
+  async extendHouseholdTrial(householdId: string, addDays: number): Promise<HouseholdRecord | null> {
+    const h = this.households.get(householdId);
+    if (!h || h.deleted_at) return null;
+    if (h.subscription_status !== "comped" && h.subscription_status !== "active") {
+      h.subscription_status = "trialing";
+    }
+    const baseMs = Math.max(h.trial_ends_at ? Date.parse(h.trial_ends_at) : 0, Date.now());
+    h.trial_ends_at = new Date(baseMs + addDays * 86_400_000).toISOString();
+    h.updated_at = new Date().toISOString();
+    return { ...h };
+  }
+
+  async setHouseholdComped(householdId: string, comped: boolean): Promise<HouseholdRecord | null> {
+    const h = this.households.get(householdId);
+    if (!h || h.deleted_at) return null;
+    h.subscription_status = comped ? "comped" : "trialing";
+    h.plan_code = comped ? "comped" : "beta_trial";
+    h.trial_ends_at = comped
+      ? null
+      : new Date(Math.max(h.trial_ends_at ? Date.parse(h.trial_ends_at) : 0, Date.now() + 14 * 86_400_000)).toISOString();
+    h.updated_at = new Date().toISOString();
+    return { ...h };
+  }
+
+  async softDeleteHousehold(householdId: string): Promise<boolean> {
+    const h = this.households.get(householdId);
+    if (!h || h.deleted_at) return false;
+    h.deleted_at = new Date().toISOString();
+    h.updated_at = h.deleted_at;
+    for (const [tokenHash, sess] of this.sessions.entries()) {
+      if (sess.active_household_id === householdId) {
+        this.sessions.delete(tokenHash);
+      }
+    }
+    for (const inv of this.householdInvites.values()) {
+      if (inv.household_id === householdId && inv.status === "pending") {
+        inv.status = "revoked";
+      }
+    }
+    return true;
   }
 }

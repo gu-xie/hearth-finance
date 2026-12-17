@@ -11,6 +11,7 @@ import {
   sha256Hex,
   timingSafeEqual,
 } from "../crypto";
+import { computeEntitlement } from "../entitlements";
 import type { ControlPlaneStore } from "../store";
 import type { Env, GoogleOAuthClient, SessionContext } from "../types";
 
@@ -144,6 +145,7 @@ export function createAuthRouter(oauthClient: GoogleOAuthClient) {
             max_members: session.household.max_members,
           }
         : null,
+      entitlement: session ? computeEntitlement(session.household) : null,
     });
   });
 
