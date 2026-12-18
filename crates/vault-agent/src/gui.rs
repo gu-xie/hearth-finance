@@ -835,7 +835,7 @@ pub fn run_gui(paths: VaultPaths, server_override: Option<String>) -> Result<()>
     #[cfg(target_os = "windows")]
     {
         let tray_proxy = proxy.clone();
-        TrayIconEvent::set_event_handler(Some(Arc::new(move |event| match event {
+        TrayIconEvent::set_event_handler(Some(move |event| match event {
             TrayIconEvent::Click {
                 button: MouseButton::Left,
                 button_state: MouseButtonState::Up,
@@ -848,7 +848,7 @@ pub fn run_gui(paths: VaultPaths, server_override: Option<String>) -> Result<()>
                 let _ = tray_proxy.send_event(GuiEvent::TrayOpen);
             }
             _ => {}
-        })));
+        }));
     }
 
     let mut app = AppController {
