@@ -4,6 +4,7 @@ import type {
   AdminHouseholdOverview,
   AdminPlatformInvite,
   AdminWaitlistEntry,
+  AiConnectivityResult,
   AiDiscoveryResult,
   AiStatus,
   ApplyRulesResponse,
@@ -11,6 +12,7 @@ import type {
   BaselineWindow,
   CashFlowReport,
   Category,
+  CheckAiProviderInput,
   CloudVaultInfo,
   Connection,
   ConnectorHealth,
@@ -507,6 +509,16 @@ export const api = {
         return res.models;
       },
       () => demoApi.listAiModels(input),
+    ),
+
+  checkAiProvider: (input: CheckAiProviderInput): Promise<AiConnectivityResult> =>
+    withFallback(
+      () =>
+        fetchJson<AiConnectivityResult>("/ai/check", {
+          method: "POST",
+          body: JSON.stringify(input),
+        }),
+      () => demoApi.checkAiProvider(input),
     ),
 
   testAiDecision: (req: DecisionRequest): Promise<DecisionResponse> =>

@@ -1,5 +1,6 @@
 import type {
   Account,
+  AiConnectivityResult,
   AiDiscoveryResult,
   AiStatus,
   ApplyRulesResponse,
@@ -7,6 +8,7 @@ import type {
   BaselineWindow,
   CashFlowReport,
   Category,
+  CheckAiProviderInput,
   Connection,
   ConnectorHealth,
   ConnectorKind,
@@ -2450,6 +2452,103 @@ export const demoApi = {
       return ["clef-finance-v1"];
     }
     return ["qwen2.5:14b-instruct", "qwen2.5:7b-instruct", "llama3.2:3b"];
+  },
+
+  async checkAiProvider(input: CheckAiProviderInput): Promise<AiConnectivityResult> {
+    const endpoint = input.endpoint.trim();
+    if (input.role === "decision" && input.mode === "off") {
+      return {
+        ok: false,
+        host: "127.0.0.1",
+        privacy_scope: "on_this_host",
+        endpoint,
+        models_url: null,
+        http_status: null,
+        latency_ms: 0,
+        models: [],
+        models_error: null,
+        decision: null,
+        error: "Decision provider is set to Off. Choose a preset above to test.",
+      };
+    }
+    if (!endpoint) {
+      return {
+        ok: false,
+        host: "",
+        privacy_scope: "on_this_host",
+        endpoint,
+        models_url: null,
+        http_status: null,
+        latency_ms: 0,
+        models: [],
+        models_error: null,
+        decision: null,
+        error: "Endpoint URL is required before testing connectivity.",
+      };
+    }
+    let host = "";
+    try {
+      host = new URL(endpoint).hostname;
+    } catch {
+      return {
+        ok: false,
+        host: "",
+        privacy_scope: "on_this_host",
+        endpoint,
+        models_url: null,
+        http_status: null,
+        latency_ms: 0,
+        models: [],
+        models_error: null,
+        decision: null,
+        error: `Invalid endpoint URL: ${endpoint}`,
+      };
+    }
+    const isLocal = host === "127.0.0.1" || host === "localhost" || host === "host.docker.internal";
+    const isLan =
+      host.endsWith(".local") ||
+      host.startsWith("10.") ||
+      host.startsWith("192.168.") ||
+      /^172\.(1[6-9]|2\d|3[01])\./.test(host);
+    const scope = isLocal ? "on_this_host" : isLan ? "on_your_network" : "external_host";
+    if (state.localOnlyMode && scope === "external_host") {
+      return {
+        ok: false,
+        host,
+        privacy_scope: "blocked",
+        endpoint,
+        models_url: null,
+        http_status: null,
+        latency_ms: 0,
+        models: [],
+        models_error: null,
+        decision: null,
+        error: `Blocked by Local-Only Privacy Guard (external host '${host}').`,
+      };
+    }
+    const models = await demoApi.listAiModels({ endpoint, role: input.role });
+    const decision =
+      input.role === "decision" && input.run_decision
+        ? await demoApi.testAiDecision({
+            task: "categorize_transaction",
+            kind: "choice",
+            prompt: "Merchant: BLUE BOTTLE COFFEE | Raw: SQ *BLUE BOTTLE | Amount: -$6.75",
+            labels: ["Coffee & Cafes", "Dining", "Groceries", "Shopping"],
+          })
+        : null;
+    return {
+      ok: true,
+      host,
+      privacy_scope: scope,
+      endpoint,
+      models_url: `${endpoint.replace(/\/+$/, "").replace(/\/(chat\/completions|completions|decide|decisions|systemone|messages)$/, "")}/models`,
+      http_status: 200,
+      latency_ms: 14,
+      models,
+      models_error: null,
+      decision,
+      error: null,
+    };
   },
 
   async discoverAiServers(host?: string | null): Promise<AiDiscoveryResult> {

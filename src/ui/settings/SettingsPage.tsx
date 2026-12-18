@@ -1,10 +1,10 @@
-import React, { useEffect, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "../../contracts/api";
 import type {
+  AiConnectivityResult,
   AiDiscoveryResult,
   AiProviderProfile,
   AiStatus,
-  DecisionResponse,
   DecisionRouterMode,
   DiscoveredAiServer,
   NetworkLogEntry,
@@ -34,6 +34,8 @@ interface DecisionPreset {
   mode: DecisionRouterMode;
   providerId: string;
   endpoint: string;
+  endpointPlaceholder?: string;
+  requiresEndpoint?: boolean;
   model: string;
   models: string[];
   keyHint?: string;
@@ -47,6 +49,7 @@ const DECISION_PRESETS: DecisionPreset[] = [
     mode: "jev_compatible",
     providerId: "local-clef",
     endpoint: "http://127.0.0.1:8787/v1/decide",
+    endpointPlaceholder: "http://127.0.0.1:8787/v1/decide",
     model: "clef-finance-v1",
     models: ["clef-finance-v1"],
     keyHint: "Optional for local",
@@ -57,6 +60,8 @@ const DECISION_PRESETS: DecisionPreset[] = [
     mode: "jev",
     providerId: "jev-primary",
     endpoint: "",
+    endpointPlaceholder: "https://api.example.com/v1/decide",
+    requiresEndpoint: true,
     model: "jev-latest",
     models: ["jev-latest", "jev-v1"],
     keyHint: "Bearer API key",
@@ -149,6 +154,77 @@ const INSIGHTS_PRESETS: InsightsPreset[] = [
 
 const CUSTOM_MODEL_SENTINEL = "__custom__";
 
+function isValidHttpUrl(raw: string): boolean {
+  try {
+    const u = new URL(raw.trim());
+    return u.protocol === "http:" || u.protocol === "https:";
+  } catch {
+    return false;
+  }
+}
+
+function classifyDraftEndpoint(
+  endpoint: string,
+  localOnlyOn: boolean,
+): { scope: PrivacyScope; host: string } | null {
+  const trimmed = endpoint.trim();
+  if (!trimmed) return null;
+  let host = "";
+  try {
+    host = new URL(trimmed).hostname.toLowerCase();
+  } catch {
+    return null;
+  }
+  if (!host) return null;
+  const isLocal =
+    host === "127.0.0.1" ||
+    host === "localhost" ||
+    host === "::1" ||
+    host === "[::1]" ||
+    host === "host.docker.internal";
+  if (isLocal) return { scope: "on_this_host", host };
+  const isLan =
+    host.endsWith(".local") ||
+    host.startsWith("10.") ||
+    host.startsWith("192.168.") ||
+    /^172\.(1[6-9]|2\d|3[01])\./.test(host);
+  if (isLan) return { scope: "on_your_network", host };
+  return { scope: localOnlyOn ? "blocked" : "external_host", host };
+}
+
+function sortFetchedModels(
+  role: "decision" | "insights",
+  endpoint: string,
+  models: string[],
+): string[] {
+  const ep = endpoint.toLowerCase();
+  if (!ep.includes("generativelanguage.googleapis.com")) return models;
+  if (role === "decision") {
+    const decisionFirst = models.filter((m) => m.includes("decision"));
+    const rest = models.filter((m) => !m.includes("decision"));
+    return [...decisionFirst, ...rest];
+  }
+  const rank = (m: string) => {
+    if (m.startsWith("gemini-3")) return 0;
+    if (m.startsWith("gemini-2.5")) return 1;
+    if (m.startsWith("gemini-2.0")) return 2;
+    if (m.startsWith("gemini-")) return 3;
+    return 4;
+  };
+  return [...models].sort((a, b) => rank(a) - rank(b) || a.localeCompare(b));
+}
+
+function formatAiError(err: unknown, feature: string): string {
+  const msg = err instanceof Error ? err.message : `Failed ${feature}`;
+  if (/\b404\b|not found/i.test(msg) && /\/ai\/(models|check)/i.test(msg)) {
+    return `${msg} — update Hearth Vault to the latest version to enable ${feature}.`;
+  }
+  if (msg.trim() === "HTTP 404" || /^404\b/.test(msg.trim())) {
+    return `HTTP 404 — endpoint not found (or update Hearth Vault if running an older server version).`;
+  }
+  return msg;
+}
+
 function normalizeDecisionMode(profile: AiProviderProfile): DecisionRouterMode {
   if (!profile.enabled) return "off";
   const kind = profile.kind.toLowerCase();
@@ -195,8 +271,9 @@ export const SettingsPage: React.FC<{ initialTab?: SettingsTab }> = ({ initialTa
   const [aiStatus, setAiStatus] = useState<AiStatus | null>(null);
   const [networkLog, setNetworkLog] = useState<NetworkLogEntry[]>([]);
   const [scopeFilter, setScopeFilter] = useState<PrivacyScope | "all">("all");
-  const [testResult, setTestResult] = useState<DecisionResponse | null>(null);
-  const [testing, setTesting] = useState(false);
+  const [decisionCheck, setDecisionCheck] = useState<AiConnectivityResult | null>(null);
+  const [insightsCheck, setInsightsCheck] = useState<AiConnectivityResult | null>(null);
+  const [testingRole, setTestingRole] = useState<"decision" | "insights" | null>(null);
 
   // Add Household Member state
   const [memberName, setMemberName] = useState("");
@@ -225,8 +302,21 @@ export const SettingsPage: React.FC<{ initialTab?: SettingsTab }> = ({ initialTa
   const [fetchedDecisionModels, setFetchedDecisionModels] = useState<string[] | null>(null);
   const [fetchedInsightsModels, setFetchedInsightsModels] = useState<string[] | null>(null);
   const [fetchingModelsRole, setFetchingModelsRole] = useState<"decision" | "insights" | null>(null);
+  const [decisionModelsStatus, setDecisionModelsStatus] = useState<{
+    kind: "ok" | "error";
+    text: string;
+  } | null>(null);
+  const [insightsModelsStatus, setInsightsModelsStatus] = useState<{
+    kind: "ok" | "error";
+    text: string;
+  } | null>(null);
   const [customDecisionModel, setCustomDecisionModel] = useState(false);
   const [customInsightsModel, setCustomInsightsModel] = useState(false);
+  const [decisionAdvancedOpen, setDecisionAdvancedOpen] = useState(false);
+  const lastAutoFetchRef = useRef<{ decision: string; insights: string }>({
+    decision: "",
+    insights: "",
+  });
 
   // Local / LAN AI Server Discovery state (user-initiated only)
   const [scanHost, setScanHost] = useState("");
@@ -297,22 +387,132 @@ export const SettingsPage: React.FC<{ initialTab?: SettingsTab }> = ({ initialTa
     }
   };
 
-  const handleTestDecision = async () => {
-    setTesting(true);
+  const applyFetchedModels = useCallback(
+    (role: "decision" | "insights", endpoint: string, rawModels: string[]) => {
+      const models = sortFetchedModels(role, endpoint, rawModels);
+      if (models.length === 0) return 0;
+      if (role === "decision") {
+        setFetchedDecisionModels(models);
+        setCustomDecisionModel(false);
+        setDecisionModel((prev) => (prev.trim() && models.includes(prev.trim()) ? prev : models[0]));
+        setDecisionModelsStatus({ kind: "ok", text: `Loaded ${models.length} live models` });
+      } else {
+        setFetchedInsightsModels(models);
+        setCustomInsightsModel(false);
+        setInsightsModel((prev) => (prev.trim() && models.includes(prev.trim()) ? prev : models[0]));
+        setInsightsModelsStatus({ kind: "ok", text: `Loaded ${models.length} live models` });
+      }
+      return models.length;
+    },
+    [],
+  );
+
+  const refreshNetworkLogsOnly = useCallback(async () => {
     try {
-      const res = await api.testAiDecision({
-        task: "categorize_transaction",
-        kind: "choice",
-        prompt: "Merchant: BLUE BOTTLE COFFEE | Raw: SQ *BLUE BOTTLE | Amount: -$6.75",
-        labels: ["Coffee & Cafes", "Dining", "Groceries", "Shopping"],
+      const logs = await api.getNetworkLog(scopeFilter);
+      setNetworkLog(logs);
+    } catch {
+      // Non-fatal: avoid overwriting draft form state on log refresh failures.
+    }
+  }, [scopeFilter]);
+
+  const handleTestProvider = async (role: "decision" | "insights") => {
+    setTestingRole(role);
+    if (role === "decision") setDecisionCheck(null);
+    else setInsightsCheck(null);
+
+    const endpoint = (role === "decision" ? decisionEndpoint : insightsEndpoint).trim();
+    const apiKey = (role === "decision" ? decisionApiKey : insightsApiKey).trim();
+    const model = (role === "decision" ? decisionModel : insightsModel).trim();
+    const providerId = (role === "decision" ? decisionProviderId : insightsProviderId).trim();
+
+    if (role === "insights" && !insightsEnabled) {
+      setInsightsCheck({
+        ok: true,
+        host: "127.0.0.1",
+        privacy_scope: "on_this_host",
+        endpoint: "local://sqlcipher",
+        models_url: null,
+        http_status: 200,
+        latency_ms: 0,
+        models: [],
+        models_error: null,
+        decision: null,
+        error: null,
       });
-      setTestResult(res);
-      triggerRefresh();
-      pushToast(`Decision test passed in ${res.latency_ms}ms (${res.label})`);
+      setTestingRole(null);
+      return;
+    }
+
+    if (!endpoint) {
+      if (role === "decision") setDecisionAdvancedOpen(true);
+      const missing: AiConnectivityResult = {
+        ok: false,
+        host: "",
+        privacy_scope: "on_this_host",
+        endpoint: "",
+        models_url: null,
+        http_status: null,
+        latency_ms: 0,
+        models: [],
+        models_error: null,
+        decision: null,
+        error: "Enter an Endpoint URL first before testing connectivity.",
+      };
+      if (role === "decision") setDecisionCheck(missing);
+      else setInsightsCheck(missing);
+      setTestingRole(null);
+      return;
+    }
+
+    try {
+      const res = await api.checkAiProvider({
+        role,
+        endpoint,
+        api_key: apiKey || undefined,
+        mode: role === "decision" ? decisionMode : undefined,
+        model: model || undefined,
+        provider_id: providerId || undefined,
+        run_decision: role === "decision",
+      });
+      if (res.models.length > 0) {
+        applyFetchedModels(role, endpoint, res.models);
+      } else if (res.models_error) {
+        const setter = role === "decision" ? setDecisionModelsStatus : setInsightsModelsStatus;
+        setter({ kind: "error", text: res.models_error });
+      }
+      if (role === "decision") setDecisionCheck(res);
+      else setInsightsCheck(res);
+      void refreshNetworkLogsOnly();
+      if (res.ok) {
+        if (res.decision) {
+          pushToast(`Decision test passed in ${res.decision.latency_ms}ms (${res.decision.label})`);
+        } else {
+          pushToast(`Connected to ${res.host} (${res.models.length} models)`);
+        }
+      } else if (res.error) {
+        pushToast(res.error);
+      }
     } catch (err) {
-      pushToast(err instanceof Error ? err.message : "Decision test failed");
+      const msg = formatAiError(err, "connectivity checks");
+      const failed: AiConnectivityResult = {
+        ok: false,
+        host: classifyDraftEndpoint(endpoint, localOnlyOn)?.host ?? "",
+        privacy_scope: classifyDraftEndpoint(endpoint, localOnlyOn)?.scope ?? "on_this_host",
+        endpoint,
+        models_url: null,
+        http_status: null,
+        latency_ms: 0,
+        models: [],
+        models_error: null,
+        decision: null,
+        error: msg,
+      };
+      if (role === "decision") setDecisionCheck(failed);
+      else setInsightsCheck(failed);
+      pushToast(msg);
     } finally {
-      setTesting(false);
+      setTestingRole(null);
     }
   };
 
@@ -358,6 +558,12 @@ export const SettingsPage: React.FC<{ initialTab?: SettingsTab }> = ({ initialTa
     const threshold = Number(autoApplyThreshold);
     if (!Number.isFinite(threshold) || threshold < 0 || threshold > 1) {
       setAiError("Auto-apply threshold must be between 0.0 and 1.0.");
+      return;
+    }
+
+    if (decisionMode !== "off" && !decisionEndpoint.trim()) {
+      setDecisionAdvancedOpen(true);
+      setAiError("Enter an Endpoint URL for Auto-Categorization before saving.");
       return;
     }
 
@@ -410,17 +616,24 @@ export const SettingsPage: React.FC<{ initialTab?: SettingsTab }> = ({ initialTa
   const applyDecisionPreset = (preset: DecisionPreset) => {
     setDecisionMode(preset.mode);
     setFetchedDecisionModels(null);
+    setDecisionModelsStatus(null);
+    setDecisionCheck(null);
     setCustomDecisionModel(false);
     if (preset.mode !== "off") {
       setDecisionProviderId(preset.providerId);
       setDecisionEndpoint(preset.endpoint);
       setDecisionModel(preset.model);
+      setDecisionAdvancedOpen(Boolean(preset.requiresEndpoint || !preset.endpoint.trim()));
+    } else {
+      setDecisionAdvancedOpen(false);
     }
   };
 
   const applyInsightsPreset = (preset: InsightsPreset) => {
     setInsightsEnabled(preset.enabled);
     setFetchedInsightsModels(null);
+    setInsightsModelsStatus(null);
+    setInsightsCheck(null);
     setCustomInsightsModel(false);
     if (preset.enabled) {
       setInsightsProviderId(preset.providerId);
@@ -445,48 +658,156 @@ export const SettingsPage: React.FC<{ initialTab?: SettingsTab }> = ({ initialTa
     ]),
   );
 
-  const handleFetchModels = async (role: "decision" | "insights") => {
-    const endpoint = (role === "decision" ? decisionEndpoint : insightsEndpoint).trim();
-    if (!endpoint) {
-      pushToast("Enter an endpoint URL first (or pick a preset)");
-      return;
-    }
-    const apiKey = (role === "decision" ? decisionApiKey : insightsApiKey).trim();
-    setFetchingModelsRole(role);
-    try {
-      let models = await api.listAiModels({
-        endpoint,
-        api_key: apiKey || undefined,
-        role,
-      });
-      if (role === "decision" && endpoint.includes("generativelanguage.googleapis.com")) {
-        const decisionFirst = models.filter((m) => m.includes("decision"));
-        const rest = models.filter((m) => !m.includes("decision"));
-        models = [...decisionFirst, ...rest];
-      }
-      if (models.length === 0) {
-        pushToast("Provider returned an empty model list");
+  const handleFetchModels = useCallback(
+    async (role: "decision" | "insights", opts?: { silent?: boolean }) => {
+      const endpoint = (role === "decision" ? decisionEndpoint : insightsEndpoint).trim();
+      const setStatus = role === "decision" ? setDecisionModelsStatus : setInsightsModelsStatus;
+      if (!endpoint) {
+        if (role === "decision") setDecisionAdvancedOpen(true);
+        const msg = "Enter an Endpoint URL first";
+        setStatus({ kind: "error", text: msg });
+        if (!opts?.silent) pushToast(msg);
         return;
       }
-      if (role === "decision") {
-        setFetchedDecisionModels(models);
-        setCustomDecisionModel(false);
-        if (!decisionModel.trim() || !models.includes(decisionModel.trim())) {
-          setDecisionModel(models[0]);
+      const apiKey = (role === "decision" ? decisionApiKey : insightsApiKey).trim();
+      setFetchingModelsRole(role);
+      setStatus(null);
+      try {
+        const models = await api.listAiModels({
+          endpoint,
+          api_key: apiKey || undefined,
+          role,
+        });
+        if (models.length === 0) {
+          const msg = "Provider returned an empty model list";
+          setStatus({ kind: "error", text: msg });
+          if (!opts?.silent) pushToast(msg);
+          return;
         }
-      } else {
-        setFetchedInsightsModels(models);
-        setCustomInsightsModel(false);
-        if (!insightsModel.trim() || !models.includes(insightsModel.trim())) {
-          setInsightsModel(models[0]);
-        }
+        const count = applyFetchedModels(role, endpoint, models);
+        if (!opts?.silent) pushToast(`Loaded ${count} models`);
+      } catch (err) {
+        const msg = formatAiError(err, "live model listing");
+        setStatus({ kind: "error", text: msg });
+        if (!opts?.silent) pushToast(msg);
+      } finally {
+        setFetchingModelsRole(null);
       }
-      pushToast(`Loaded ${models.length} models`);
-    } catch (err) {
-      pushToast(err instanceof Error ? err.message : "Failed to fetch models");
-    } finally {
-      setFetchingModelsRole(null);
-    }
+    },
+    [decisionEndpoint, insightsEndpoint, decisionApiKey, insightsApiKey, applyFetchedModels, pushToast],
+  );
+
+  // Auto-refresh models once after pasting/entering an API key with a valid endpoint URL.
+  useEffect(() => {
+    if (!isAdmin || decisionMode === "off") return;
+    const ep = decisionEndpoint.trim();
+    const key = decisionApiKey.trim();
+    if (!isValidHttpUrl(ep) || key.length < 8) return;
+    const sig = `${ep}|${key}`;
+    if (lastAutoFetchRef.current.decision === sig) return;
+    const timer = window.setTimeout(() => {
+      lastAutoFetchRef.current.decision = sig;
+      void handleFetchModels("decision", { silent: true });
+    }, 550);
+    return () => window.clearTimeout(timer);
+  }, [isAdmin, decisionMode, decisionEndpoint, decisionApiKey, handleFetchModels]);
+
+  useEffect(() => {
+    if (!isAdmin || !insightsEnabled) return;
+    const ep = insightsEndpoint.trim();
+    const key = insightsApiKey.trim();
+    if (!isValidHttpUrl(ep) || key.length < 8) return;
+    const sig = `${ep}|${key}`;
+    if (lastAutoFetchRef.current.insights === sig) return;
+    const timer = window.setTimeout(() => {
+      lastAutoFetchRef.current.insights = sig;
+      void handleFetchModels("insights", { silent: true });
+    }, 550);
+    return () => window.clearTimeout(timer);
+  }, [isAdmin, insightsEnabled, insightsEndpoint, insightsApiKey, handleFetchModels]);
+
+  const decisionDraftScope =
+    decisionMode === "off"
+      ? { scope: "on_this_host" as PrivacyScope, host: "127.0.0.1" }
+      : classifyDraftEndpoint(decisionEndpoint, localOnlyOn);
+  const insightsDraftScope = !insightsEnabled
+    ? { scope: "on_this_host" as PrivacyScope, host: "127.0.0.1" }
+    : classifyDraftEndpoint(insightsEndpoint, localOnlyOn);
+
+  const externalDraftHosts = Array.from(
+    new Set(
+      [decisionDraftScope, insightsDraftScope]
+        .filter((s): s is { scope: PrivacyScope; host: string } => s?.scope === "external_host")
+        .map((s) => s.host),
+    ),
+  );
+  const hasLanDraft =
+    decisionDraftScope?.scope === "on_your_network" ||
+    insightsDraftScope?.scope === "on_your_network";
+
+  const hasUnsavedAiChanges = Boolean(
+    aiStatus &&
+      (decisionMode !== normalizeDecisionMode(aiStatus.decision_profile) ||
+        decisionEndpoint.trim() !== aiStatus.decision_profile.endpoint.trim() ||
+        decisionModel.trim() !== aiStatus.decision_profile.model.trim() ||
+        Number(autoApplyThreshold) !== (aiStatus.decision_profile.auto_apply_threshold ?? 0.85) ||
+        decisionApiKey.trim().length > 0 ||
+        insightsEnabled !==
+          (aiStatus.insights_profile.kind !== "local_grounded" && aiStatus.insights_profile.enabled) ||
+        (insightsEnabled &&
+          (insightsEndpoint.trim() !== aiStatus.insights_profile.endpoint.trim() ||
+            insightsModel.trim() !== aiStatus.insights_profile.model.trim())) ||
+        insightsApiKey.trim().length > 0),
+  );
+
+  const decisionEndpointPlaceholder =
+    decisionPresetObj?.endpointPlaceholder ?? "https://api.example.com/v1/decide";
+
+  const renderConnectivityResult = (res: AiConnectivityResult | null) => {
+    if (!res) return null;
+    return (
+      <div
+        className={`ai-check-box ${res.ok ? "is-ok" : "is-err"}`}
+        role="status"
+        data-testid="ai-connectivity-result"
+      >
+        <div className="ai-check-head">
+          <span className={`badge tabular-nums ${res.ok ? "badge-local" : "variance-spike"}`}>
+            {res.ok ? "Connected" : "Failed"}
+            {res.http_status ? ` · HTTP ${res.http_status}` : ""}
+            {res.latency_ms > 0 ? ` · ${res.latency_ms}ms` : ""}
+          </span>
+          {res.host && <span className="mono ai-check-host">{res.host}</span>}
+        </div>
+        {res.endpoint === "local://sqlcipher" && (
+          <div className="ai-check-line">
+            Built-in SQLCipher grounded answers ready — no external requests.
+          </div>
+        )}
+        {res.decision && (
+          <div className="ai-check-line tabular-nums">
+            Sample: <strong>{res.decision.label}</strong> (
+            {Math.round(res.decision.confidence * 100)}% confidence · {res.decision.latency_ms}ms)
+          </div>
+        )}
+        {res.models.length > 0 && (
+          <div className="ai-check-line tabular-nums">
+            {res.models.length} models discovered and added to the dropdown.
+          </div>
+        )}
+        {res.ok && res.models.length === 0 && res.models_error && (
+          <div className="ai-check-line ai-check-muted">
+            Model list unavailable ({res.models_error}) — choose or enter a model manually.
+          </div>
+        )}
+        {res.error && <div className="ai-check-line ai-check-err">{res.error}</div>}
+        {res.models_url && (
+          <div className="ai-check-url mono" title={res.models_url}>
+            GET {res.models_url}
+          </div>
+        )}
+      </div>
+    );
   };
 
   const decisionKeyPlaceholder =
@@ -617,10 +938,29 @@ export const SettingsPage: React.FC<{ initialTab?: SettingsTab }> = ({ initialTa
             <div
               className="ai-policy-pill"
               data-testid="external-cloud-policy-card"
-              title="Optional BYO cloud providers only send anonymized category/merchant summaries when explicitly enabled."
+              title="Requests go directly from your Privacy Vault to the configured provider. API keys never leave your Privacy Vault."
             >
-              <PrivacyBadge scope={localOnlyOn ? "blocked" : "on_this_host"} />
-              <span>{localOnlyOn ? "External Cloud Blocked" : "No Cloud AI Configured"}</span>
+              <PrivacyBadge
+                scope={
+                  localOnlyOn
+                    ? "blocked"
+                    : externalDraftHosts.length > 0
+                      ? "external_host"
+                      : hasLanDraft
+                        ? "on_your_network"
+                        : "on_this_host"
+                }
+                host={externalDraftHosts.length > 0 ? externalDraftHosts.join(", ") : undefined}
+              />
+              <span>
+                {localOnlyOn
+                  ? "External Cloud Blocked"
+                  : externalDraftHosts.length > 0
+                    ? "Keys stay in Privacy Vault"
+                    : hasLanDraft
+                      ? "Local Network AI"
+                      : "No Cloud AI Configured"}
+              </span>
             </div>
           )}
         </div>
@@ -640,11 +980,12 @@ export const SettingsPage: React.FC<{ initialTab?: SettingsTab }> = ({ initialTa
                   <h3 className="ai-provider-title">Auto-Categorization</h3>
                   <p className="ai-provider-sub">Scores incoming transactions against your categories.</p>
                 </div>
-                {aiStatus && (
-                  <PrivacyBadge
-                    scope={aiStatus.decision_profile.privacy_scope}
-                    host={aiStatus.decision_profile.host}
-                  />
+                {decisionDraftScope ? (
+                  <PrivacyBadge scope={decisionDraftScope.scope} host={decisionDraftScope.host} />
+                ) : (
+                  <span className="badge chip-shared" data-privacy-scope="unconfigured">
+                    Endpoint required
+                  </span>
                 )}
               </div>
 
@@ -727,6 +1068,17 @@ export const SettingsPage: React.FC<{ initialTab?: SettingsTab }> = ({ initialTa
                               onChange={(e) => setDecisionModel(e.target.value)}
                             />
                           )}
+                          {fetchingModelsRole === "decision" ? (
+                            <span className="ai-model-status">Fetching live models…</span>
+                          ) : decisionModelsStatus ? (
+                            <span
+                              className={`ai-model-status ${
+                                decisionModelsStatus.kind === "error" ? "is-err" : "is-ok"
+                              }`}
+                            >
+                              {decisionModelsStatus.text}
+                            </span>
+                          ) : null}
                         </div>
 
                         <label className="ai-field">
@@ -763,18 +1115,35 @@ export const SettingsPage: React.FC<{ initialTab?: SettingsTab }> = ({ initialTa
                         </div>
                       </div>
 
-                      <details className="ai-advanced">
-                        <summary>Connection &amp; protocol</summary>
+                      <details
+                        className="ai-advanced"
+                        open={decisionAdvancedOpen || !decisionEndpoint.trim()}
+                        onToggle={(e) => setDecisionAdvancedOpen(e.currentTarget.open)}
+                      >
+                        <summary>
+                          Connection &amp; protocol
+                          {!decisionEndpoint.trim() && (
+                            <span className="ai-req-tag">Endpoint URL required</span>
+                          )}
+                        </summary>
                         <div className="ai-advanced-body">
                           <label className="ai-field">
                             <span className="section-label">Endpoint URL</span>
                             <input
                               type="url"
-                              className="input mono"
-                              placeholder="http://127.0.0.1:8787/v1/decide"
+                              className={`input mono ${!decisionEndpoint.trim() ? "is-required" : ""}`}
+                              placeholder={decisionEndpointPlaceholder}
                               value={decisionEndpoint}
-                              onChange={(e) => setDecisionEndpoint(e.target.value)}
+                              onChange={(e) => {
+                                setDecisionEndpoint(e.target.value);
+                                setDecisionCheck(null);
+                              }}
                             />
+                            {!decisionEndpoint.trim() && (
+                              <span className="ai-model-status is-err">
+                                Paste your {decisionPresetObj?.label ?? "provider"} endpoint URL to fetch models and test connectivity.
+                              </span>
+                            )}
                           </label>
                           <div className="grid-2">
                             <label className="ai-field">
@@ -817,19 +1186,23 @@ export const SettingsPage: React.FC<{ initialTab?: SettingsTab }> = ({ initialTa
               )}
 
               <div className="ai-panel-footer">
-                <button
-                  type="button"
-                  className="btn btn-sm"
-                  disabled={testing}
-                  onClick={() => void handleTestDecision()}
-                >
-                  <Icon name="sparkles" size={12} /> {testing ? "Testing..." : "Test Decision Provider"}
-                </button>
-                {testResult && (
-                  <span className="badge badge-local tabular-nums ai-test-pill">
-                    {testResult.label} · {Math.round(testResult.confidence * 100)}% · {testResult.latency_ms}ms
-                  </span>
-                )}
+                <div className="ai-panel-footer-row">
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    disabled={testingRole !== null}
+                    onClick={() => void handleTestProvider("decision")}
+                  >
+                    <Icon name="sparkles" size={12} />{" "}
+                    {testingRole === "decision" ? "Testing..." : "Test Decision Provider"}
+                  </button>
+                  {decisionDraftScope?.scope === "external_host" && (
+                    <span className="ai-trust-inline">
+                      Sent directly from your Privacy Vault · key never stored in SaaS
+                    </span>
+                  )}
+                </div>
+                {renderConnectivityResult(decisionCheck)}
               </div>
             </section>
 
@@ -840,11 +1213,12 @@ export const SettingsPage: React.FC<{ initialTab?: SettingsTab }> = ({ initialTa
                   <h3 className="ai-provider-title">Ask Hearth Q&amp;A</h3>
                   <p className="ai-provider-sub">Answers natural-language questions about your spending.</p>
                 </div>
-                {aiStatus && (
-                  <PrivacyBadge
-                    scope={aiStatus.insights_profile.privacy_scope}
-                    host={aiStatus.insights_profile.host}
-                  />
+                {insightsDraftScope ? (
+                  <PrivacyBadge scope={insightsDraftScope.scope} host={insightsDraftScope.host} />
+                ) : (
+                  <span className="badge chip-shared" data-privacy-scope="unconfigured">
+                    Endpoint required
+                  </span>
                 )}
               </div>
 
@@ -923,6 +1297,18 @@ export const SettingsPage: React.FC<{ initialTab?: SettingsTab }> = ({ initialTa
                             onChange={(e) => setInsightsModel(e.target.value)}
                           />
                         )}
+                        {insightsEnabled &&
+                          (fetchingModelsRole === "insights" ? (
+                            <span className="ai-model-status">Fetching live models…</span>
+                          ) : insightsModelsStatus ? (
+                            <span
+                              className={`ai-model-status ${
+                                insightsModelsStatus.kind === "error" ? "is-err" : "is-ok"
+                              }`}
+                            >
+                              {insightsModelsStatus.text}
+                            </span>
+                          ) : null)}
                       </div>
 
                       <label className="ai-field">
@@ -962,7 +1348,10 @@ export const SettingsPage: React.FC<{ initialTab?: SettingsTab }> = ({ initialTa
                             className="input mono"
                             placeholder="http://127.0.0.1:11434/v1"
                             value={insightsEndpoint}
-                            onChange={(e) => setInsightsEndpoint(e.target.value)}
+                            onChange={(e) => {
+                              setInsightsEndpoint(e.target.value);
+                              setInsightsCheck(null);
+                            }}
                           />
                         </label>
                         <label className="ai-field">
@@ -987,6 +1376,25 @@ export const SettingsPage: React.FC<{ initialTab?: SettingsTab }> = ({ initialTa
                   </div>
                 )
               )}
+              <div className="ai-panel-footer">
+                <div className="ai-panel-footer-row">
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    disabled={testingRole !== null}
+                    onClick={() => void handleTestProvider("insights")}
+                  >
+                    <Icon name="sparkles" size={12} />{" "}
+                    {testingRole === "insights" ? "Testing..." : "Test Connectivity"}
+                  </button>
+                  {insightsDraftScope?.scope === "external_host" && (
+                    <span className="ai-trust-inline">
+                      Sent directly from your Privacy Vault · key never stored in SaaS
+                    </span>
+                  )}
+                </div>
+                {renderConnectivityResult(insightsCheck)}
+              </div>
             </section>
           </div>
 
@@ -1003,11 +1411,20 @@ export const SettingsPage: React.FC<{ initialTab?: SettingsTab }> = ({ initialTa
             <div className="ai-config-footer">
               <span className="ai-vault-note">
                 <Icon name="lock" size={12} />
-                API keys are stored encrypted in the SQLCipher vault and never displayed.
+                {edition === "saas"
+                  ? "Keys & secrets stay encrypted in your Privacy Vault — never stored on the Hearth Money SaaS server or displayed."
+                  : "Keys & secrets stay encrypted in your local SQLCipher Privacy Vault and are never displayed."}
               </span>
-              <button type="submit" className="btn btn-primary btn-sm" disabled={aiSaving}>
-                {aiSaving ? "Saving AI Config..." : "Save AI Configuration"}
-              </button>
+              <div className="ai-config-footer-actions">
+                {hasUnsavedAiChanges && (
+                  <span className="badge chip-shared" style={{ fontSize: 10.5 }}>
+                    Unsaved changes
+                  </span>
+                )}
+                <button type="submit" className="btn btn-primary btn-sm" disabled={aiSaving}>
+                  {aiSaving ? "Saving AI Config..." : "Save AI Configuration"}
+                </button>
+              </div>
             </div>
           )}
         </form>
