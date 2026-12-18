@@ -18,14 +18,17 @@ describe("Issue #25 UX Polish: Triage, Spend Pulse, Rules, Recurring, Reports, I
     setDemoAdapterMode(true);
   });
 
-  it("supports Triage AI breakdown, A accept suggestion, quick filter chips, inline edit, and delete with Z undo", async () => {
+  it("supports Triage AI breakdown, V review & lock, quick filter chips, inline edit, and delete with Z undo", async () => {
     render(<App initialRoute="transactions" />);
 
     const row0 = await screen.findByTestId("tx-row-0");
     expect(row0).toHaveTextContent("Blue Bottle Coffee");
+
+    // Click row to expand inline accordion drawer (AI breakdown + merchant/category/notes + actions)
+    fireEvent.click(row0);
     expect(screen.getByTestId("ai-breakdown")).toBeInTheDocument();
 
-    // Inline merchant edit saves on blur
+    // Inline merchant edit inside the expanded drawer (saves on blur)
     const merchantInput = screen.getByLabelText("Edit merchant name") as HTMLInputElement;
     await waitFor(() => {
       expect(merchantInput.value).toBe("Blue Bottle Coffee");
@@ -37,12 +40,13 @@ describe("Issue #25 UX Polish: Triage, Spend Pulse, Rules, Recurring, Reports, I
     // Undo rename via Z
     fireEvent.keyDown(window, { key: "z" });
     await waitFor(() => {
-      expect((screen.getByLabelText("Edit merchant name") as HTMLInputElement).value).toBe("Blue Bottle Coffee");
+      expect(screen.getByTestId("tx-row-0")).toHaveTextContent("Blue Bottle Coffee");
     });
 
-    // Press A to accept AI suggestion (categorizes + marks reviewed, removing from Triage Inbox)
-    fireEvent.keyDown(window, { key: "a" });
-    await screen.findByText(/Accepted AI suggestion: Blue Bottle Coffee/);
+    // Press V to review (applies AI suggestion, locks category, marks reviewed, removing from Triage Inbox)
+    expect(screen.queryByRole("button", { name: /^Accept /i })).not.toBeInTheDocument();
+    fireEvent.keyDown(window, { key: "v" });
+    await screen.findByText(/Reviewed Blue Bottle Coffee/);
     await waitFor(() => {
       expect(screen.getByTestId("tx-row-0")).not.toHaveTextContent("Blue Bottle Coffee");
     });

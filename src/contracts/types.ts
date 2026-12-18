@@ -372,9 +372,38 @@ export type DecisionRouterMode =
   | "off"
   | "jev"
   | "jev_compatible"
+  | "gemini"
   | "logprob"
   | "fallback"
   | "compare";
+
+export type AiServerKind =
+  | "ollama"
+  | "lm_studio"
+  | "llama_cpp"
+  | "vllm"
+  | "clef"
+  | "openai_compatible";
+
+export interface DiscoveredAiServer {
+  base_url: string;
+  kind: AiServerKind;
+  label: string;
+  provider_id: string;
+  models: string[];
+  latency_ms: number;
+  privacy_scope: PrivacyScope;
+  decision_url: string;
+  decision_mode: DecisionRouterMode;
+  insights_url: string;
+}
+
+export interface AiDiscoveryResult {
+  host: string;
+  privacy_scope: PrivacyScope;
+  probed: string[];
+  servers: DiscoveredAiServer[];
+}
 
 export interface UpdateAiConfig {
   decision_mode?: DecisionRouterMode;

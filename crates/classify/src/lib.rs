@@ -9,6 +9,8 @@
 //!   or userinfo secrets).
 //! - API keys are read exclusively from `SecretStore` and zeroized on drop.
 
+pub mod discovery;
+pub mod gemini;
 pub mod jev;
 pub mod logprob;
 pub mod mock;
@@ -27,6 +29,12 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use thiserror::Error;
 
+pub use discovery::{
+    parse_scan_target, scan_ai_servers, AiDiscoveryResult, AiServerKind, DiscoveredAiServer,
+};
+pub use gemini::{
+    GeminiDecisionProvider, DEFAULT_GEMINI_DECISIONS_ENDPOINT, DEFAULT_GEMINI_DECISION_MODEL,
+};
 pub use jev::JevProvider;
 pub use logprob::LogprobProvider;
 pub use mock::MockDecisionProvider;

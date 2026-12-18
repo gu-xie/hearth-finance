@@ -26,9 +26,12 @@ export const SpendPulsePage: React.FC = () => {
   const [baseline, setBaseline] = useState<BaselineWindow>("avg_6m");
   const [paceAdjusted, setPaceAdjusted] = useState(true);
   const [report, setReport] = useState<SpendPulseReport | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [retryTick, setRetryTick] = useState(0);
 
   useEffect(() => {
     let cancelled = false;
+    setLoadError(null);
     (async () => {
       try {
         const res = await api.getSpendPulse({
@@ -36,17 +39,22 @@ export const SpendPulsePage: React.FC = () => {
           baseline,
           pace_adjusted: paceAdjusted,
         });
-        if (!cancelled) setReport(res);
+        if (!cancelled) {
+          setReport(res);
+          setLoadError(null);
+        }
       } catch (err) {
         if (!cancelled) {
-          pushToast(err instanceof Error ? err.message : "Failed to load Spend Pulse");
+          const message = err instanceof Error ? err.message : "Failed to load Spend Pulse";
+          setLoadError(message);
+          pushToast(message);
         }
       }
     })();
     return () => {
       cancelled = true;
     };
-  }, [baseline, paceAdjusted, refreshTick, selectedMonth, pushToast]);
+  }, [baseline, paceAdjusted, refreshTick, retryTick, selectedMonth, pushToast]);
 
   const baselineLabel = BASELINE_OPTIONS.find((o) => o.id === baseline)?.label ?? "vs 6-Mo Avg";
   const displayMonth = report?.month ?? selectedMonth;
@@ -212,7 +220,26 @@ export const SpendPulsePage: React.FC = () => {
             </span>
           </div>
 
-          {groupedRows.length === 0 ? (
+          {loadError ? (
+            <div style={{ padding: 16 }}>
+              <div className="empty-state" role="alert">
+                <div className="empty-state-icon">
+                  <Icon name="alert" size={16} />
+                </div>
+                <div className="empty-state-title">Could not load Spend Pulse</div>
+                <div className="empty-state-desc">{loadError}</div>
+                <div className="empty-state-actions">
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    onClick={() => setRetryTick((n) => n + 1)}
+                  >
+                    <Icon name="refresh" size={12} /> Retry
+                  </button>
+                </div>
+              </div>
+            </div>
+          ) : groupedRows.length === 0 ? (
             <div style={{ padding: 16 }}>
               <div className="empty-state">
                 <div className="empty-state-icon">

@@ -66,7 +66,7 @@ async fn get_spend_pulse(
 
     let opts = SpendPulseOptions {
         month,
-        as_of_date: None,
+        as_of_date: Some(today),
         baseline_window,
         pace_adjusted: q.pace_adjusted.unwrap_or(true),
         max_drivers: 10,

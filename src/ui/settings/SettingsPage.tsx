@@ -1,10 +1,12 @@
 import React, { useEffect, useState } from "react";
 import { api } from "../../contracts/api";
 import type {
+  AiDiscoveryResult,
   AiProviderProfile,
   AiStatus,
   DecisionResponse,
   DecisionRouterMode,
+  DiscoveredAiServer,
   NetworkLogEntry,
   PrivacyScope,
   UpdateAiConfig,
@@ -14,29 +16,149 @@ import type {
 import { useApp } from "../../state/AppContext";
 import { Icon } from "../shared/Icon";
 import { PrivacyBadge } from "../shared/PrivacyBadge";
+import { VaultPage } from "../vault/VaultPairPage";
 
 const DECISION_MODES: Array<{ value: DecisionRouterMode; label: string }> = [
   { value: "off", label: "Off (Rules & Triage only)" },
   { value: "jev", label: "Jev" },
   { value: "jev_compatible", label: "Jev-Compatible" },
-  { value: "logprob", label: "Logprob" },
+  { value: "gemini", label: "Gemini Decisions API" },
+  { value: "logprob", label: "OpenAI Logprob" },
   { value: "fallback", label: "Fallback" },
   { value: "compare", label: "Compare (Shadow)" },
+];
+
+interface DecisionPreset {
+  id: string;
+  label: string;
+  mode: DecisionRouterMode;
+  providerId: string;
+  endpoint: string;
+  model: string;
+  keyHint?: string;
+}
+
+const DECISION_PRESETS: DecisionPreset[] = [
+  { id: "off", label: "Off", mode: "off", providerId: "", endpoint: "", model: "" },
+  {
+    id: "local-clef",
+    label: "Local Clef",
+    mode: "jev_compatible",
+    providerId: "local-clef",
+    endpoint: "http://127.0.0.1:8787/v1/decide",
+    model: "clef-finance-v1",
+    keyHint: "Optional for local",
+  },
+  {
+    id: "jev",
+    label: "Jev",
+    mode: "jev",
+    providerId: "jev-primary",
+    endpoint: "",
+    model: "jev-v1",
+    keyHint: "Bearer API key",
+  },
+  {
+    id: "gemini-decision",
+    label: "Gemini Decision 2",
+    mode: "gemini",
+    providerId: "gemini-decision",
+    endpoint: "https://generativelanguage.googleapis.com/v1beta/decisions",
+    model: "gemini-decision-2",
+    keyHint: "AIza… (Gemini API key)",
+  },
+  {
+    id: "openai-logprob",
+    label: "OpenAI",
+    mode: "logprob",
+    providerId: "openai-logprob",
+    endpoint: "https://api.openai.com/v1/chat/completions",
+    model: "gpt-4o-mini",
+    keyHint: "sk-… (OpenAI API key)",
+  },
+];
+
+interface InsightsPreset {
+  id: string;
+  label: string;
+  enabled: boolean;
+  providerId: string;
+  endpoint: string;
+  model: string;
+  keyHint?: string;
+}
+
+const INSIGHTS_PRESETS: InsightsPreset[] = [
+  {
+    id: "builtin",
+    label: "Built-in Local",
+    enabled: false,
+    providerId: "mock-insights",
+    endpoint: "",
+    model: "",
+    keyHint: "Not required",
+  },
+  {
+    id: "ollama",
+    label: "Ollama",
+    enabled: true,
+    providerId: "local-ollama",
+    endpoint: "http://127.0.0.1:11434/v1",
+    model: "qwen2.5:7b-instruct",
+    keyHint: "Optional for local",
+  },
+  {
+    id: "gemini",
+    label: "Gemini",
+    enabled: true,
+    providerId: "gemini-insights",
+    endpoint: "https://generativelanguage.googleapis.com/v1beta/openai",
+    model: "gemini-2.5-flash",
+    keyHint: "AIza… (Gemini API key)",
+  },
+  {
+    id: "openai",
+    label: "OpenAI",
+    enabled: true,
+    providerId: "openai-insights",
+    endpoint: "https://api.openai.com/v1",
+    model: "gpt-4o-mini",
+    keyHint: "sk-… (OpenAI API key)",
+  },
+  {
+    id: "claude",
+    label: "Claude",
+    enabled: true,
+    providerId: "anthropic-claude",
+    endpoint: "https://api.anthropic.com/v1",
+    model: "claude-sonnet-4-5",
+    keyHint: "sk-ant-… (Anthropic API key)",
+  },
 ];
 
 function normalizeDecisionMode(profile: AiProviderProfile): DecisionRouterMode {
   if (!profile.enabled) return "off";
   const kind = profile.kind.toLowerCase();
   if (kind === "jevcompatible" || kind === "jev_compatible") return "jev_compatible";
-  if (kind === "jev" || kind === "logprob" || kind === "fallback" || kind === "compare" || kind === "off") {
+  if (
+    kind === "jev" ||
+    kind === "gemini" ||
+    kind === "logprob" ||
+    kind === "fallback" ||
+    kind === "compare" ||
+    kind === "off"
+  ) {
     return kind;
   }
   return "jev_compatible";
 }
 
-export const SettingsPage: React.FC = () => {
+export type SettingsTab = "general" | "vault";
+
+export const SettingsPage: React.FC<{ initialTab?: SettingsTab }> = ({ initialTab = "general" }) => {
   const {
     currentUser,
+    edition,
     demoMode,
     sandboxStatus,
     sandboxBusy,
@@ -47,6 +169,14 @@ export const SettingsPage: React.FC = () => {
     pushToast,
   } = useApp();
   const isAdmin = currentUser?.role === "admin";
+  const showVaultTab = edition === "saas";
+  const [activeTab, setActiveTab] = useState<SettingsTab>(() =>
+    showVaultTab ? initialTab : "general",
+  );
+
+  useEffect(() => {
+    setActiveTab(showVaultTab ? initialTab : "general");
+  }, [initialTab, showVaultTab]);
 
   const [users, setUsers] = useState<User[]>([]);
   const [aiStatus, setAiStatus] = useState<AiStatus | null>(null);
@@ -80,7 +210,15 @@ export const SettingsPage: React.FC = () => {
   const [aiSaving, setAiSaving] = useState(false);
   const [aiError, setAiError] = useState<string | null>(null);
 
+  // Local / LAN AI Server Discovery state (user-initiated only)
+  const [scanHost, setScanHost] = useState("");
+  const [scanningTarget, setScanningTarget] = useState<"local" | "host" | null>(null);
+  const [scanResult, setScanResult] = useState<AiDiscoveryResult | null>(null);
+  const [scanError, setScanError] = useState<string | null>(null);
+  const [pickedModels, setPickedModels] = useState<Record<string, string>>({});
+
   useEffect(() => {
+    if (activeTab !== "general") return;
     let cancelled = false;
     (async () => {
       try {
@@ -103,7 +241,7 @@ export const SettingsPage: React.FC = () => {
     return () => {
       cancelled = true;
     };
-  }, [refreshTick, scopeFilter, pushToast]);
+  }, [activeTab, refreshTick, scopeFilter, pushToast]);
 
   useEffect(() => {
     if (!aiStatus) return;
@@ -236,17 +374,123 @@ export const SettingsPage: React.FC = () => {
   };
 
   const localOnlyOn = Boolean(aiStatus?.local_only_mode);
+  const thresholdPct = Math.round(Math.min(1, Math.max(0, Number(autoApplyThreshold) || 0.85)) * 100);
+
+  const activeDecisionPreset =
+    decisionMode === "off"
+      ? "off"
+      : DECISION_PRESETS.find(
+          (p) => p.mode !== "off" && p.mode === decisionMode && p.providerId === decisionProviderId,
+        )?.id ?? "custom";
+
+  const activeInsightsPreset = !insightsEnabled
+    ? "builtin"
+    : INSIGHTS_PRESETS.find(
+        (p) => p.enabled && p.endpoint && insightsEndpoint.trim().startsWith(p.endpoint),
+      )?.id ?? "custom";
+
+  const applyDecisionPreset = (preset: DecisionPreset) => {
+    setDecisionMode(preset.mode);
+    if (preset.mode !== "off") {
+      setDecisionProviderId(preset.providerId);
+      setDecisionEndpoint(preset.endpoint);
+      setDecisionModel(preset.model);
+    }
+  };
+
+  const applyInsightsPreset = (preset: InsightsPreset) => {
+    setInsightsEnabled(preset.enabled);
+    if (preset.enabled) {
+      setInsightsProviderId(preset.providerId);
+      setInsightsEndpoint(preset.endpoint);
+      setInsightsModel(preset.model);
+    }
+  };
+
+  const decisionKeyPlaceholder =
+    DECISION_PRESETS.find((p) => p.id === activeDecisionPreset)?.keyHint ?? "Leave blank to keep saved key";
+  const insightsKeyPlaceholder =
+    INSIGHTS_PRESETS.find((p) => p.id === activeInsightsPreset)?.keyHint ?? "Leave blank to keep saved key";
+
+  const handleScanAi = async (mode: "local" | "host") => {
+    setScanningTarget(mode);
+    setScanError(null);
+    try {
+      const res = await api.discoverAiServers(mode === "local" ? null : scanHost);
+      setScanResult(res);
+      setPickedModels((prev) => {
+        const next = { ...prev };
+        for (const srv of res.servers) {
+          if (!next[srv.base_url] && srv.models.length > 0) {
+            next[srv.base_url] = srv.models[0];
+          }
+        }
+        return next;
+      });
+      triggerRefresh();
+    } catch (err) {
+      setScanResult(null);
+      setScanError(err instanceof Error ? err.message : "Network scan failed");
+    } finally {
+      setScanningTarget(null);
+    }
+  };
+
+  const applyDiscoveredServer = (server: DiscoveredAiServer, role: "decision" | "insights") => {
+    const chosenModel = (pickedModels[server.base_url] ?? server.models[0] ?? "").trim();
+    if (role === "decision") {
+      setDecisionMode(server.decision_mode);
+      setDecisionProviderId(server.provider_id);
+      setDecisionEndpoint(server.decision_url);
+      if (chosenModel) setDecisionModel(chosenModel);
+      pushToast(`Filled Auto-Categorization with ${server.label}${chosenModel ? ` (${chosenModel})` : ""} — click Save to apply`);
+    } else {
+      setInsightsEnabled(true);
+      setInsightsProviderId(server.provider_id);
+      setInsightsEndpoint(server.insights_url);
+      if (chosenModel) setInsightsModel(chosenModel);
+      pushToast(`Filled Ask Hearth Q&A with ${server.label}${chosenModel ? ` (${chosenModel})` : ""} — click Save to apply`);
+    }
+  };
 
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
+      {showVaultTab && (
+        <div className="settings-tabs" role="tablist" aria-label="Settings sections">
+          <div className="segmented">
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeTab === "general"}
+              className={`segmented-btn ${activeTab === "general" ? "active" : ""}`}
+              onClick={() => setActiveTab("general")}
+            >
+              General &amp; Privacy
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeTab === "vault"}
+              className={`segmented-btn ${activeTab === "vault" ? "active" : ""}`}
+              onClick={() => setActiveTab("vault")}
+            >
+              Privacy Vault
+            </button>
+          </div>
+        </div>
+      )}
+
+      {showVaultTab && activeTab === "vault" ? (
+        <VaultPage />
+      ) : (
+        <>
       {/* Local-Only Mode & Privacy Hard Rules (True Pill Switch) */}
-      <div className="card">
-        <div className="card-header" style={{ marginBottom: 4 }}>
+      <div className="card card-compact">
+        <div className="card-header" style={{ marginBottom: 0 }}>
           <div>
             <h2 className="card-title">Local-Only Privacy Guard</h2>
             <div style={{ fontSize: 12, color: "var(--text-muted)", marginTop: 2 }}>
-              When enabled, any outbound request targeting an <code>external_host</code> is blocked before leaving the
-              server and logged below.
+              Blocks any outbound request targeting an <code>external_host</code> before it leaves your vault.
             </div>
           </div>
           <div style={{ display: "inline-flex", alignItems: "center", gap: 10 }}>
@@ -273,72 +517,437 @@ export const SettingsPage: React.FC = () => {
         </div>
       </div>
 
-      {/* AI Decision & Insights Profile Cards (Balanced 3-Col Grid — P1-5) */}
-      <div className="grid-3">
-        {aiStatus &&
-          [aiStatus.decision_profile, aiStatus.insights_profile, aiStatus.shadow_profile]
-            .filter((p): p is NonNullable<typeof p> => Boolean(p))
-            .map((prof) => (
-              <div key={prof.id} className="card card-compact">
-                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 6 }}>
-                  <span className="section-label">{prof.role === "decision" ? "Decision Router" : "Insights LLM"}</span>
-                  <PrivacyBadge scope={prof.privacy_scope} host={prof.host} />
+      {/* Unified AI Provider Configuration */}
+      <div className="card ai-config-card">
+        <div className="card-header" style={{ marginBottom: 14, flexWrap: "wrap", gap: 10 }}>
+          <div>
+            <h2 className="card-title">AI Provider Configuration</h2>
+            <div style={{ fontSize: 12, color: "var(--text-muted)", marginTop: 2 }}>
+              Pick how Hearth scores new transactions and answers questions about your ledger.
+            </div>
+          </div>
+
+          {aiStatus && !aiStatus.shadow_profile && (
+            <div
+              className="ai-policy-pill"
+              data-testid="external-cloud-policy-card"
+              title="Optional BYO cloud providers only send anonymized category/merchant summaries when explicitly enabled."
+            >
+              <PrivacyBadge scope={localOnlyOn ? "blocked" : "on_this_host"} />
+              <span>{localOnlyOn ? "External Cloud Blocked" : "No Cloud AI Configured"}</span>
+            </div>
+          )}
+        </div>
+
+        {aiError && (
+          <div className="auth-alert" role="alert" style={{ marginBottom: 12 }}>
+            {aiError}
+          </div>
+        )}
+
+        <form onSubmit={(e) => void handleSaveAiConfig(e)} noValidate className="ai-config-form">
+          <div className="ai-provider-grid">
+            {/* Auto-Categorization (Decision AI) */}
+            <section className="ai-provider-panel" aria-label="Auto-Categorization provider">
+              <div className="ai-provider-head">
+                <div>
+                  <h3 className="ai-provider-title">Auto-Categorization</h3>
+                  <p className="ai-provider-sub">Scores incoming transactions against your categories.</p>
                 </div>
-                <div style={{ fontWeight: 600, fontSize: 14, marginTop: 8 }}>{prof.name}</div>
-                <div className="mono" style={{ fontSize: 11, color: "var(--text-muted)", marginTop: 4 }}>
-                  {prof.endpoint || "Disabled"}
-                </div>
-                <div style={{ fontSize: 11, color: "var(--text-secondary)", marginTop: 4 }}>
-                  Model: <code className="mono">{prof.model || "—"}</code>
-                  {prof.auto_apply_threshold != null && (
-                    <span> · Auto-apply ≥ {Math.round(prof.auto_apply_threshold * 100)}%</span>
-                  )}
-                </div>
-                {prof.role === "decision" && (
-                  <div style={{ marginTop: 10 }}>
-                    <button
-                      type="button"
-                      className="btn btn-sm"
-                      disabled={testing}
-                      onClick={() => void handleTestDecision()}
-                    >
-                      <Icon name="sparkles" size={12} /> {testing ? "Testing..." : "Test Decision Provider"}
-                    </button>
-                  </div>
+                {aiStatus && (
+                  <PrivacyBadge
+                    scope={aiStatus.decision_profile.privacy_scope}
+                    host={aiStatus.decision_profile.host}
+                  />
                 )}
               </div>
-            ))}
 
-        {/* 3rd Policy Card when no shadow profile is active (eliminates 2-of-3 blank void) */}
-        {aiStatus && !aiStatus.shadow_profile && (
-          <div className="card card-compact" data-testid="external-cloud-policy-card">
-            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 6 }}>
-              <span className="section-label">External Cloud API</span>
-              <PrivacyBadge scope={localOnlyOn ? "blocked" : "on_this_host"} />
+              {isAdmin ? (
+                <>
+                  <div className="ai-preset-row" role="group" aria-label="Auto-categorization preset">
+                    {DECISION_PRESETS.map((preset) => (
+                      <button
+                        key={preset.id}
+                        type="button"
+                        className={`filter-chip ${activeDecisionPreset === preset.id ? "active" : ""}`}
+                        aria-pressed={activeDecisionPreset === preset.id}
+                        onClick={() => applyDecisionPreset(preset)}
+                      >
+                        {preset.label}
+                      </button>
+                    ))}
+                  </div>
+
+                  {decisionMode === "off" ? (
+                    <div className="ai-off-note">
+                      Rules and manual triage only. Pick a preset above to enable automatic category scoring.
+                    </div>
+                  ) : (
+                    <div className="ai-fields">
+                      <div className="grid-2">
+                        <label className="ai-field">
+                          <span className="section-label">Model</span>
+                          <input
+                            type="text"
+                            className="input mono"
+                            placeholder="clef-finance-v1"
+                            value={decisionModel}
+                            onChange={(e) => setDecisionModel(e.target.value)}
+                          />
+                        </label>
+
+                        <label className="ai-field">
+                          <span className="section-label">Decision API Key</span>
+                          <input
+                            type="password"
+                            className="input mono"
+                            placeholder={decisionKeyPlaceholder}
+                            value={decisionApiKey}
+                            onChange={(e) => setDecisionApiKey(e.target.value)}
+                            autoComplete="new-password"
+                          />
+                        </label>
+                      </div>
+
+                      <div className="ai-slider-field">
+                        <div className="ai-slider-head">
+                          <label htmlFor="ai-threshold-range" className="section-label">
+                            Auto-Apply Confidence
+                          </label>
+                          <strong className="tabular-nums">{thresholdPct}%</strong>
+                        </div>
+                        <input
+                          id="ai-threshold-range"
+                          type="range"
+                          min="0"
+                          max="100"
+                          step="5"
+                          value={thresholdPct}
+                          onChange={(e) => setAutoApplyThreshold((Number(e.target.value) / 100).toFixed(2))}
+                        />
+                        <div className="ai-slider-hint">
+                          Scores ≥ {thresholdPct}% apply the category automatically; lower scores stay as suggestions.
+                        </div>
+                      </div>
+
+                      <details className="ai-advanced">
+                        <summary>Connection &amp; protocol</summary>
+                        <div className="ai-advanced-body">
+                          <label className="ai-field">
+                            <span className="section-label">Endpoint URL</span>
+                            <input
+                              type="url"
+                              className="input mono"
+                              placeholder="http://127.0.0.1:8787/v1/decide"
+                              value={decisionEndpoint}
+                              onChange={(e) => setDecisionEndpoint(e.target.value)}
+                            />
+                          </label>
+                          <div className="grid-2">
+                            <label className="ai-field">
+                              <span className="section-label">Protocol</span>
+                              <select
+                                className="select"
+                                value={decisionMode}
+                                onChange={(e) => setDecisionMode(e.target.value as DecisionRouterMode)}
+                              >
+                                {DECISION_MODES.map((m) => (
+                                  <option key={m.value} value={m.value}>
+                                    {m.label}
+                                  </option>
+                                ))}
+                              </select>
+                            </label>
+                            <label className="ai-field">
+                              <span className="section-label">Provider ID</span>
+                              <input
+                                type="text"
+                                className="input mono"
+                                placeholder="local-clef"
+                                value={decisionProviderId}
+                                onChange={(e) => setDecisionProviderId(e.target.value)}
+                              />
+                            </label>
+                          </div>
+                        </div>
+                      </details>
+                    </div>
+                  )}
+                </>
+              ) : (
+                aiStatus && (
+                  <div className="ai-readonly-meta">
+                    <div><strong>{aiStatus.decision_profile.name}</strong></div>
+                    <div className="mono">{aiStatus.decision_profile.model || "Disabled"}</div>
+                  </div>
+                )
+              )}
+
+              <div className="ai-panel-footer">
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  disabled={testing}
+                  onClick={() => void handleTestDecision()}
+                >
+                  <Icon name="sparkles" size={12} /> {testing ? "Testing..." : "Test Decision Provider"}
+                </button>
+                {testResult && (
+                  <span className="badge badge-local tabular-nums ai-test-pill">
+                    {testResult.label} · {Math.round(testResult.confidence * 100)}% · {testResult.latency_ms}ms
+                  </span>
+                )}
+              </div>
+            </section>
+
+            {/* Ask Hearth Q&A (Insights AI) */}
+            <section className="ai-provider-panel" aria-label="Ask Hearth Q&A provider">
+              <div className="ai-provider-head">
+                <div>
+                  <h3 className="ai-provider-title">Ask Hearth Q&amp;A</h3>
+                  <p className="ai-provider-sub">Answers natural-language questions about your spending.</p>
+                </div>
+                {aiStatus && (
+                  <PrivacyBadge
+                    scope={aiStatus.insights_profile.privacy_scope}
+                    host={aiStatus.insights_profile.host}
+                  />
+                )}
+              </div>
+
+              {isAdmin ? (
+                <>
+                  <div className="ai-preset-row" role="group" aria-label="Ask Hearth preset">
+                    {INSIGHTS_PRESETS.map((preset) => (
+                      <button
+                        key={preset.id}
+                        type="button"
+                        className={`filter-chip ${activeInsightsPreset === preset.id ? "active" : ""}`}
+                        aria-pressed={activeInsightsPreset === preset.id}
+                        onClick={() => applyInsightsPreset(preset)}
+                      >
+                        {preset.label}
+                      </button>
+                    ))}
+                  </div>
+
+                  <div className="ai-fields">
+                    <div className="grid-2">
+                      <label className="ai-field">
+                        <span className="section-label">Model</span>
+                        <input
+                          type="text"
+                          className="input mono"
+                          placeholder={insightsEnabled ? "qwen2.5:7b-instruct" : "Built-in SQLCipher"}
+                          value={insightsModel}
+                          onChange={(e) => setInsightsModel(e.target.value)}
+                        />
+                      </label>
+
+                      <label className="ai-field">
+                        <span className="section-label">Insights API Key</span>
+                        <input
+                          type="password"
+                          className="input mono"
+                          placeholder={insightsKeyPlaceholder}
+                          value={insightsApiKey}
+                          onChange={(e) => setInsightsApiKey(e.target.value)}
+                          autoComplete="new-password"
+                        />
+                      </label>
+                    </div>
+
+                    {!insightsEnabled && (
+                      <div className="ai-off-note">
+                        Using built-in local grounded answers — zero data leaves your vault.
+                      </div>
+                    )}
+
+                    <details className="ai-advanced" open={insightsEnabled}>
+                      <summary>Connection details</summary>
+                      <div className="ai-advanced-body">
+                        <label className="ai-inline-check">
+                          <input
+                            type="checkbox"
+                            checked={insightsEnabled}
+                            onChange={(e) => setInsightsEnabled(e.target.checked)}
+                          />
+                          <span>Use custom OpenAI-compatible or Ollama endpoint</span>
+                        </label>
+                        <label className="ai-field">
+                          <span className="section-label">Endpoint URL</span>
+                          <input
+                            type="url"
+                            className="input mono"
+                            placeholder="http://127.0.0.1:11434/v1"
+                            value={insightsEndpoint}
+                            onChange={(e) => setInsightsEndpoint(e.target.value)}
+                          />
+                        </label>
+                        <label className="ai-field">
+                          <span className="section-label">Provider ID</span>
+                          <input
+                            type="text"
+                            className="input mono"
+                            placeholder="local-ollama"
+                            value={insightsProviderId}
+                            onChange={(e) => setInsightsProviderId(e.target.value)}
+                          />
+                        </label>
+                      </div>
+                    </details>
+                  </div>
+                </>
+              ) : (
+                aiStatus && (
+                  <div className="ai-readonly-meta">
+                    <div><strong>{aiStatus.insights_profile.name}</strong></div>
+                    <div className="mono">{aiStatus.insights_profile.model || "Built-in"}</div>
+                  </div>
+                )
+              )}
+            </section>
+          </div>
+
+          {aiStatus?.shadow_profile && (
+            <div className="ai-shadow-strip">
+              <span className="section-label">Shadow Compare</span>
+              <strong>{aiStatus.shadow_profile.name}</strong>
+              <code className="mono">{aiStatus.shadow_profile.model}</code>
+              <PrivacyBadge scope={aiStatus.shadow_profile.privacy_scope} host={aiStatus.shadow_profile.host} />
             </div>
-            <div style={{ fontWeight: 600, fontSize: 14, marginTop: 8 }}>
-              {localOnlyOn ? "External Cloud API (Blocked)" : "No Cloud AI Configured"}
+          )}
+
+          {isAdmin && (
+            <div className="ai-config-footer">
+              <span className="ai-vault-note">
+                <Icon name="lock" size={12} />
+                API keys are stored encrypted in the SQLCipher vault and never displayed.
+              </span>
+              <button type="submit" className="btn btn-primary btn-sm" disabled={aiSaving}>
+                {aiSaving ? "Saving AI Config..." : "Save AI Configuration"}
+              </button>
             </div>
-            <div className="mono" style={{ fontSize: 11, color: "var(--text-muted)", marginTop: 4 }}>
-              {localOnlyOn ? "All external_host egress blocked" : "Zero financial data leaves server"}
+          )}
+        </form>
+
+        {/* Local & LAN AI Server Discovery (Admin, user-initiated only) */}
+        {isAdmin && (
+          <div className="ai-discovery-box" data-testid="ai-discovery-section">
+            <div className="ai-discovery-head">
+              <div>
+                <span className="section-label">Scan Local Network</span>
+                <p className="ai-provider-sub">
+                  Checks Ollama (11434), LM Studio (1234), llama.cpp (8080/8081), vLLM (8000), and Clef (8787) only when you click. Public hosts are never scanned.
+                </p>
+              </div>
+              <div className="ai-discovery-controls">
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  disabled={scanningTarget !== null}
+                  onClick={() => void handleScanAi("local")}
+                >
+                  <Icon name="search" size={12} />
+                  {scanningTarget === "local" ? "Scanning…" : "Scan this machine"}
+                </button>
+                <div className="ai-discovery-host-group">
+                  <input
+                    type="text"
+                    className="input mono ai-discovery-input"
+                    placeholder="192.168.1.42 or studio.local"
+                    aria-label="LAN host to scan"
+                    value={scanHost}
+                    onChange={(e) => setScanHost(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter" && scanHost.trim() && scanningTarget === null) {
+                        e.preventDefault();
+                        void handleScanAi("host");
+                      }
+                    }}
+                  />
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    disabled={scanningTarget !== null || !scanHost.trim()}
+                    onClick={() => void handleScanAi("host")}
+                  >
+                    {scanningTarget === "host" ? "Scanning…" : "Scan host"}
+                  </button>
+                </div>
+              </div>
             </div>
-            <div style={{ fontSize: 11, color: "var(--text-secondary)", marginTop: 4 }}>
-              Optional BYO cloud providers only send anonymized category/merchant summaries when explicitly enabled.
-            </div>
+
+            {scanError && (
+              <div className="auth-alert" role="alert" style={{ marginTop: 8 }}>
+                {scanError}
+              </div>
+            )}
+
+            {scanResult && (
+              <div className="ai-discovery-results">
+                <div className="ai-discovery-summary" role="status">
+                  {scanResult.servers.length > 0
+                    ? `Found ${scanResult.servers.length} AI ${scanResult.servers.length === 1 ? "server" : "servers"} on ${scanResult.host}`
+                    : `No AI servers responded on ${scanResult.host} (checked ${scanResult.probed.join(", ")})`}
+                </div>
+                {scanResult.servers.map((srv) => (
+                  <div key={srv.base_url} className="ai-discovered-row">
+                    <div className="ai-discovered-info">
+                      <strong>{srv.label}</strong>
+                      <code className="mono">{srv.base_url}</code>
+                      <PrivacyBadge scope={srv.privacy_scope} />
+                      <span className="mono tabular-nums ai-discovered-latency">{srv.latency_ms}ms</span>
+                    </div>
+                    <div className="ai-discovered-actions">
+                      {srv.models.length > 0 ? (
+                        <select
+                          className="select mono ai-discovered-model"
+                          aria-label={`Model for ${srv.label}`}
+                          value={pickedModels[srv.base_url] ?? srv.models[0]}
+                          onChange={(e) =>
+                            setPickedModels((prev) => ({ ...prev, [srv.base_url]: e.target.value }))
+                          }
+                        >
+                          {srv.models.map((m) => (
+                            <option key={m} value={m}>
+                              {m}
+                            </option>
+                          ))}
+                        </select>
+                      ) : (
+                        <input
+                          type="text"
+                          className="input mono ai-discovered-model"
+                          placeholder="Model ID"
+                          value={pickedModels[srv.base_url] ?? ""}
+                          onChange={(e) =>
+                            setPickedModels((prev) => ({ ...prev, [srv.base_url]: e.target.value }))
+                          }
+                        />
+                      )}
+                      <button
+                        type="button"
+                        className="btn btn-sm"
+                        onClick={() => applyDiscoveredServer(srv, "decision")}
+                      >
+                        Use for Categorization
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn-sm"
+                        onClick={() => applyDiscoveredServer(srv, "insights")}
+                      >
+                        Use for Ask Hearth
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
           </div>
         )}
       </div>
-
-      {testResult && (
-        <div className="card card-compact" style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10, flexWrap: "wrap" }}>
-          <div>
-            <strong>Test Classification:</strong> {testResult.label} ({Math.round(testResult.confidence * 100)}%) via{" "}
-            <code className="mono">{testResult.provider_id}</code> in{" "}
-            <span className="tabular-nums mono">{testResult.latency_ms}ms</span>
-          </div>
-          <PrivacyBadge scope={testResult.privacy_scope} />
-        </div>
-      )}
 
       {/* Sample / Sandbox Data Management Card (Admin, Non-Demo) */}
       {isAdmin && !demoMode && (
@@ -390,171 +999,6 @@ export const SettingsPage: React.FC = () => {
               Clear Sample Data
             </button>
           </div>
-        </div>
-      )}
-
-      {/* AI Provider Configuration Editor (Admin) */}
-      {isAdmin && (
-        <div className="card">
-          <div className="card-header">
-            <div>
-              <h2 className="card-title">AI Provider Configuration</h2>
-              <div style={{ fontSize: 11, color: "var(--text-muted)", marginTop: 2 }}>
-                API keys are stored exclusively in the SQLCipher envelope vault and are never prefilled or displayed.
-              </div>
-            </div>
-          </div>
-
-          {aiError && (
-            <div className="auth-alert" role="alert" style={{ marginBottom: 12 }}>
-              {aiError}
-            </div>
-          )}
-
-          <form onSubmit={(e) => void handleSaveAiConfig(e)} noValidate style={{ display: "flex", flexDirection: "column", gap: 14 }}>
-            <div className="grid-2">
-              <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
-                <div className="section-label">Decision Router</div>
-                <label style={{ display: "flex", flexDirection: "column", gap: 4, fontSize: 12 }}>
-                  <span className="section-label">Decision Mode</span>
-                  <select
-                    className="select"
-                    value={decisionMode}
-                    onChange={(e) => setDecisionMode(e.target.value as DecisionRouterMode)}
-                  >
-                    {DECISION_MODES.map((m) => (
-                      <option key={m.value} value={m.value}>
-                        {m.label}
-                      </option>
-                    ))}
-                  </select>
-                </label>
-
-                <label style={{ display: "flex", flexDirection: "column", gap: 4, fontSize: 12 }}>
-                  <span className="section-label">Decision Provider ID</span>
-                  <input
-                    type="text"
-                    className="input"
-                    placeholder="local-clef"
-                    value={decisionProviderId}
-                    onChange={(e) => setDecisionProviderId(e.target.value)}
-                  />
-                </label>
-
-                <label style={{ display: "flex", flexDirection: "column", gap: 4, fontSize: 12 }}>
-                  <span className="section-label">Decision Endpoint</span>
-                  <input
-                    type="url"
-                    className="input mono"
-                    placeholder="http://127.0.0.1:8787/v1/decide"
-                    value={decisionEndpoint}
-                    onChange={(e) => setDecisionEndpoint(e.target.value)}
-                  />
-                </label>
-
-                <div className="grid-2">
-                  <label style={{ display: "flex", flexDirection: "column", gap: 4, fontSize: 12 }}>
-                    <span className="section-label">Decision Model</span>
-                    <input
-                      type="text"
-                      className="input mono"
-                      placeholder="clef-finance-v1"
-                      value={decisionModel}
-                      onChange={(e) => setDecisionModel(e.target.value)}
-                    />
-                  </label>
-
-                  <label style={{ display: "flex", flexDirection: "column", gap: 4, fontSize: 12 }}>
-                    <span className="section-label">Auto-Apply Threshold</span>
-                    <input
-                      type="number"
-                      step="0.05"
-                      min="0"
-                      max="1"
-                      className="input tabular-nums"
-                      value={autoApplyThreshold}
-                      onChange={(e) => setAutoApplyThreshold(e.target.value)}
-                    />
-                  </label>
-                </div>
-
-                <label style={{ display: "flex", flexDirection: "column", gap: 4, fontSize: 12 }}>
-                  <span className="section-label">Decision API Key (Optional)</span>
-                  <input
-                    type="password"
-                    className="input mono"
-                    placeholder="Leave blank to keep existing vault key"
-                    value={decisionApiKey}
-                    onChange={(e) => setDecisionApiKey(e.target.value)}
-                    autoComplete="new-password"
-                  />
-                </label>
-              </div>
-
-              <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
-                <div className="section-label">Insights LLM</div>
-                <label style={{ display: "inline-flex", alignItems: "center", gap: 8, fontSize: 12, paddingTop: 6 }}>
-                  <input
-                    type="checkbox"
-                    checked={insightsEnabled}
-                    onChange={(e) => setInsightsEnabled(e.target.checked)}
-                  />
-                  <span>Enable External / LAN Insights LLM</span>
-                </label>
-
-                <label style={{ display: "flex", flexDirection: "column", gap: 4, fontSize: 12 }}>
-                  <span className="section-label">Insights Provider ID</span>
-                  <input
-                    type="text"
-                    className="input"
-                    placeholder="local-ollama"
-                    value={insightsProviderId}
-                    onChange={(e) => setInsightsProviderId(e.target.value)}
-                  />
-                </label>
-
-                <label style={{ display: "flex", flexDirection: "column", gap: 4, fontSize: 12 }}>
-                  <span className="section-label">Insights Endpoint</span>
-                  <input
-                    type="url"
-                    className="input mono"
-                    placeholder="http://127.0.0.1:11434/v1"
-                    value={insightsEndpoint}
-                    onChange={(e) => setInsightsEndpoint(e.target.value)}
-                  />
-                </label>
-
-                <label style={{ display: "flex", flexDirection: "column", gap: 4, fontSize: 12 }}>
-                  <span className="section-label">Insights Model</span>
-                  <input
-                    type="text"
-                    className="input mono"
-                    placeholder="qwen2.5:7b-instruct"
-                    value={insightsModel}
-                    onChange={(e) => setInsightsModel(e.target.value)}
-                  />
-                </label>
-
-                <label style={{ display: "flex", flexDirection: "column", gap: 4, fontSize: 12 }}>
-                  <span className="section-label">Insights API Key (Optional)</span>
-                  <input
-                    type="password"
-                    className="input mono"
-                    placeholder="Leave blank to keep existing vault key"
-                    value={insightsApiKey}
-                    onChange={(e) => setInsightsApiKey(e.target.value)}
-                    autoComplete="new-password"
-                  />
-                </label>
-              </div>
-            </div>
-
-            <div style={{ display: "flex", justifyContent: "flex-end" }}>
-              <button type="submit" className="btn btn-primary" disabled={aiSaving}>
-                {aiSaving ? "Saving AI Config..." : "Save AI Configuration"}
-              </button>
-            </div>
-          </form>
         </div>
       )}
 
@@ -787,6 +1231,8 @@ export const SettingsPage: React.FC = () => {
           </table>
         </div>
       </div>
+        </>
+      )}
     </div>
   );
 };

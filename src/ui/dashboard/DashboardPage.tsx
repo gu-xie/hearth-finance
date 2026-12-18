@@ -3,10 +3,8 @@ import React, { useEffect, useState } from "react";
 import { api, ApiError } from "../../contracts/api";
 import type {
   Account,
-  AiStatus,
   CashFlowReport,
   Connection,
-  InsightsAnswer,
   NetWorthPoint,
   RecurringSeries,
 } from "../../contracts/types";
@@ -15,7 +13,6 @@ import { formatYearMonth, getCurrentYearMonth } from "../../utils/date";
 import { Icon } from "../shared/Icon";
 import { MoneyCell } from "../shared/MoneyCell";
 import { NetWorthChart, type NetWorthTimeframe } from "../shared/NetWorthChart";
-import { PrivacyBadge } from "../shared/PrivacyBadge";
 import { SankeyChart } from "../shared/SankeyChart";
 import { VariancePill } from "../shared/VariancePill";
 
@@ -47,28 +44,23 @@ export const DashboardPage: React.FC = () => {
   const [connections, setConnections] = useState<Connection[]>([]);
   const [cashFlow, setCashFlow] = useState<CashFlowReport | null>(null);
   const [recurring, setRecurring] = useState<RecurringSeries[]>([]);
-  const [aiStatus, setAiStatus] = useState<AiStatus | null>(null);
   const [vaultState, setVaultState] = useState<VaultConnectionState>("ready");
   const [vaultMessage, setVaultMessage] = useState<string | null>(null);
   const [loaded, setLoaded] = useState(false);
 
   const [timeframe, setTimeframe] = useState<NetWorthTimeframe>("1Y");
-  const [question, setQuestion] = useState("");
-  const [asking, setAsking] = useState(false);
-  const [answer, setAnswer] = useState<InsightsAnswer | null>(null);
   const currentMonth = getCurrentYearMonth();
 
   useEffect(() => {
     let cancelled = false;
     (async () => {
       try {
-        const [accts, nw, conns, cf, rec, ai] = await Promise.all([
+        const [accts, nw, conns, cf, rec] = await Promise.all([
           api.getAccounts(),
           api.getNetWorth(12),
           api.getConnections(),
           api.getCashFlow(currentMonth),
           api.getRecurring(),
-          api.getAiStatus(),
         ]);
         if (cancelled) return;
         setAccounts(accts);
@@ -76,7 +68,6 @@ export const DashboardPage: React.FC = () => {
         setConnections(conns);
         setCashFlow(cf);
         setRecurring(rec);
-        setAiStatus(ai);
         setVaultState("ready");
         setVaultMessage(null);
         setLoaded(true);
@@ -107,20 +98,6 @@ export const DashboardPage: React.FC = () => {
   const latestNw = netWorth[netWorth.length - 1];
   const prevNw = netWorth[Math.max(0, netWorth.length - 2)];
   const nwDelta = latestNw && prevNw ? latestNw.net_worth_cents - prevNw.net_worth_cents : 0;
-
-  const handleAsk = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!question.trim()) return;
-    setAsking(true);
-    try {
-      const res = await api.askHearth(question.trim());
-      setAnswer(res);
-    } catch (err) {
-      pushToast(err instanceof Error ? err.message : "Failed to query Hearth");
-    } finally {
-      setAsking(false);
-    }
-  };
 
   const handleSankeySelect = (label: string, kind: "income" | "expense" | "savings") => {
     if (kind === "savings") return;
@@ -349,59 +326,6 @@ export const DashboardPage: React.FC = () => {
       <div className="dashboard-rail">
         {needsAttention ? connectionHealth : upcomingBills}
         {needsAttention ? upcomingBills : connectionHealth}
-      </div>
-      {/* Inline Ask Hearth AI Bar */}
-      <div className="card card-compact">
-        <form onSubmit={handleAsk} style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
-          <Icon name="sparkles" size={15} />
-          <input
-            type="text"
-            className="input"
-            style={{ flex: 1, minWidth: "min(220px, 100%)" }}
-            placeholder='Ask Hearth: How much did we spend on dining this month?'
-            value={question}
-            onChange={(e) => setQuestion(e.target.value)}
-          />
-          <PrivacyBadge
-            scope={aiStatus?.insights_profile.privacy_scope ?? "on_this_host"}
-            host={aiStatus?.insights_profile.host}
-          />
-          <button type="submit" className="btn btn-primary" disabled={asking}>
-            {asking ? "Querying..." : "Ask Hearth"}
-          </button>
-        </form>
-
-        {answer && (
-          <div
-            style={{
-              marginTop: 12,
-              padding: "10px 12px",
-              borderRadius: "var(--radius-md)",
-              background: "var(--bg-canvas)",
-              border: "1px solid var(--border-hairline)",
-            }}
-          >
-            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, marginBottom: 6 }}>
-              <span style={{ fontWeight: 500 }}>{answer.answer}</span>
-              <span className="mono tabular-nums" style={{ fontSize: 11, color: "var(--text-muted)" }}>
-                {answer.provider_id} · {answer.latency_ms}ms
-              </span>
-            </div>
-            {answer.citations.length > 0 && (
-              <div style={{ display: "flex", gap: 6, flexWrap: "wrap", marginTop: 6 }}>
-                {answer.citations.map((cit) => (
-                  <span
-                    key={cit.transaction_id}
-                    className="badge chip-shared tabular-nums"
-                    style={{ fontSize: 11 }}
-                  >
-                    {cit.posted_date.slice(5)} · {cit.merchant_name} (<MoneyCell cents={cit.amount_cents} />)
-                  </span>
-                ))}
-              </div>
-            )}
-          </div>
-        )}
       </div>
     </div>
   );

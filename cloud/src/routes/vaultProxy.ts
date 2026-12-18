@@ -7,6 +7,7 @@ const VAULT_PROXY_PREFIXES = [
   "/api/v1/connections",
   "/api/v1/rules",
   "/api/v1/analytics",
+  "/api/v1/spend-pulse",
   "/api/v1/import",
   "/api/v1/ai",
   "/api/v1/privacy",

@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { api } from "../../contracts/api";
 import type { Account, RouteId } from "../../contracts/types";
 import { useApp } from "../../state/AppContext";
+import { AskHearthModal } from "../shared/AskHearthModal";
 import { HearthEmblem } from "../shared/HearthEmblem";
 import { Icon, type IconName } from "../shared/Icon";
 import { KeyboardHint } from "../shared/KeyboardHint";
@@ -33,20 +34,20 @@ const NAV_ITEMS: NavDef[] = [
   { id: "recurring", label: "Recurring", icon: "recurring", section: "Automation" },
   { id: "reports", label: "Reports", icon: "reports", section: "Automation" },
   { id: "import", label: "Import & Monarch", icon: "import", section: "System" },
-  { id: "settings", label: "Privacy & Settings", icon: "settings", section: "System" },
+  { id: "settings", label: "Settings", icon: "settings", section: "System" },
 ];
 
 const ROUTE_TITLES: Record<RouteId, { title: string; subtitle: string; flush?: boolean }> = {
   dashboard: { title: "Dashboard", subtitle: "Household Net Worth, Cash Flow & Connection Health" },
-  transactions: { title: "Triage Inbox & Ledger", subtitle: "Keyboard-first review (J/K · V · A · C · T · S · X · Z)", flush: true },
+  transactions: { title: "Triage Inbox & Ledger", subtitle: "Keyboard-first review (J/K · V · C · T · S · X · Z)", flush: true },
   "spend-pulse": { title: "Spend Pulse", subtitle: "Consumption & pace-adjusted rolling variance — no manual budgets" },
   accounts: { title: "Accounts & Connections", subtitle: "Shared & Private balances · Read-only feeds" },
   rules: { title: "Rules Engine", subtitle: "Deterministic rules run first with live dry-run preview" },
   reports: { title: "Reports & Trends", subtitle: "Custom household analytics & top merchants" },
   recurring: { title: "Recurring Bills", subtitle: "Predicted schedule & price-hike alerts" },
   import: { title: "Import & Monarch Migration", subtitle: "CSV, OFX/QFX & Monarch Money with deduplication" },
-  settings: { title: "Privacy, AI & Household", subtitle: "What Left My Server · Local-Only Mode · Decision Router" },
-  vault: { title: "Privacy Vault", subtitle: "Pair and monitor your Mac/Windows SQLCipher vault" },
+  settings: { title: "Settings", subtitle: "Privacy, AI, Vault & Household" },
+  vault: { title: "Settings", subtitle: "Privacy, AI, Vault & Household" },
   admin: { title: "Superadmin Console", subtitle: "Invite-only allowlist, waitlist approvals & household trials" },
 };
 
@@ -93,18 +94,16 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
   const [paletteAccounts, setPaletteAccounts] = useState<Account[]>([]);
   const [syncing, setSyncing] = useState(false);
   const [flaking, setFlaking] = useState(false);
+  const [askHearthOpen, setAskHearthOpen] = useState(false);
 
   const cmdItemRefs = useRef<Map<number, HTMLButtonElement>>(new Map());
   const visibleNavItems = useMemo(() => {
     const items = [...NAV_ITEMS];
-    if (edition === "saas") {
-      items.push({ id: "vault", label: "Privacy Vault", icon: "database", section: "System" });
-    }
     if (currentUser?.platform_role === "superadmin") {
       items.push({ id: "admin", label: "Admin Console", icon: "shield", section: "System" });
     }
     return items;
-  }, [edition, currentUser?.platform_role]);
+  }, [currentUser?.platform_role]);
 
   const meta = ROUTE_TITLES[route];
 
@@ -155,6 +154,15 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
     }));
 
     const quickCmds: CommandItem[] = [
+      {
+        id: "act-ask-hearth",
+        group: "Quick Actions",
+        label: "Ask Hearth AI",
+        sublabel: "Ask questions about your spending & ledger",
+        icon: "sparkles",
+        hint: "AI",
+        run: () => setAskHearthOpen(true),
+      },
       {
         id: "act-new-tx",
         group: "Quick Actions",
@@ -417,12 +425,14 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
             {sections.map((section) => (
               <React.Fragment key={section}>
                 <div className="nav-section-label">{section}</div>
-                {visibleNavItems.filter((i) => i.section === section).map((item) => (
+                {visibleNavItems.filter((i) => i.section === section).map((item) => {
+                  const isActive = route === item.id || (item.id === "settings" && route === "vault");
+                  return (
                   <button
                     key={item.id}
                     type="button"
-                    aria-current={route === item.id ? "page" : undefined}
-                    className={`nav-item ${route === item.id ? "active" : ""}`}
+                    aria-current={isActive ? "page" : undefined}
+                    className={`nav-item ${isActive ? "active" : ""}`}
                     onClick={() => {
                       setRoute(item.id);
                       setMobileMenuOpen(false);
@@ -436,61 +446,58 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
                       <span className="nav-badge tabular-nums">{unreviewedCount}</span>
                     )}
                   </button>
-                ))}
+                  );
+                })}
               </React.Fragment>
             ))}
           </nav>
 
           <div className="sidebar-footer">
             {!demoMode && sandboxStatus?.has_sample_data && (
-              <div className="sample-data-banner" role="status">
-                <span style={{ display: "inline-flex", alignItems: "center", gap: 5, fontWeight: 600 }}>
-                  <Icon name="database" size={12} />
+              <div className="sidebar-sample-pill" role="status">
+                <span className="sidebar-sample-label">
+                  <span className="sidebar-sample-dot" aria-hidden="true" />
                   Sample Data
                 </span>
                 {currentUser?.role === "admin" && (
                   <button
                     type="button"
-                    className="btn btn-sm btn-ghost"
-                    style={{ padding: "1px 6px", fontSize: 10, color: "var(--amber)" }}
+                    className="sidebar-sample-clear"
                     onClick={() => void clearSampleData()}
                     disabled={sandboxBusy}
                   >
-                    {sandboxBusy ? "Clearing..." : "Clear"}
+                    {sandboxBusy ? "Clearing…" : "Clear"}
                   </button>
                 )}
               </div>
             )}
 
-            <div className="user-chip">
+            <div className="sidebar-account">
               <div className="user-chip-identity">
-                <span className="user-avatar">
-                  {currentUser?.display_name?.slice(0, 1) ?? "?"}
+                <span className="user-avatar" aria-hidden="true">
+                  {currentUser?.display_name?.slice(0, 1).toUpperCase() ?? "?"}
                 </span>
                 <div className="user-meta">
                   <div className="user-name" title={currentUser?.display_name ?? "Signed In"}>
                     {currentUser?.display_name ?? "Signed In"}
                   </div>
                   <div className="user-role">
-                    {currentUser?.role === "admin" ? "Household Admin" : "Household Member"}
+                    {currentUser?.role === "admin" ? "Admin" : "Member"}
                   </div>
                 </div>
               </div>
-              <span className="badge badge-local" style={{ fontSize: 10, padding: "1px 6px", flexShrink: 0 }}>
-                Read-Only
-              </span>
+              {!demoMode && currentUser && (
+                <button
+                  type="button"
+                  className="btn btn-icon btn-ghost sidebar-signout-btn"
+                  onClick={() => void logout()}
+                  aria-label="Sign Out"
+                  title="Sign Out"
+                >
+                  <Icon name="log-out" size={14} />
+                </button>
+              )}
             </div>
-            {!demoMode && currentUser && (
-              <button
-                type="button"
-                className="btn btn-sm btn-ghost"
-                style={{ width: "100%", justifyContent: "flex-start" }}
-                onClick={() => void logout()}
-              >
-                <Icon name="lock" size={12} />
-                <span>Sign Out</span>
-              </button>
-            )}
           </div>
         </aside>
 
@@ -509,6 +516,17 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
             </div>
 
             <div className="topbar-right">
+              <button
+                type="button"
+                className="btn btn-sm ask-hearth-trigger"
+                onClick={() => setAskHearthOpen(true)}
+                aria-label="Ask Hearth AI"
+                title="Ask Hearth AI about your finances"
+              >
+                <Icon name="sparkles" size={15} />
+                <span>Ask Hearth</span>
+              </button>
+
               <button
                 type="button"
                 className="btn btn-sm btn-primary"
@@ -716,6 +734,9 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
       {/* New Manual Transaction Modal (N) */}
       <NewTransactionModal />
 
+      {/* Ask Hearth AI Dialog */}
+      <AskHearthModal open={askHearthOpen} onClose={() => setAskHearthOpen(false)} />
+
       {/* Keyboard Shortcuts HUD (?) */}
       {shortcutsOpen && (
         <div
@@ -743,8 +764,7 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
                 ["N", "New Manual Transaction"],
                 ["/", "Focus Ledger Search"],
                 ["J / K", "Next / Previous Row"],
-                ["V", "Mark Reviewed"],
-                ["A", "Accept AI Suggestion"],
+                ["V", "Review & Lock Category"],
                 ["C", "Inline Category Picker"],
                 ["T", "Add / Toggle Tag"],
                 ["S", "Split Transaction"],

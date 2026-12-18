@@ -4,6 +4,7 @@ import type {
   AdminHouseholdOverview,
   AdminPlatformInvite,
   AdminWaitlistEntry,
+  AiDiscoveryResult,
   AiStatus,
   ApplyRulesResponse,
   AuthStatus,
@@ -480,6 +481,16 @@ export const api = {
     withFallback(
       () => fetchJson<AiStatus>("/ai/config", { method: "PATCH", body: JSON.stringify(input) }),
       () => demoApi.updateAiConfig(input),
+    ),
+
+  discoverAiServers: (host?: string | null): Promise<AiDiscoveryResult> =>
+    withFallback(
+      () =>
+        fetchJson<AiDiscoveryResult>("/ai/discover", {
+          method: "POST",
+          body: JSON.stringify({ host: host?.trim() || null }),
+        }),
+      () => demoApi.discoverAiServers(host),
     ),
 
   testAiDecision: (req: DecisionRequest): Promise<DecisionResponse> =>

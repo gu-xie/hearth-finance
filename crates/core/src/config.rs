@@ -119,6 +119,7 @@ pub enum DecisionRouterMode {
     Off,
     Jev,
     JevCompatible,
+    Gemini,
     Logprob,
     Fallback,
     Compare,

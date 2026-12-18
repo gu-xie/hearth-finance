@@ -9,6 +9,10 @@ use axum::extract::State;
 use axum::routing::{get, patch, post};
 use axum::{Json, Router};
 use chrono::Utc;
+use hearth_classify::{
+    parse_scan_target, scan_ai_servers, AiDiscoveryResult, DbNetworkAuditSink, NetworkAuditSink,
+    DEFAULT_GEMINI_DECISIONS_ENDPOINT, DEFAULT_GEMINI_DECISION_MODEL,
+};
 use hearth_core::config::{DecisionEndpointConfig, DecisionRouterMode};
 use hearth_core::privacy::classify_url;
 use hearth_core::types::{
@@ -17,12 +21,14 @@ use hearth_core::types::{
 };
 use hearth_core::vault::SecretStore;
 use serde::{Deserialize, Serialize};
+use std::sync::Arc;
 
 pub fn router() -> Router<AppState> {
     Router::new()
         .route("/ai/status", get(get_ai_status))
         .route("/ai/config", patch(update_ai_config))
         .route("/ai/health", get(ai_health))
+        .route("/ai/discover", post(discover_ai_servers))
         .route("/ai/test-decision", post(test_ai_decision))
         .route("/ai/ask", post(ask_hearth))
         .route("/ai/draft-rule", post(draft_rule))
@@ -232,23 +238,34 @@ async fn update_ai_config(
             || decision_secret_key.is_some()
         {
             let existing = cfg.ai.decision.primary.clone();
+            let resolved_kind = req
+                .decision_mode
+                .or_else(|| existing.as_ref().map(|e| e.kind))
+                .unwrap_or(DecisionRouterMode::JevCompatible);
+            let default_endpoint = if resolved_kind == DecisionRouterMode::Gemini {
+                DEFAULT_GEMINI_DECISIONS_ENDPOINT
+            } else {
+                "http://127.0.0.1:8787/v1/decide"
+            };
+            let default_model = if resolved_kind == DecisionRouterMode::Gemini {
+                DEFAULT_GEMINI_DECISION_MODEL
+            } else {
+                "clef-finance-v1"
+            };
             cfg.ai.decision.primary = Some(DecisionEndpointConfig {
                 provider_id: req
                     .decision_provider_id
                     .or_else(|| existing.as_ref().map(|e| e.provider_id.clone()))
                     .unwrap_or_else(|| "custom-decision".to_string()),
-                kind: req
-                    .decision_mode
-                    .or_else(|| existing.as_ref().map(|e| e.kind))
-                    .unwrap_or(DecisionRouterMode::JevCompatible),
+                kind: resolved_kind,
                 endpoint: req
                     .decision_endpoint
                     .or_else(|| existing.as_ref().map(|e| e.endpoint.clone()))
-                    .unwrap_or_else(|| "http://127.0.0.1:8787/v1/decide".to_string()),
+                    .unwrap_or_else(|| default_endpoint.to_string()),
                 model: req
                     .decision_model
                     .or_else(|| existing.as_ref().map(|e| e.model.clone()))
-                    .unwrap_or_else(|| "clef-finance-v1".to_string()),
+                    .unwrap_or_else(|| default_model.to_string()),
                 secret_key_name: decision_secret_key
                     .or_else(|| existing.and_then(|e| e.secret_key_name)),
             });
@@ -272,6 +289,24 @@ async fn update_ai_config(
 
     state.rebuild_ai_providers()?;
     Ok(Json(build_ai_status(&state)?))
+}
+
+#[derive(Debug, Deserialize)]
+struct DiscoverAiRequest {
+    host: Option<String>,
+}
+
+async fn discover_ai_servers(
+    State(state): State<AppState>,
+    AuthUser(user): AuthUser,
+    body: Option<Json<DiscoverAiRequest>>,
+) -> ApiResult<Json<AiDiscoveryResult>> {
+    require_admin(&user)?;
+    let host = body.and_then(|Json(b)| b.host);
+    let target = parse_scan_target(host.as_deref()).map_err(ApiError::bad_request)?;
+    let audit: Arc<dyn NetworkAuditSink> = Arc::new(DbNetworkAuditSink::new(state.db.clone()));
+    let result = scan_ai_servers(&target, Some(&audit)).await;
+    Ok(Json(result))
 }
 
 async fn ai_health(
