@@ -263,7 +263,10 @@ jobs:
           if (-not (Test-Path $iscc)) {
             throw "Inno Setup compiler (ISCC.exe) not found on runner"
           }
-          & $iscc "/DAppVersion=$version" "/DBinaryPath=dist-vault-stage\hearth-vault.exe" "/DIconPath=crates\vault-agent\assets\hearth-vault.ico" "/DOutputDir=dist-vault" "scripts\hearth-vault.iss"
+          $binAbs = (Resolve-Path "dist-vault-stage\hearth-vault.exe").Path
+          $iconAbs = (Resolve-Path "crates\vault-agent\assets\hearth-vault.ico").Path
+          $outAbs = (Resolve-Path "dist-vault").Path
+          & $iscc "/DAppVersion=$version" "/DBinaryPath=$binAbs" "/DIconPath=$iconAbs" "/DOutputDir=$outAbs" "scripts\hearth-vault.iss"
           if ($LASTEXITCODE -ne 0) { throw "Inno Setup installer build failed" }
 
           $setupExe = "dist-vault/Hearth-Vault-$version-x64-setup.exe"
