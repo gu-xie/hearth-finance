@@ -1,3 +1,4 @@
+import { useChartLayout } from "./useChartLayout";
 import React, { useId, useMemo, useState } from "react";
 import type { NetWorthPoint } from "../../contracts/types";
 import { usePrivacyBlurOptional } from "../../state/AppContext";
@@ -11,6 +12,7 @@ interface NetWorthChartProps {
   points: NetWorthPoint[];
   timeframe?: NetWorthTimeframe;
   height?: number;
+  replay?: boolean;
 }
 
 const TIMEFRAME_LIMIT: Record<NetWorthTimeframe, number> = {
@@ -41,7 +43,9 @@ export const NetWorthChart: React.FC<NetWorthChartProps> = ({
   points,
   timeframe = "1Y",
   height = 180,
+  replay = false,
 }) => {
+  const { compact, setContainer } = useChartLayout();
   const blurred = usePrivacyBlurOptional();
   const gradId = useId().replace(/:/g, "");
   const [hoveredIdx, setHoveredIdx] = useState<number | null>(null);
@@ -50,6 +54,21 @@ export const NetWorthChart: React.FC<NetWorthChartProps> = ({
     const limit = TIMEFRAME_LIMIT[timeframe];
     return points.slice(-limit);
   }, [points, timeframe]);
+
+  const [frame, setFrame] = useState<number | null>(null);
+  const [playing, setPlaying] = useState(false);
+  const lastIndex = series.length - 1;
+  const position = Math.min(frame ?? lastIndex, lastIndex);
+
+  React.useEffect(() => {
+    if (!playing) return;
+    if (position >= lastIndex) {
+      setPlaying(false);
+      return;
+    }
+    const timer = window.setTimeout(() => setFrame(position + 1), 760);
+    return () => window.clearTimeout(timer);
+  }, [playing, position, lastIndex]);
 
   if (series.length < 2) {
     return (
@@ -65,7 +84,7 @@ export const NetWorthChart: React.FC<NetWorthChartProps> = ({
     );
   }
 
-  const width = 760;
+  const width = compact ? 380 : 760;
   const padLeft = 64;
   const padRight = 18;
   const padTop = 16;
@@ -100,11 +119,14 @@ export const NetWorthChart: React.FC<NetWorthChartProps> = ({
   });
 
   const hovered = hoveredIdx !== null ? coords[hoveredIdx] ?? null : null;
+  const cursor = hovered ?? (replay ? coords[position] : null);
+  const month = formatYearMonth(series[position].date.slice(0, 7), "long");
   const tooltipOnLeft = hoveredIdx !== null && hoveredIdx > series.length / 2;
   const leftPct = hovered ? (hovered.x / width) * 100 : 0;
 
   return (
     <div
+      ref={setContainer}
       className="chart-wrap"
       onMouseLeave={() => setHoveredIdx(null)}
       data-testid="net-worth-chart"
@@ -147,24 +169,36 @@ export const NetWorthChart: React.FC<NetWorthChartProps> = ({
           </g>
         ))}
 
-        {/* Area gradient fill */}
-        <path d={areaPath} fill={`url(#nw-grad-${gradId})`} />
+        {replay && frame !== null && (
+          <path d={linePath} fill="none" stroke="var(--text-faint)" strokeOpacity=".42"
+            strokeDasharray="4 4" strokeWidth="2" />
+        )}
+        <g className="worth-history" style={{
+          clipPath: replay && frame !== null
+            ? `inset(0 ${100 - (coords[position].x / width) * 100}% 0 0)`
+            : "none",
+        }}>
+          {/* Area gradient fill */}
+          <path className="worth-area" d={areaPath} fill={`url(#nw-grad-${gradId})`} />
 
-        {/* Smooth net worth line */}
-        <path
-          d={linePath}
-          fill="none"
-          stroke="var(--green)"
-          strokeWidth="2.2"
-          strokeLinejoin="round"
-          strokeLinecap="round"
-        />
+          {/* Smooth net worth line */}
+          <path
+            className="worth-line"
+            pathLength={1}
+            d={linePath}
+            fill="none"
+            stroke="var(--green)"
+            strokeWidth="2.2"
+            strokeLinejoin="round"
+            strokeLinecap="round"
+          />
+        </g>
 
         {/* Hover crosshair */}
-        {hovered && (
+        {cursor && (
           <line
-            x1={hovered.x}
-            x2={hovered.x}
+            x1={cursor.x}
+            x2={cursor.x}
             y1={padTop}
             y2={plotBottom}
             stroke="var(--border-strong)"
@@ -173,14 +207,19 @@ export const NetWorthChart: React.FC<NetWorthChartProps> = ({
           />
         )}
 
+        {cursor && replay && (
+          <circle className="worth-cursor" cx={cursor.x} cy={cursor.y} r="10"
+            fill="none" stroke="var(--green)" strokeWidth="1.5" />
+        )}
+
         {/* Data point dots & X-axis labels */}
         {coords.map((c, idx) => {
-          const isActive = hoveredIdx === idx;
+          const isActive = cursor === c;
           const showLabel =
             series.length <= 6 ||
             idx === 0 ||
             idx === series.length - 1 ||
-            idx % 2 === 0;
+            (compact ? idx % 3 === 0 : idx % 2 === 0);
           const ym = c.pt.date.slice(0, 7);
           const monthLabel = formatYearMonth(ym, "short").split(" ")[0] ?? ym;
           return (
@@ -197,6 +236,9 @@ export const NetWorthChart: React.FC<NetWorthChartProps> = ({
               <circle
                 cx={c.x}
                 cy={c.y}
+                opacity={replay && frame !== null && idx > position && !isActive ? 0.4 : 1}
+                className="worth-point"
+                style={{ animationDelay: `${(idx / (coords.length - 1)) * 850}ms` }}
                 r={isActive ? 4.5 : 3}
                 fill="var(--bg-surface)"
                 stroke="var(--green)"
@@ -238,6 +280,32 @@ export const NetWorthChart: React.FC<NetWorthChartProps> = ({
           );
         })}
       </svg>
+
+      {replay && (
+        <div className="worth-replay">
+          <button type="button" className="btn btn-sm"
+            aria-label={playing ? "Pause net worth replay" : "Play net worth history"}
+            onClick={() => {
+              if (!playing && position === lastIndex) setFrame(0);
+              setPlaying(!playing);
+            }}>
+            <span aria-hidden="true">{playing ? "Ⅱ" : "▶"}</span>
+            {playing ? "Pause" : position === lastIndex ? "Replay" : "Play"}
+          </button>
+          <input type="range" min={0} max={lastIndex} value={position}
+            aria-label="Net worth month" aria-valuetext={month}
+            onChange={event => {
+              setPlaying(false);
+              setFrame(event.currentTarget.valueAsNumber);
+            }} />
+          <span className="replay-value">
+            {month}
+            <b className={blurred ? "privacy-blur" : ""}>
+              {formatCents(series[position].net_worth_cents)}
+            </b>
+          </span>
+        </div>
+      )}
 
       {hovered && (
         <div
