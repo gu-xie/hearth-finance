@@ -56,6 +56,7 @@ export const SparklineBars: React.FC<SparklineBarsProps> = ({
           return (
             <rect
               key={idx}
+              className="spend-bar"
               x={x}
               y={y}
               width={barWidth}
@@ -63,7 +64,7 @@ export const SparklineBars: React.FC<SparklineBarsProps> = ({
               rx="2"
               fill={isHovered || isLast ? "var(--chart-expense-2)" : "var(--chart-expense-1)"}
               fillOpacity={isHovered ? 1 : isLast ? 0.92 : 0.45}
-              style={{ transition: "fill-opacity 100ms ease", cursor: "pointer" }}
+              style={{ animationDelay: `${idx * 65}ms`, transition: "fill-opacity 100ms ease", cursor: "pointer" }}
               onMouseEnter={() => setHoveredIdx(idx)}
             />
           );

@@ -1,3 +1,4 @@
+import { useChartLayout } from "./useChartLayout";
 import React, { useState } from "react";
 import type { CashFlowReport } from "../../contracts/types";
 import { usePrivacyBlurOptional } from "../../state/AppContext";
@@ -23,6 +24,7 @@ export const SankeyChart: React.FC<SankeyChartProps> = ({
   height = 240,
   onSelectGroup,
 }) => {
+  const { compact, setContainer } = useChartLayout();
   const blurred = usePrivacyBlurOptional();
   const [hovered, setHovered] = useState<HoveredFlow | null>(null);
 
@@ -46,16 +48,18 @@ export const SankeyChart: React.FC<SankeyChartProps> = ({
     );
   }
 
-  const width = 680;
+  const width = compact ? 400 : 680;
   const padY = 20;
   const usableH = height - padY * 2;
   const totalIn = Math.max(report.income_cents, 1);
 
   // Left labels sit cleanly outside the ribbons in x=[0..140]
-  const leftX = 148;
-  const midX = 330;
-  const rightX = 476;
-  const nodeW = 10;
+  const leftX = compact ? 82 : 148;
+  const midX = compact ? 154 : 330;
+  const rightX = compact ? 222 : 476;
+  const nodeW = compact ? 7 : 10;
+  const shorten = (text: string, limit: number) =>
+    text.length > limit ? text.slice(0, limit - 1) + "…" : text;
 
   const outItems = [
     ...report.expense_groups.slice(0, 5).map((g, i) => ({
@@ -132,6 +136,16 @@ export const SankeyChart: React.FC<SankeyChartProps> = ({
     return `M ${x0} ${y0} C ${cx} ${y0}, ${cx} ${y1}, ${x1} ${y1} L ${x1} ${y1 + h1} C ${cx} ${y1 + h1}, ${cx} ${y0 + h0}, ${x0} ${y0 + h0} Z`;
   };
 
+  // Trace the same cubic as the ribbon edges, halfway between them.
+  const stream = (from: number, y: number, to: number, endY: number, color: string) => {
+    const mid = (from + to) / 2;
+    return (
+      <path className="flow-stream" pathLength={100} pointerEvents="none"
+        d={`M${from} ${y} C${mid} ${y}, ${mid} ${endY}, ${to} ${endY}`}
+        stroke={color} fill="none" strokeLinecap="round" />
+    );
+  };
+
   const getRibbonOpacity = (key: string) => {
     if (!hovered) return 0.26;
     return hovered.key === key ? 0.55 : 0.12;
@@ -141,6 +155,7 @@ export const SankeyChart: React.FC<SankeyChartProps> = ({
 
   return (
     <div
+      ref={setContainer}
       className="chart-wrap"
       onMouseLeave={() => setHovered(null)}
       data-testid="sankey-chart"
@@ -156,28 +171,31 @@ export const SankeyChart: React.FC<SankeyChartProps> = ({
           const key = `l-${ln.id}`;
           const segH = (ln.amount_cents / totalIn) * midH;
           const path = ribbonPath(leftX + nodeW, ln.y, ln.h, midX, midInOffset, segH);
+          const center = midInOffset + segH / 2;
           midInOffset += segH;
           return (
-            <path
-              key={key}
-              d={path}
-              fill="var(--chart-income)"
-              fillOpacity={getRibbonOpacity(key)}
-              style={{
-                cursor: canDrill ? "pointer" : "default",
-                transition: "fill-opacity 120ms ease",
-              }}
-              onMouseEnter={() =>
-                setHovered({
-                  key,
-                  label: ln.label,
-                  amount_cents: ln.amount_cents,
-                  pct: ln.pct,
-                  kind: "income",
-                })
-              }
-              onClick={() => onSelectGroup?.(ln.label, "income")}
-            />
+            <g key={key} className="flow-ribbon">
+              <path
+                d={path}
+                fill="var(--chart-income)"
+                fillOpacity={getRibbonOpacity(key)}
+                style={{
+                  cursor: canDrill ? "pointer" : "default",
+                  transition: "fill-opacity 120ms ease",
+                }}
+                onMouseEnter={() =>
+                  setHovered({
+                    key,
+                    label: ln.label,
+                    amount_cents: ln.amount_cents,
+                    pct: ln.pct,
+                    kind: "income",
+                  })
+                }
+                onClick={() => onSelectGroup?.(ln.label, "income")}
+              />
+              {stream(leftX + nodeW, ln.y + ln.h / 2, midX, center, "var(--chart-income)")}
+            </g>
           );
         })}
 
@@ -186,31 +204,34 @@ export const SankeyChart: React.FC<SankeyChartProps> = ({
           const key = `r-${rn.id}`;
           const segH = (rn.amount_cents / totalOut) * midH;
           const path = ribbonPath(midX + nodeW, midOutOffset, segH, rightX, rn.y, rn.h);
+          const center = midOutOffset + segH / 2;
           midOutOffset += segH;
           const clickable = canDrill && rn.kind !== "savings";
           return (
-            <path
-              key={key}
-              d={path}
-              fill={rn.color}
-              fillOpacity={getRibbonOpacity(key)}
-              style={{
-                cursor: clickable ? "pointer" : "default",
-                transition: "fill-opacity 120ms ease",
-              }}
-              onMouseEnter={() =>
-                setHovered({
-                  key,
-                  label: rn.label,
-                  amount_cents: rn.amount_cents,
-                  pct: rn.pct,
-                  kind: rn.kind,
-                })
-              }
-              onClick={() => {
-                if (clickable) onSelectGroup?.(rn.label, rn.kind);
-              }}
-            />
+            <g key={key} className="flow-ribbon">
+              <path
+                d={path}
+                fill={rn.color}
+                fillOpacity={getRibbonOpacity(key)}
+                style={{
+                  cursor: clickable ? "pointer" : "default",
+                  transition: "fill-opacity 120ms ease",
+                }}
+                onMouseEnter={() =>
+                  setHovered({
+                    key,
+                    label: rn.label,
+                    amount_cents: rn.amount_cents,
+                    pct: rn.pct,
+                    kind: rn.kind,
+                  })
+                }
+                onClick={() => {
+                  if (clickable) onSelectGroup?.(rn.label, rn.kind);
+                }}
+              />
+              {stream(midX + nodeW, center, rightX, rn.y + rn.h / 2, rn.color)}
+            </g>
           );
         })}
 
@@ -241,7 +262,7 @@ export const SankeyChart: React.FC<SankeyChartProps> = ({
                 fontSize="11"
                 fontWeight="500"
               >
-                {ln.label.length > 18 ? `${ln.label.slice(0, 17)}…` : ln.label}
+                {shorten(ln.label, compact ? 11 : 18)}
               </text>
               <text
                 x={leftX - 8}
@@ -300,7 +321,7 @@ export const SankeyChart: React.FC<SankeyChartProps> = ({
                 fontSize="11"
                 fontWeight={rn.kind === "savings" ? "600" : "500"}
               >
-                {rn.label.length > 16 ? `${rn.label.slice(0, 15)}…` : rn.label}
+                {shorten(rn.label, compact ? 12 : 16)}
               </text>
               {/* % of inflow pill */}
               <rect

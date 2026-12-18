@@ -1,3 +1,4 @@
+import { BalanceSky } from "../shared/BalanceSky";
 import React, { useEffect, useState } from "react";
 import { api, ApiError } from "../../contracts/api";
 import type {
@@ -229,12 +230,13 @@ export const DashboardPage: React.FC = () => {
         <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
           {recurring.slice(0, 5).map((r) => (
             <div
-              key={r.id} className="dashboard-row"
+              key={r.id} className="dashboard-row bill-row"
             >
+              <span className="bill-mark" aria-hidden="true">{r.merchant_name.slice(0, 1)}</span>
               <div style={{ minWidth: 0 }}>
                 <div style={{ fontWeight: 500, fontSize: 12 }}>{r.merchant_name}</div>
                 <div style={{ fontSize: 11, color: "var(--text-muted)" }} className="tabular-nums">
-                  Due {r.next_expected_date} · {r.cadence}
+                  Due <time dateTime={r.next_expected_date}>{new Date(r.next_expected_date + "T00:00:00Z").toLocaleDateString("en-US", { month: "short", day: "numeric", timeZone: "UTC" })}</time> · {r.cadence}
                 </div>
               </div>
               <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
@@ -252,8 +254,9 @@ export const DashboardPage: React.FC = () => {
 
   const panels = (
     <div className="dashboard-panels">
-      <div className="grid-main-aside">
+      <div className="dashboard-primary">
         <div className="card portfolio" data-theme="dark">
+          <BalanceSky />
           <div className="card-header" style={{ alignItems: "flex-start" }}>
             <div>
               <div className="section-label">Household Net Worth</div>
@@ -271,52 +274,38 @@ export const DashboardPage: React.FC = () => {
               </div>
             </div>
 
-            <div style={{ display: "flex", alignItems: "center", gap: 16, flexWrap: "wrap", justifyContent: "flex-end" }}>
-              <div style={{ display: "flex", gap: 16, textAlign: "right" }}>
-                <div>
-                  <div className="section-label">Assets</div>
-                  <div style={{ fontWeight: 600, marginTop: 2 }}>
-                    <MoneyCell cents={latestNw?.assets_cents ?? 0} />
-                  </div>
-                </div>
-                <div>
-                  <div className="section-label">Liabilities</div>
-                  <div style={{ fontWeight: 600, marginTop: 2 }}>
-                    <MoneyCell cents={-(latestNw?.liabilities_cents ?? 0)} />
-                  </div>
-                </div>
-              </div>
-
-              <div className="segmented" role="group" aria-label="Net worth timeframe">
-                {(["3M", "6M", "1Y"] as NetWorthTimeframe[]).map((tf) => (
-                  <button
-                    key={tf}
-                    type="button"
-                    className={`segmented-btn ${timeframe === tf ? "active" : ""}`}
-                    aria-pressed={timeframe === tf}
-                    onClick={() => setTimeframe(tf)}
-                    style={{ padding: "3px 8px", fontSize: 11 }}
-                  >
-                    {tf}
-                  </button>
-                ))}
-              </div>
+            <div className="segmented" role="group" aria-label="Net worth timeframe">
+              {(["3M", "6M", "1Y"] as NetWorthTimeframe[]).map((tf) => (
+                <button
+                  key={tf}
+                  type="button"
+                  className={`segmented-btn ${timeframe === tf ? "active" : ""}`}
+                  aria-pressed={timeframe === tf}
+                  onClick={() => setTimeframe(tf)}
+                  style={{ padding: "3px 8px", fontSize: 11 }}
+                >
+                  {tf}
+                </button>
+              ))}
             </div>
           </div>
 
-          <NetWorthChart points={netWorth} timeframe={timeframe} height={210} />
+          <NetWorthChart replay key={timeframe} points={netWorth} timeframe={timeframe} height={210} />
 
-          <div
-            style={{
-              display: "flex",
-              justifyContent: "space-between",
-              alignItems: "center",
-              flexWrap: "wrap",
-              marginTop: 10,
-              fontSize: 12,
-              color: "var(--text-muted)",
-            }}
-          >
+          <div className="balance-breakdown">
+            <div>
+              <div className="section-label">Assets</div>
+              <MoneyCell cents={latestNw?.assets_cents ?? 0} />
+            </div>
+            <div>
+              <div className="section-label">Liabilities</div>
+              <MoneyCell cents={-(latestNw?.liabilities_cents ?? 0)} />
+            </div>
+            <button type="button" className="btn btn-sm btn-ghost" onClick={() => setRoute("accounts")}>
+              View accounts →
+            </button>
+          </div>
+          <div className="portfolio-links">
             <span>
               {accounts.length} visible {accounts.length === 1 ? "account" : "accounts"} (
               {accounts.filter((a) => a.visibility === "private").length} private)
@@ -331,16 +320,12 @@ export const DashboardPage: React.FC = () => {
           </div>
         </div>
 
-        {needsAttention ? connectionHealth : upcomingBills}
-      </div>
-
-      <div className="grid-main-aside">
-        <div className="card">
+        <div className="card cash-flow">
           <div className="card-header">
             <div>
               <h2 className="card-title">Cash Flow — {formatYearMonth(cashFlow?.month ?? currentMonth, "long")}</h2>
               <div style={{ fontSize: 11, color: "var(--text-muted)" }}>
-                Transfers excluded · Click any flow to drill down · Savings rate{" "}
+                Transfers excluded · Select a flow to explore · Savings rate{" "}
                 <strong className="tabular-nums" style={{ color: "var(--green)" }}>
                   {cashFlow?.savings_rate_pct ?? 0}%
                 </strong>
@@ -360,6 +345,9 @@ export const DashboardPage: React.FC = () => {
           {cashFlow && <SankeyChart report={cashFlow} onSelectGroup={handleSankeySelect} />}
         </div>
 
+      </div>
+      <div className="dashboard-rail">
+        {needsAttention ? connectionHealth : upcomingBills}
         {needsAttention ? upcomingBills : connectionHealth}
       </div>
       {/* Inline Ask Hearth AI Bar */}

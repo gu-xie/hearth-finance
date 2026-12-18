@@ -1,3 +1,4 @@
+import { BalanceSky } from "../shared/BalanceSky";
 import React, { useEffect, useMemo, useState } from "react";
 import { api } from "../../contracts/api";
 import type {
@@ -581,7 +582,8 @@ export const AccountsPage: React.FC = () => {
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
       {/* Assets vs Liabilities Summary Header */}
-      <div className="card">
+      <div className="card balance-sheet" data-theme="dark">
+        <BalanceSky />
         <div className="card-header" style={{ marginBottom: 10 }}>
           <div>
             <div className="section-label">Balance Sheet Summary</div>

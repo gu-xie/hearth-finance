@@ -298,6 +298,19 @@ describe("Issue #24 UX Polish: Command Palette, Onboarding, Charts, Accounts & M
     fireEvent.click(btn3M);
     expect(btn3M).toHaveClass("active");
 
+    const month = screen.getByRole("slider", { name: "Net worth month" });
+    expect(month).toHaveValue("2");
+    fireEvent.click(screen.getByRole("button", { name: "Play net worth history" }));
+    expect(month).toHaveValue("0");
+    fireEvent.click(screen.getByRole("button", { name: "Pause net worth replay" }));
+    fireEvent.change(month, { target: { value: "1" } });
+    expect(month).toHaveValue("1");
+    fireEvent.click(screen.getByRole("button", { name: "Toggle Privacy Blur" }));
+    expect(screen.getByTestId("net-worth-chart").querySelector(".replay-value b")).toHaveClass("privacy-blur");
+    fireEvent.click(screen.getByRole("button", { name: "Toggle Privacy Blur" }));
+    fireEvent.click(screen.getByRole("button", { name: "6M" }));
+    expect(screen.getByRole("slider", { name: "Net worth month" })).toHaveValue("5");
+
     // Click an expense group on Sankey to drill down to Transactions in All mode
     const housingLabel = screen.getByText("Housing");
     fireEvent.click(housingLabel);

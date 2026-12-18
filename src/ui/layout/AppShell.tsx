@@ -216,7 +216,7 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
       {
         id: "act-theme",
         group: "Quick Actions",
-        label: theme === "dark" ? "Toggle Theme (Crisp Alabaster Light)" : "Toggle Theme (Smoked Graphite Dark)",
+        label: theme === "dark" ? "Toggle Theme (Light)" : "Toggle Theme (Dark)",
         icon: theme === "dark" ? "sun" : "moon",
         hint: "L",
         run: () => toggleTheme(),
@@ -293,6 +293,20 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
       el.scrollIntoView({ block: "nearest" });
     }
   }, [cmdActiveIndex, commandPaletteOpen]);
+
+  const navigation = useRef<HTMLElement>(null);
+  const lastPosition = useRef<number | null>(null);
+  React.useLayoutEffect(() => {
+    const active = navigation.current?.querySelector<HTMLElement>('[aria-current="page"]');
+    if (!active) return;
+    const previous = lastPosition.current;
+    lastPosition.current = active.offsetTop;
+    if (previous == null || !active.animate || !window.matchMedia("(prefers-reduced-motion: no-preference)").matches) return;
+    active.animate(
+      [{ transform: `translateY(${previous - active.offsetTop}px)` }, { transform: "translateY(0)" }],
+      { duration: 390, easing: "cubic-bezier(.16,1,.3,1)", pseudoElement: "::before" },
+    );
+  }, [route]);
 
   const executeCommand = (item: CommandItem) => {
     setCommandPaletteOpen(false);
@@ -399,7 +413,7 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
             </button>
           </div>
 
-          <nav className="sidebar-nav">
+          <nav ref={navigation} className="sidebar-nav">
             {sections.map((section) => (
               <React.Fragment key={section}>
                 <div className="nav-section-label">{section}</div>
@@ -407,6 +421,7 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
                   <button
                     key={item.id}
                     type="button"
+                    aria-current={route === item.id ? "page" : undefined}
                     className={`nav-item ${route === item.id ? "active" : ""}`}
                     onClick={() => {
                       setRoute(item.id);
@@ -414,7 +429,7 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
                     }}
                   >
                     <span className="nav-item-left">
-                      <Icon name={item.icon} size={15} />
+                      <Icon name={item.icon} size={17} />
                       <span>{item.label}</span>
                     </span>
                     {item.id === "transactions" && unreviewedCount > 0 && (
@@ -490,7 +505,7 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
               >
                 <Icon name="menu" size={16} />
               </button>
-              <span className="topbar-title" title={meta.subtitle}>{meta.title}</span>
+              <span key={route} className="topbar-title" title={meta.subtitle}>{meta.title}</span>
             </div>
 
             <div className="topbar-right">
@@ -550,7 +565,7 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
             </div>
           </header>
 
-          <main className={`page-scroll ${meta.flush ? "flush" : ""}`}>
+          <main key={route} className={`page-scroll ${meta.flush ? "flush" : ""}`}>
             {edition === "saas" && entitlement && !entitlement.is_writable && (
               <div
                 className="card"
