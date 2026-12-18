@@ -21,6 +21,7 @@ use tower_http::trace::TraceLayer;
 use url::Url;
 
 const STRICT_CSP: &str = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self' data:; connect-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'self'";
+const PLAID_ENABLED_CSP: &str = "default-src 'self'; script-src 'self' https://cdn.plaid.com; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self' data:; connect-src 'self' https://cdn.plaid.com https://sandbox.plaid.com https://production.plaid.com; frame-src 'self' https://cdn.plaid.com; object-src 'none'; frame-ancestors 'none'; base-uri 'self'";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct OriginTriple {
@@ -171,12 +172,21 @@ async fn csrf_origin_middleware(
     }
 }
 
-async fn security_headers_middleware(req: Request, next: Next) -> Response {
+async fn security_headers_middleware(
+    State(state): State<AppState>,
+    req: Request,
+    next: Next,
+) -> Response {
     let mut resp = next.run(req).await;
     let headers = resp.headers_mut();
+    let csp = if !state.local_only_mode() && state.is_plaid_byo_configured() {
+        PLAID_ENABLED_CSP
+    } else {
+        STRICT_CSP
+    };
     headers.insert(
         axum::http::header::CONTENT_SECURITY_POLICY,
-        HeaderValue::from_static(STRICT_CSP),
+        HeaderValue::from_static(csp),
     );
     headers.insert(
         axum::http::header::X_CONTENT_TYPE_OPTIONS,
@@ -242,7 +252,10 @@ pub fn build_router(state: AppState) -> Router {
         .route("/healthz", get(healthz))
         .nest("/api/v1", api_router)
         .fallback_service(spa_service)
-        .layer(middleware::from_fn(security_headers_middleware))
+        .layer(middleware::from_fn_with_state(
+            state.clone(),
+            security_headers_middleware,
+        ))
         .layer(RequestBodyLimitLayer::new(16 * 1024 * 1024))
         .layer(TraceLayer::new_for_http())
         .with_state(state)

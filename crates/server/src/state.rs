@@ -9,7 +9,7 @@ use hearth_classify::{
 use hearth_connectors::mock::{
     MockConnectorMode, MockPlaidConnector, MockSimpleFinConnector, MockTellerConnector,
 };
-use hearth_core::config::{DecisionRouterMode, HearthConfig};
+use hearth_core::config::{DecisionRouterMode, HearthConfig, SyncConfig};
 use hearth_core::db::{Database, MasterKey};
 use hearth_core::demo::{seed_demo_data, DEMO_ALEX_ID};
 use hearth_core::vault::{EncryptedSqlVault, SecretStore};
@@ -17,8 +17,28 @@ use hearth_insights::{InsightsProvider, MockInsightsProvider, OpenAiCompatibleIn
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use tokio::sync::broadcast;
+use zeroize::Zeroizing;
+
+/// Authenticated outbound relay coordinates injected by `hearth-vault` when paired
+/// with the Hearth Money Cloudflare Worker. Used for stateless Managed Plaid syncing
+/// without exposing platform Plaid credentials or storing user tokens in the cloud.
+#[derive(Clone)]
+pub struct CloudRelayConfig {
+    pub base_url: String,
+    pub vault_token: Zeroizing<String>,
+}
+
+impl std::fmt::Debug for CloudRelayConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CloudRelayConfig")
+            .field("base_url", &self.base_url)
+            .field("vault_token", &"[REDACTED]")
+            .finish()
+    }
+}
 
 /// Server-Sent Event payload broadcast on `/api/v1/events`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -68,6 +88,10 @@ pub struct AppStateInner {
     /// Strictly opt-in per-process shared secret used ONLY by `hearth-vault` for
     /// in-process multiplexed tunnel dispatch. Always `None` in standalone HTTP mode.
     pub tunnel_auth_secret: Option<String>,
+    /// Optional cloud control-plane relay coordinates (populated only by `hearth-vault`).
+    pub cloud_relay: Option<CloudRelayConfig>,
+    /// Cached flag indicating whether shared BYO Plaid credentials are saved in SQLCipher.
+    pub plaid_byo_configured: AtomicBool,
 }
 
 /// Thread-safe, cheaply cloneable Axum state handle.
@@ -92,7 +116,7 @@ impl AppState {
         config: HearthConfig,
         static_dir: PathBuf,
     ) -> anyhow::Result<Self> {
-        Self::new_with_tunnel_secret(db, master_key, config, static_dir, None)
+        Self::new_with_tunnel_secret(db, master_key, config, static_dir, None, None)
     }
 
     /// Builds `AppState` for the embedded `hearth-vault` agent with a per-process
@@ -103,25 +127,53 @@ impl AppState {
         config: HearthConfig,
         tunnel_auth_secret: String,
     ) -> anyhow::Result<Self> {
+        Self::new_for_vault_tunnel_with_relay(db, master_key, config, tunnel_auth_secret, None)
+    }
+
+    /// Builds `AppState` for the embedded `hearth-vault` agent with both tunnel auth
+    /// and optional outbound cloud relay coordinates (for stateless Managed Plaid sync).
+    pub fn new_for_vault_tunnel_with_relay(
+        db: Database,
+        master_key: &MasterKey,
+        config: HearthConfig,
+        tunnel_auth_secret: String,
+        cloud_relay: Option<CloudRelayConfig>,
+    ) -> anyhow::Result<Self> {
         Self::new_with_tunnel_secret(
             db,
             master_key,
             config,
             PathBuf::from("./dist"),
             Some(tunnel_auth_secret),
+            cloud_relay,
         )
     }
 
     fn new_with_tunnel_secret(
         db: Database,
         master_key: &MasterKey,
-        config: HearthConfig,
+        mut config: HearthConfig,
         static_dir: PathBuf,
         tunnel_auth_secret: Option<String>,
+        cloud_relay: Option<CloudRelayConfig>,
     ) -> anyhow::Result<Self> {
         let demo_mode = config.server.demo_mode;
         let db = Arc::new(Mutex::new(db));
         let vault = Arc::new(EncryptedSqlVault::new(Arc::clone(&db), master_key)?);
+
+        // Restore persisted auto-sync settings if previously saved in the encrypted vault.
+        if let Ok(Some(raw_sync)) = vault.get("sync.settings") {
+            if let Ok(saved_sync) = serde_json::from_str::<SyncConfig>(raw_sync.as_str()) {
+                if saved_sync.interval_minutes > 0 {
+                    config.sync = saved_sync;
+                }
+            }
+        }
+        let plaid_byo_configured = vault
+            .get("plaid.byo.client_id")
+            .ok()
+            .flatten()
+            .is_some();
 
         if demo_mode {
             let guard = db
@@ -155,6 +207,8 @@ impl AppState {
             demo_mocks: RwLock::new(demo_mocks),
             static_dir,
             tunnel_auth_secret,
+            cloud_relay,
+            plaid_byo_configured: AtomicBool::new(plaid_byo_configured),
         })))
     }
 
@@ -252,6 +306,14 @@ impl AppState {
             .read()
             .map(|c| c.privacy.local_only_mode)
             .unwrap_or(false)
+    }
+
+    pub fn is_plaid_byo_configured(&self) -> bool {
+        self.plaid_byo_configured.load(Ordering::Relaxed)
+    }
+
+    pub fn set_plaid_byo_configured(&self, configured: bool) {
+        self.plaid_byo_configured.store(configured, Ordering::Relaxed);
     }
 
     pub fn emit_event(&self, event: impl Into<String>, data: serde_json::Value) {

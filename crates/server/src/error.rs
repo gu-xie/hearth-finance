@@ -44,6 +44,18 @@ impl ApiError {
     pub fn internal(msg: impl Into<String>) -> Self {
         Self::Internal(msg.into())
     }
+
+    pub fn message(&self) -> &str {
+        match self {
+            Self::BadRequest(m)
+            | Self::Unauthorized(m)
+            | Self::Forbidden(m)
+            | Self::NotFound(m)
+            | Self::Conflict(m)
+            | Self::Unprocessable(m)
+            | Self::Internal(m) => m.as_str(),
+        }
+    }
 }
 
 impl IntoResponse for ApiError {

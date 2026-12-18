@@ -567,6 +567,53 @@ export interface SyncResult {
   promoted_pending: number;
   updated_accounts: number;
   connection_id?: string;
+  synced_connections?: number;
+  failed?: number;
+  skipped_local_only?: boolean;
+}
+
+export interface SyncSettings {
+  enabled: boolean;
+  interval_minutes: number;
+  lookback_days: number;
+}
+
+export type PlaidEnvironment = "sandbox" | "development" | "production";
+
+export interface ManagedPlaidStatus {
+  enabled: boolean;
+  configured: boolean;
+  environment: PlaidEnvironment;
+  eligible: boolean;
+  reason: string | null;
+}
+
+export interface VaultPlaidConfig {
+  byo_configured: boolean;
+  environment: PlaidEnvironment;
+  managed_proxy_available: boolean;
+  local_only_mode: boolean;
+}
+
+export interface PlaidLinkTokenResponse {
+  link_token: string;
+  expiration?: string;
+  mode?: "managed" | "byo";
+  environment?: PlaidEnvironment;
+}
+
+export interface ManagedPlaidExchangeResponse {
+  ok: boolean;
+  item_id: string;
+  display_name: string;
+  connection_id: string | null;
+}
+
+export interface ConnectionWithSyncResponse {
+  connection: Connection;
+  sync?: SyncResult;
+  sync_error?: string;
+  item_id?: string;
 }
 
 export interface ConnectorHealth {

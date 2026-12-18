@@ -261,6 +261,7 @@ async fn cmd_run(
         cmd_pair(paths, server_override.clone(), None).await?;
     }
     let runtime = open_vault_runtime(paths, server_override.as_deref())?;
+    let sync_handle = hearth_server::routes::connections::spawn_background_sync(runtime.state);
     let tunnel = run_tunnel_forever(
         runtime.tunnel_url,
         runtime.vault_token,
@@ -278,6 +279,7 @@ async fn cmd_run(
             _ = monitor_updates(automatic) => (),
         }
     }
+    sync_handle.abort();
     Ok(())
 }
 

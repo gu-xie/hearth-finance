@@ -3,6 +3,7 @@ import { createApp } from "../app";
 import { base64UrlEncode, sha256Hex } from "../crypto";
 import { SESSION_COOKIE_NAME } from "../routes/auth";
 import { InMemoryControlPlaneStore } from "../store";
+import { buildContentSecurityPolicy, PLAID_ENABLED_CSP, STRICT_CSP } from "../security";
 import type { Env, PlanCode } from "../types";
 
 const TEST_CLIENT_ID = "plaid-client-test-platform-id";
@@ -645,3 +646,232 @@ describe.each(["sandbox", "production"] as const)(
     });
   },
 );
+
+async function pairVaultForHousehold(
+  store: InMemoryControlPlaneStore,
+  householdId: string,
+  userId: string,
+  rawToken: string,
+) {
+  const codeHash = await sha256Hex(`CODE-${rawToken}`);
+  const pollHash = await sha256Hex(`POLL-${rawToken}`);
+  await store.createPairingCode({
+    codeHash,
+    tempSecretHash: pollHash,
+    deviceName: "Test Mac",
+    os: "macos",
+    appVersion: "0.7.1",
+    expiresAt: new Date(Date.now() + 60_000).toISOString(),
+  });
+  await store.confirmPairingCode({
+    codeHash,
+    householdId,
+    userId,
+    nowIso: new Date().toISOString(),
+  });
+  await store.pollAndConsumePairingCode({
+    tempSecretHash: pollHash,
+    newTokenHash: await sha256Hex(rawToken),
+    nowIso: new Date().toISOString(),
+  });
+}
+
+describe("Managed Plaid Vault Proxy (/api/v1/plaid-vault) & CSP", () => {
+  it("keeps STRICT_CSP when disabled and allows Plaid Link origins when enabled", () => {
+    expect(buildContentSecurityPolicy({})).toBe(STRICT_CSP);
+    expect(buildContentSecurityPolicy({ MANAGED_PLAID_ENABLED: "false" })).toBe(STRICT_CSP);
+    expect(buildContentSecurityPolicy({ MANAGED_PLAID_ENABLED: "true" })).toBe(PLAID_ENABLED_CSP);
+    expect(PLAID_ENABLED_CSP).toContain("https://cdn.plaid.com");
+    expect(PLAID_ENABLED_CSP).toContain("frame-src 'self' https://cdn.plaid.com");
+  });
+
+  it("blocks /api/v1/plaid-vault/* when MANAGED_PLAID_ENABLED is false", async () => {
+    const plaidFetch = vi.fn(async () => Response.json({}));
+    const app = createApp({ plaidFetch });
+    const res = await app.request(
+      "https://hearthmoney.app/api/v1/plaid-vault/accounts/get",
+      {
+        method: "POST",
+        headers: { host: "hearthmoney.app", authorization: "Bearer some-token", "content-type": "application/json" },
+        body: JSON.stringify({ access_token: "access-sandbox-1" }),
+      },
+      makeEnv({ MANAGED_PLAID_ENABLED: "false" }),
+    );
+    expect(res.status).toBe(403);
+    expect(await res.json()).toMatchObject({ code: "managed_plaid_disabled" });
+    expect(plaidFetch).not.toHaveBeenCalled();
+  });
+
+  it("rejects missing/invalid vault tokens with 401 and ineligible plans with 403", async () => {
+    const store = new InMemoryControlPlaneStore();
+    const { user, household } = await createSessionForPlan(store, "founding_member", "sess-founding");
+    await pairVaultForHousehold(store, household.id, user.id, "vt-founding");
+
+    const plaidFetch = vi.fn(async () => Response.json({}));
+    const app = createApp({ store, plaidFetch });
+    const env = makeEnv({ MANAGED_PLAID_ENABLED: "true" });
+
+    const unauth = await app.request(
+      "https://hearthmoney.app/api/v1/plaid-vault/transactions/sync",
+      {
+        method: "POST",
+        headers: { host: "hearthmoney.app", authorization: "Bearer bad-token", "content-type": "application/json" },
+        body: JSON.stringify({ access_token: "access-sandbox-1" }),
+      },
+      env,
+    );
+    expect(unauth.status).toBe(401);
+
+    const ineligible = await app.request(
+      "https://hearthmoney.app/api/v1/plaid-vault/transactions/sync",
+      {
+        method: "POST",
+        headers: { host: "hearthmoney.app", authorization: "Bearer vt-founding", "content-type": "application/json" },
+        body: JSON.stringify({ access_token: "access-sandbox-1" }),
+      },
+      env,
+    );
+    expect(ineligible.status).toBe(403);
+    expect(await ineligible.json()).toMatchObject({ code: "plan_upgrade_required" });
+    expect(plaidFetch).not.toHaveBeenCalled();
+  });
+
+  it("injects platform client_id/secret for authorized vault on /accounts/get, /transactions/sync, and update-mode /link/token/create", async () => {
+    const store = new InMemoryControlPlaneStore();
+    const { user, household } = await createSessionForPlan(store, "pro_managed_sync", "sess-pro-vault");
+    await pairVaultForHousehold(store, household.id, user.id, "vt-pro-valid");
+
+    const seen: Array<{ url: string; body: Record<string, unknown> }> = [];
+    const plaidFetch = vi.fn(async (url: string, init: RequestInit) => {
+      const body = JSON.parse(init.body as string) as Record<string, unknown>;
+      seen.push({ url, body });
+      if (url.endsWith("/accounts/get")) {
+        return Response.json({ accounts: [{ account_id: "a1", name: "Checking" }] });
+      }
+      if (url.endsWith("/transactions/sync")) {
+        return Response.json({ accounts: [], added: [], modified: [], removed: [], next_cursor: "c2", has_more: false });
+      }
+      if (url.endsWith("/link/token/create")) {
+        return Response.json({ link_token: "link-update-tok", expiration: "2026-12-19T00:00:00Z" });
+      }
+      return new Response("not found", { status: 404 });
+    });
+
+    const app = createApp({ store, plaidFetch });
+    const env = makeEnv({ MANAGED_PLAID_ENABLED: "true" });
+    const headers = {
+      host: "hearthmoney.app",
+      authorization: "Bearer vt-pro-valid",
+      "content-type": "application/json",
+    };
+
+    const acctRes = await app.request(
+      "https://hearthmoney.app/api/v1/plaid-vault/accounts/get",
+      { method: "POST", headers, body: JSON.stringify({ access_token: "access-sandbox-user-tok", evil: "drop-me" }) },
+      env,
+    );
+    expect(acctRes.status).toBe(200);
+    const acctText = await acctRes.text();
+    expect(acctText).not.toContain(TEST_CLIENT_ID);
+    expect(acctText).not.toContain(TEST_SECRET);
+    expect(seen[0]).toEqual({
+      url: "https://sandbox.plaid.com/accounts/get",
+      body: { client_id: TEST_CLIENT_ID, secret: TEST_SECRET, access_token: "access-sandbox-user-tok" },
+    });
+
+    const syncRes = await app.request(
+      "https://hearthmoney.app/api/v1/plaid-vault/transactions/sync",
+      { method: "POST", headers, body: JSON.stringify({ access_token: "access-sandbox-user-tok", cursor: "c1", count: 9999 }) },
+      env,
+    );
+    expect(syncRes.status).toBe(200);
+    expect(seen[1]).toEqual({
+      url: "https://sandbox.plaid.com/transactions/sync",
+      body: {
+        client_id: TEST_CLIENT_ID,
+        secret: TEST_SECRET,
+        access_token: "access-sandbox-user-tok",
+        cursor: "c1",
+        count: 500,
+      },
+    });
+
+    // Update-mode link token requires access_token
+    const missingTok = await app.request(
+      "https://hearthmoney.app/api/v1/plaid-vault/link/token/create",
+      { method: "POST", headers, body: JSON.stringify({ user: { client_user_id: "u1" } }) },
+      env,
+    );
+    expect(missingTok.status).toBe(400);
+
+    const updRes = await app.request(
+      "https://hearthmoney.app/api/v1/plaid-vault/link/token/create",
+      {
+        method: "POST",
+        headers,
+        body: JSON.stringify({
+          access_token: "access-sandbox-user-tok",
+          user: { client_user_id: "u1" },
+          redirect_uri: "https://hearthmoney.app/",
+        }),
+      },
+      env,
+    );
+    expect(updRes.status).toBe(200);
+    expect(await updRes.json()).toMatchObject({ link_token: "link-update-tok" });
+    expect(seen[2]?.body).toMatchObject({
+      client_id: TEST_CLIENT_ID,
+      secret: TEST_SECRET,
+      access_token: "access-sandbox-user-tok",
+      redirect_uri: "https://hearthmoney.app/",
+    });
+    expect(seen[2]?.body.products).toBeUndefined();
+  });
+
+  it("returns connection_id from /exchange and validates redirect_uri on /link-token", async () => {
+    const store = new InMemoryControlPlaneStore();
+    await createSessionForPlan(store, "pro_managed_sync", "sess-ex-id");
+    const { namespace: fakeRelay } = makeFakeRelay(async () => Response.json({ id: "conn-new-42" }));
+
+    const app = createApp({
+      store,
+      plaidFetch: async (url) => {
+        if (url.endsWith("/link/token/create")) {
+          return Response.json({ link_token: "link-sandbox-ok" });
+        }
+        return Response.json({ access_token: "access-sandbox-ok", item_id: "item-ok" });
+      },
+    });
+    const env = makeEnv({ MANAGED_PLAID_ENABLED: "true", VAULT_RELAY: fakeRelay });
+    const headers = {
+      host: "hearthmoney.app",
+      origin: "https://hearthmoney.app",
+      cookie: `${SESSION_COOKIE_NAME}=sess-ex-id`,
+      "content-type": "application/json",
+    };
+
+    const badRedirect = await app.request(
+      "https://hearthmoney.app/api/v1/plaid/link-token",
+      { method: "POST", headers, body: JSON.stringify({ redirect_uri: "https://evil.example/cb" }) },
+      env,
+    );
+    expect(badRedirect.status).toBe(400);
+
+    const exRes = await app.request(
+      "https://hearthmoney.app/api/v1/plaid/exchange",
+      {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ public_token: "pub-1", institution_name: "Chase", institution_id: "ins_56" }),
+      },
+      env,
+    );
+    expect(exRes.status).toBe(200);
+    expect(await exRes.json()).toEqual({
+      ok: true,
+      item_id: "item-ok",
+      display_name: "Chase",
+      connection_id: "conn-new-42",
+    });
+  });
+});

@@ -150,16 +150,19 @@ struct IpcEnvelope {
 struct RunningTunnel {
     shutdown_tx: watch::Sender<bool>,
     handle: JoinHandle<()>,
+    sync_handle: JoinHandle<()>,
 }
 
 impl RunningTunnel {
     fn stop(self) {
         let _ = self.shutdown_tx.send(true);
+        self.sync_handle.abort();
         self.handle.abort();
     }
 
     async fn stop_and_wait(self) {
         let _ = self.shutdown_tx.send(true);
+        self.sync_handle.abort();
         let mut handle = self.handle;
         if tokio::time::timeout(Duration::from_secs(2), &mut handle)
             .await
@@ -626,10 +629,16 @@ fn spawn_tunnel(
         .await;
     });
 
+    let sync_handle = {
+        let _guard = rt.enter();
+        hearth_server::routes::connections::spawn_background_sync(runtime.state)
+    };
+
     let _ = proxy.send_event(GuiEvent::Tunnel(TunnelState::Connecting));
     Ok(RunningTunnel {
         shutdown_tx,
         handle,
+        sync_handle,
     })
 }
 

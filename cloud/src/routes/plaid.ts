@@ -1,8 +1,11 @@
 import { Hono, type MiddlewareHandler } from "hono";
 import { base64UrlDecode, timingSafeEqual } from "../crypto";
+import { computeEntitlement } from "../entitlements";
+import { urlToOriginTriple } from "../security";
 import type { Env, HouseholdRecord } from "../types";
 import type { AppEnv } from "./auth";
 import { requireSession } from "./auth";
+import { authenticateVaultBearer } from "./vaults";
 
 export type PlaidFetch = (input: string, init: RequestInit) => Promise<Response>;
 
@@ -27,6 +30,36 @@ export const requireManagedPlaidEnabled: MiddlewareHandler<AppEnv> = async (c, n
   await next();
 };
 
+function isAllowedPlaidRedirectUri(raw: unknown, publicUrl: string): string | null {
+  if (typeof raw !== "string") return null;
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length > 512) return null;
+  const candidate = urlToOriginTriple(trimmed, true);
+  const expected = urlToOriginTriple(publicUrl, true);
+  if (!candidate || !expected) return null;
+  if (
+    candidate.scheme !== expected.scheme ||
+    candidate.host !== expected.host ||
+    candidate.port !== expected.port
+  ) {
+    return null;
+  }
+  return trimmed;
+}
+
+function sanitizeInstitutionId(raw: unknown): string | null {
+  if (typeof raw !== "string") return null;
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length > 64 || !/^[A-Za-z0-9_-]+$/.test(trimmed)) {
+    return null;
+  }
+  return trimmed;
+}
+
+function readOptionalJsonObject(raw: unknown): Record<string, unknown> | undefined {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
+  return raw as Record<string, unknown>;
+}
 function plaidBaseUrl(env?: Env): { environment: "sandbox" | "production"; baseUrl: string } {
   const raw = env?.PLAID_ENV?.trim().toLowerCase();
   if (raw === "production") {
@@ -90,19 +123,46 @@ export function createPlaidRouter(plaidFetch: PlaidFetch = fetch) {
     const { baseUrl } = plaidBaseUrl(env);
     const publicUrl = (env.PUBLIC_URL?.trim() || "https://hearthmoney.app").replace(/\/+$/, "");
 
+    let reqBody: { redirect_uri?: unknown; institution_id?: unknown } = {};
+    try {
+      const text = await c.req.text();
+      if (text.trim()) {
+        const parsed: unknown = JSON.parse(text);
+        if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+          reqBody = parsed as { redirect_uri?: unknown; institution_id?: unknown };
+        }
+      }
+    } catch {
+      return c.json({ error: "invalid JSON body" }, 400);
+    }
+
+    const redirectUri = isAllowedPlaidRedirectUri(reqBody.redirect_uri, publicUrl);
+    if (reqBody.redirect_uri !== undefined && reqBody.redirect_uri !== null && reqBody.redirect_uri !== "" && !redirectUri) {
+      return c.json({ error: "redirect_uri must match the Hearth Money origin" }, 400);
+    }
+    const institutionId = sanitizeInstitutionId(reqBody.institution_id);
+
+    const plaidPayload: Record<string, unknown> = {
+      client_id: clientId,
+      secret,
+      client_name: "Hearth Money",
+      language: "en",
+      country_codes: ["US"],
+      products: ["transactions"],
+      user: { client_user_id: session.user.id },
+      webhook: `${publicUrl}/api/v1/webhooks/plaid`,
+    };
+    if (redirectUri) {
+      plaidPayload.redirect_uri = redirectUri;
+    }
+    if (institutionId) {
+      plaidPayload.institution_id = institutionId;
+    }
+
     const resp = await plaidFetch(`${baseUrl}/link/token/create`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        client_id: clientId,
-        secret,
-        client_name: "Hearth Money",
-        language: "en",
-        country_codes: ["US"],
-        products: ["transactions"],
-        user: { client_user_id: session.user.id },
-        webhook: `${publicUrl}/api/v1/webhooks/plaid`,
-      }),
+      body: JSON.stringify(plaidPayload),
     });
     if (!resp.ok) {
       return c.json({ error: `Plaid link token creation failed (HTTP ${resp.status})` }, 502);
@@ -130,9 +190,13 @@ export function createPlaidRouter(plaidFetch: PlaidFetch = fetch) {
       return c.json({ error: "Managed Plaid is not configured", code: "plaid_unconfigured" }, 503);
     }
 
-    let body: { public_token?: unknown; institution_name?: unknown };
+    let body: { public_token?: unknown; institution_name?: unknown; institution_id?: unknown };
     try {
-      body = (await c.req.json()) as { public_token?: unknown; institution_name?: unknown };
+      body = (await c.req.json()) as {
+        public_token?: unknown;
+        institution_name?: unknown;
+        institution_id?: unknown;
+      };
     } catch {
       return c.json({ error: "invalid JSON body" }, 400);
     }
@@ -144,6 +208,7 @@ export function createPlaidRouter(plaidFetch: PlaidFetch = fetch) {
       typeof body.institution_name === "string" && body.institution_name.trim()
         ? body.institution_name.trim().slice(0, 80)
         : "Plaid Bank Connection";
+    const institutionId = sanitizeInstitutionId(body.institution_id);
 
     const { environment, baseUrl } = plaidBaseUrl(env);
     const exchangeResp = await plaidFetch(`${baseUrl}/item/public_token/exchange`, {
@@ -165,17 +230,22 @@ export function createPlaidRouter(plaidFetch: PlaidFetch = fetch) {
 
     // Never return raw `access_token` to the browser, and never forward platform
     // `PLAID_CLIENT_ID` / `PLAID_SECRET` credentials into household vaults.
+    const config: Record<string, unknown> = {
+      environment,
+      item_id: exchanged.item_id,
+      institution_name: displayName,
+      managed: true,
+    };
+    if (institutionId) {
+      config.institution_id = institutionId;
+    }
     const connectionPayload = JSON.stringify({
       connector_kind: "plaid",
       display_name: displayName,
       credentials: {
         access_token: exchanged.access_token,
       },
-      config: {
-        environment,
-        item_id: exchanged.item_id,
-        managed: true,
-      },
+      config,
     });
 
     const headers = new Headers({
@@ -201,7 +271,13 @@ export function createPlaidRouter(plaidFetch: PlaidFetch = fetch) {
       if (!res.ok) {
         return c.json({ error: "failed to save Plaid connection in Cloud Vault" }, 502);
       }
-      return c.json({ ok: true, item_id: exchanged.item_id, display_name: displayName });
+      const saved = (await res.json().catch(() => null)) as { id?: string } | null;
+      return c.json({
+        ok: true,
+        item_id: exchanged.item_id,
+        display_name: displayName,
+        connection_id: saved?.id ?? null,
+      });
     }
 
     if (!env.VAULT_RELAY) {
@@ -225,7 +301,193 @@ export function createPlaidRouter(plaidFetch: PlaidFetch = fetch) {
       );
     }
 
-    return c.json({ ok: true, item_id: exchanged.item_id, display_name: displayName });
+    const saved = (await saveRes.json().catch(() => null)) as { id?: string } | null;
+    return c.json({
+      ok: true,
+      item_id: exchanged.item_id,
+      display_name: displayName,
+      connection_id: saved?.id ?? null,
+    });
+  });
+
+  return router;
+}
+
+/**
+ * Stateless credential-injection proxy used exclusively by paired Privacy Vaults
+ * (`Authorization: Bearer <vault_token>`) to sync Managed Plaid connections without
+ * ever storing user `access_token`s or financial rows in the cloud, and without ever
+ * exposing platform `PLAID_CLIENT_ID` / `PLAID_SECRET` to household vaults.
+ */
+export function createPlaidVaultProxyRouter(plaidFetch: PlaidFetch = fetch) {
+  const router = new Hono<AppEnv>();
+  router.use("*", requireManagedPlaidEnabled);
+
+  const authorizeVault = async (c: Parameters<typeof authenticateVaultBearer>[0] & { env?: Env }) => {
+    const auth = await authenticateVaultBearer(c);
+    if (!auth) {
+      return { ok: false as const, status: 401 as const, body: { error: "invalid or revoked vault token" } };
+    }
+    const entitlement = computeEntitlement(auth.household);
+    if (!entitlement.is_writable) {
+      return {
+        ok: false as const,
+        status: 402 as const,
+        body: {
+          error: entitlement.read_only_reason ?? "Subscription required for Managed Plaid",
+          code: entitlement.is_trial_expired ? "trial_expired" : "subscription_inactive",
+        },
+      };
+    }
+    if (!hasManagedPlaidEntitlement(auth.household)) {
+      return {
+        ok: false as const,
+        status: 403 as const,
+        body: {
+          error: "Managed Plaid Link requires the Pro Managed Sync plan.",
+          code: "plan_upgrade_required",
+          required_plan: "pro_managed_sync",
+        },
+      };
+    }
+    const env = c.env ?? {};
+    const clientId = env.PLAID_CLIENT_ID?.trim();
+    const secret = env.PLAID_SECRET?.trim();
+    if (!clientId || !secret) {
+      return {
+        ok: false as const,
+        status: 503 as const,
+        body: { error: "Managed Plaid is not configured", code: "plaid_unconfigured" },
+      };
+    }
+    return { ok: true as const, auth, env, clientId, secret, ...plaidBaseUrl(env) };
+  };
+
+  const forwardJson = async (url: string, payload: Record<string, unknown>) => {
+    const upstream = await plaidFetch(url, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+    const text = await upstream.text();
+    return new Response(text, {
+      status: upstream.status,
+      headers: { "Content-Type": "application/json" },
+    });
+  };
+
+  router.post("/accounts/get", async (c) => {
+    const check = await authorizeVault(c);
+    if (!check.ok) return c.json(check.body, check.status);
+
+    let body: { access_token?: unknown; options?: unknown };
+    try {
+      body = (await c.req.json()) as { access_token?: unknown; options?: unknown };
+    } catch {
+      return c.json({ error: "invalid JSON body" }, 400);
+    }
+    const accessToken = typeof body.access_token === "string" ? body.access_token.trim() : "";
+    if (!accessToken) {
+      return c.json({ error: "access_token is required" }, 400);
+    }
+    const payload: Record<string, unknown> = {
+      client_id: check.clientId,
+      secret: check.secret,
+      access_token: accessToken,
+    };
+    const options = readOptionalJsonObject(body.options);
+    if (options) payload.options = options;
+
+    return forwardJson(`${check.baseUrl}/accounts/get`, payload);
+  });
+
+  router.post("/transactions/sync", async (c) => {
+    const check = await authorizeVault(c);
+    if (!check.ok) return c.json(check.body, check.status);
+
+    let body: { access_token?: unknown; cursor?: unknown; count?: unknown; options?: unknown };
+    try {
+      body = (await c.req.json()) as {
+        access_token?: unknown;
+        cursor?: unknown;
+        count?: unknown;
+        options?: unknown;
+      };
+    } catch {
+      return c.json({ error: "invalid JSON body" }, 400);
+    }
+    const accessToken = typeof body.access_token === "string" ? body.access_token.trim() : "";
+    if (!accessToken) {
+      return c.json({ error: "access_token is required" }, 400);
+    }
+    const rawCount = typeof body.count === "number" && Number.isFinite(body.count) ? Math.trunc(body.count) : 250;
+    const count = Math.max(1, Math.min(500, rawCount));
+
+    const payload: Record<string, unknown> = {
+      client_id: check.clientId,
+      secret: check.secret,
+      access_token: accessToken,
+      count,
+    };
+    if (typeof body.cursor === "string" && body.cursor.trim()) {
+      payload.cursor = body.cursor.trim();
+    }
+    const options = readOptionalJsonObject(body.options);
+    if (options) payload.options = options;
+
+    return forwardJson(`${check.baseUrl}/transactions/sync`, payload);
+  });
+
+  // Update-mode link token creation so the Privacy Vault can re-authenticate an existing
+  // item without exposing its `access_token` to the browser or persisting it in the cloud.
+  router.post("/link/token/create", async (c) => {
+    const check = await authorizeVault(c);
+    if (!check.ok) return c.json(check.body, check.status);
+
+    let body: {
+      access_token?: unknown;
+      user?: { client_user_id?: unknown };
+      redirect_uri?: unknown;
+    };
+    try {
+      body = (await c.req.json()) as {
+        access_token?: unknown;
+        user?: { client_user_id?: unknown };
+        redirect_uri?: unknown;
+      };
+    } catch {
+      return c.json({ error: "invalid JSON body" }, 400);
+    }
+    const accessToken = typeof body.access_token === "string" ? body.access_token.trim() : "";
+    if (!accessToken) {
+      return c.json({ error: "access_token is required for vault update-mode link tokens" }, 400);
+    }
+    const clientUserId =
+      typeof body.user?.client_user_id === "string" && body.user.client_user_id.trim()
+        ? body.user.client_user_id.trim().slice(0, 128)
+        : check.auth.household.id;
+
+    const publicUrl = (check.env.PUBLIC_URL?.trim() || "https://hearthmoney.app").replace(/\/+$/, "");
+    const redirectUri = isAllowedPlaidRedirectUri(body.redirect_uri, publicUrl);
+    if (body.redirect_uri !== undefined && body.redirect_uri !== null && body.redirect_uri !== "" && !redirectUri) {
+      return c.json({ error: "redirect_uri must match the Hearth Money origin" }, 400);
+    }
+
+    const payload: Record<string, unknown> = {
+      client_id: check.clientId,
+      secret: check.secret,
+      client_name: "Hearth Money",
+      language: "en",
+      country_codes: ["US"],
+      access_token: accessToken,
+      user: { client_user_id: clientUserId },
+      webhook: `${publicUrl}/api/v1/webhooks/plaid`,
+    };
+    if (redirectUri) {
+      payload.redirect_uri = redirectUri;
+    }
+
+    return forwardJson(`${check.baseUrl}/link/token/create`, payload);
   });
 
   return router;

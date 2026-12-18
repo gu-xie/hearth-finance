@@ -12,6 +12,7 @@ use crate::{
 use async_trait::async_trait;
 use hearth_core::types::{AccountType, ConnectionStatus, ConnectorKind, NetworkPurpose};
 use hearth_core::vault::SecretStore;
+use reqwest::header::{HeaderMap, HeaderValue, AUTHORIZATION};
 use reqwest::Method;
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
@@ -27,6 +28,22 @@ pub enum PlaidEnvironment {
 }
 
 impl PlaidEnvironment {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Sandbox => "sandbox",
+            Self::Development => "development",
+            Self::Production => "production",
+        }
+    }
+
+    pub fn from_str_lossy(raw: &str) -> Self {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "sandbox" => Self::Sandbox,
+            "development" => Self::Development,
+            _ => Self::Production,
+        }
+    }
+
     pub fn base_url(&self) -> &'static str {
         match self {
             Self::Sandbox => "https://sandbox.plaid.com",
@@ -36,19 +53,28 @@ impl PlaidEnvironment {
     }
 }
 
-/// Configuration for a Plaid BYO connection (references vault secret keys only).
+/// Configuration for a Plaid connection (references vault secret keys only).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PlaidConfig {
     pub environment: PlaidEnvironment,
-    /// Optional custom base URL override (useful for local mock servers / tests).
+    /// Optional custom base URL override (managed vault proxy URL or local mock server).
     #[serde(default)]
     pub base_url_override: Option<String>,
-    /// Vault key holding the Plaid `client_id`.
+    /// Vault key holding the Plaid `client_id` (unused when `managed_proxy` is true).
+    #[serde(default)]
     pub client_id_secret_key: String,
-    /// Vault key holding the Plaid `secret`.
+    /// Vault key holding the Plaid `secret` (unused when `managed_proxy` is true).
+    #[serde(default)]
     pub secret_key: String,
     /// Vault key holding the item `access_token`.
     pub access_token_secret_key: String,
+    /// Optional human-readable institution name (e.g. `"Chase"`) applied to synced accounts.
+    #[serde(default)]
+    pub institution_name: Option<String>,
+    /// When true, authenticates with a bearer token against the stateless cloud Plaid proxy
+    /// instead of reading `client_id`/`secret` from the local vault.
+    #[serde(default)]
+    pub managed_proxy: bool,
 }
 
 impl PlaidConfig {
@@ -66,11 +92,26 @@ pub struct PlaidExchangeResult {
     pub item_id: String,
 }
 
-/// Read-only Plaid BYO connector.
+/// Options for creating a read-only Plaid Link token (new item or update mode).
+#[derive(Debug, Clone, Default)]
+pub struct PlaidLinkTokenOptions<'a> {
+    pub client_user_id: &'a str,
+    pub client_name: &'a str,
+    /// Optional HTTPS OAuth redirect URI (for mobile/Safari OAuth banks like Chase).
+    pub redirect_uri: Option<&'a str>,
+    /// Optional Plaid `institution_id` (e.g. `"ins_56"`) to open directly to that institution.
+    pub institution_id: Option<&'a str>,
+    /// When `true`, initializes Link in update mode using the stored `access_token`
+    /// (to re-authenticate an existing item without creating duplicates).
+    pub update_mode: bool,
+}
+
+/// Read-only Plaid connector (supports direct BYO credentials and stateless managed proxy).
 pub struct PlaidConnector {
     config: PlaidConfig,
     secret_store: Arc<dyn SecretStore>,
     http: AuditedHttpClient,
+    bearer_token: Option<Zeroizing<String>>,
 }
 
 impl PlaidConnector {
@@ -83,7 +124,14 @@ impl PlaidConnector {
             config,
             secret_store,
             http,
+            bearer_token: None,
         }
+    }
+
+    /// Attaches a vault bearer token used when `config.managed_proxy` is enabled.
+    pub fn with_bearer_token(mut self, token: impl Into<String>) -> Self {
+        self.bearer_token = Some(Zeroizing::new(token.into()));
+        self
     }
 
     fn load_client_creds(&self) -> Result<(Zeroizing<String>, Zeroizing<String>), ConnectorError> {
@@ -108,19 +156,60 @@ impl PlaidConnector {
             })
     }
 
+    fn resolved_institution_name<'a>(&'a self, fallback: Option<&'a str>) -> Option<&'a str> {
+        self.config
+            .institution_name
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .or(fallback)
+    }
+
     async fn post_plaid(
         &self,
         purpose: NetworkPurpose,
         path: &str,
-        body: serde_json::Value,
+        mut body: serde_json::Value,
     ) -> Result<(String, u64), ConnectorError> {
+        let mut headers = None;
+        if self.config.managed_proxy {
+            let token = self.bearer_token.as_ref().ok_or_else(|| {
+                ConnectorError::InvalidConfig(
+                    "managed Plaid proxy requires a paired vault bearer token".to_string(),
+                )
+            })?;
+            let header_val =
+                HeaderValue::from_str(&format!("Bearer {}", token.as_str())).map_err(|_| {
+                    ConnectorError::InvalidConfig("invalid vault bearer token header".to_string())
+                })?;
+            let mut map = HeaderMap::new();
+            map.insert(AUTHORIZATION, header_val);
+            headers = Some(map);
+            if let Some(obj) = body.as_object_mut() {
+                obj.remove("client_id");
+                obj.remove("secret");
+            }
+        } else {
+            let (client_id, secret) = self.load_client_creds()?;
+            if let Some(obj) = body.as_object_mut() {
+                obj.insert(
+                    "client_id".to_string(),
+                    serde_json::Value::String(client_id.as_str().to_string()),
+                );
+                obj.insert(
+                    "secret".to_string(),
+                    serde_json::Value::String(secret.as_str().to_string()),
+                );
+            }
+        }
+
         let url = format!("{}{}", self.config.base_url(), path);
         let serialized = serde_json::to_string(&body)
             .map_err(|e| ConnectorError::Parse(format!("failed to serialize Plaid request: {e}")))?;
 
         let resp = self
             .http
-            .execute(purpose, Method::POST, &url, None, None, Some(serialized))
+            .execute(purpose, Method::POST, &url, None, headers, Some(serialized))
             .await?;
 
         if !(200..300).contains(&resp.status) {
@@ -136,16 +225,40 @@ impl PlaidConnector {
         client_user_id: &str,
         client_name: &str,
     ) -> Result<String, ConnectorError> {
-        let (client_id, secret) = self.load_client_creds()?;
-        let payload = serde_json::json!({
-            "client_id": client_id.as_str(),
-            "secret": secret.as_str(),
-            "client_name": client_name,
-            "user": { "client_user_id": client_user_id },
-            "products": ["transactions"],
+        self.create_link_token_with_options(PlaidLinkTokenOptions {
+            client_user_id,
+            client_name,
+            redirect_uri: None,
+            institution_id: None,
+            update_mode: false,
+        })
+        .await
+    }
+
+    /// Creates a read-only Plaid Link token with optional OAuth redirect URI, institution
+    /// pre-selection, or update mode (re-authenticating the stored `access_token`).
+    pub async fn create_link_token_with_options(
+        &self,
+        opts: PlaidLinkTokenOptions<'_>,
+    ) -> Result<String, ConnectorError> {
+        let mut payload = serde_json::json!({
+            "client_name": opts.client_name,
+            "user": { "client_user_id": opts.client_user_id },
             "country_codes": ["US"],
             "language": "en"
         });
+        if opts.update_mode {
+            let access_token = self.load_access_token()?;
+            payload["access_token"] = serde_json::Value::String(access_token.as_str().to_string());
+        } else {
+            payload["products"] = serde_json::json!(["transactions"]);
+            if let Some(inst) = opts.institution_id.map(str::trim).filter(|s| !s.is_empty()) {
+                payload["institution_id"] = serde_json::Value::String(inst.to_string());
+            }
+        }
+        if let Some(uri) = opts.redirect_uri.map(str::trim).filter(|s| !s.is_empty()) {
+            payload["redirect_uri"] = serde_json::Value::String(uri.to_string());
+        }
 
         let (body, _) = self
             .post_plaid(NetworkPurpose::BankSync, "/link/token/create", payload)
@@ -162,10 +275,7 @@ impl PlaidConnector {
         &self,
         public_token: &str,
     ) -> Result<PlaidExchangeResult, ConnectorError> {
-        let (client_id, secret) = self.load_client_creds()?;
         let payload = serde_json::json!({
-            "client_id": client_id.as_str(),
-            "secret": secret.as_str(),
             "public_token": public_token
         });
 
@@ -196,11 +306,8 @@ impl FinanceConnector for PlaidConnector {
     }
 
     async fn health_check(&self) -> Result<ConnectorHealth, ConnectorError> {
-        let (client_id, secret) = self.load_client_creds()?;
         let access_token = self.load_access_token()?;
         let payload = serde_json::json!({
-            "client_id": client_id.as_str(),
-            "secret": secret.as_str(),
             "access_token": access_token.as_str()
         });
 
@@ -216,11 +323,8 @@ impl FinanceConnector for PlaidConnector {
     }
 
     async fn sync_accounts(&self) -> Result<Vec<ConnectorAccount>, ConnectorError> {
-        let (client_id, secret) = self.load_client_creds()?;
         let access_token = self.load_access_token()?;
         let payload = serde_json::json!({
-            "client_id": client_id.as_str(),
-            "secret": secret.as_str(),
             "access_token": access_token.as_str()
         });
 
@@ -228,10 +332,13 @@ impl FinanceConnector for PlaidConnector {
             .post_plaid(NetworkPurpose::BankSync, "/accounts/get", payload)
             .await?;
         let parsed = parse_plaid_accounts_response(&body)?;
+        let inst = self.resolved_institution_name(
+            parsed.item.as_ref().and_then(|i| i.institution_id.as_deref()),
+        );
         Ok(parsed
             .accounts
             .iter()
-            .map(|a| map_plaid_account(a, parsed.item.as_ref().and_then(|i| i.institution_id.as_deref())))
+            .map(|a| map_plaid_account(a, inst))
             .collect())
     }
 
@@ -239,19 +346,17 @@ impl FinanceConnector for PlaidConnector {
         &self,
         cursor: Option<&str>,
     ) -> Result<ConnectorSyncBatch, ConnectorError> {
-        let (client_id, secret) = self.load_client_creds()?;
         let access_token = self.load_access_token()?;
 
         let mut current_cursor = cursor.map(String::from);
         let mut all_accounts: Vec<ConnectorAccount> = Vec::new();
         let mut all_transactions: Vec<ConnectorTransaction> = Vec::new();
         let mut all_removed: Vec<String> = Vec::new();
+        let inst = self.resolved_institution_name(None);
 
         // Paginate `/transactions/sync` until `has_more == false` (bounded to 50 pages).
         for _ in 0..50 {
             let mut req = serde_json::json!({
-                "client_id": client_id.as_str(),
-                "secret": secret.as_str(),
                 "access_token": access_token.as_str(),
                 "count": 250
             });
@@ -268,7 +373,7 @@ impl FinanceConnector for PlaidConnector {
                 all_accounts = page
                     .accounts
                     .iter()
-                    .map(|a| map_plaid_account(a, None))
+                    .map(|a| map_plaid_account(a, inst))
                     .collect();
             }
 
@@ -314,6 +419,9 @@ struct PlaidExchangeResponse {
 struct PlaidErrorPayload {
     error_code: Option<String>,
     error_message: Option<String>,
+    /// Cloud proxy error payloads use `error` instead of `error_message`.
+    error: Option<String>,
+    code: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -416,9 +524,14 @@ pub fn parse_plaid_sync_response(
 
 pub fn parse_plaid_error(status: u16, body: &str) -> ConnectorError {
     if let Ok(parsed) = serde_json::from_str::<PlaidErrorPayload>(body) {
-        let code = parsed.error_code.as_deref().unwrap_or("");
+        let code = parsed
+            .error_code
+            .as_deref()
+            .or(parsed.code.as_deref())
+            .unwrap_or("");
         let msg = parsed
             .error_message
+            .or(parsed.error)
             .unwrap_or_else(|| format!("Plaid error ({code})"));
         return match code {
             "ITEM_LOGIN_REQUIRED" | "INVALID_ACCESS_TOKEN" | "INVALID_CREDENTIALS" => {
@@ -616,5 +729,20 @@ mod tests {
         );
         assert!(matches!(err, ConnectorError::NeedsReauth(_)));
         assert_eq!(err.to_connection_status(), ConnectionStatus::NeedsReauth);
+    }
+
+    #[test]
+    fn parses_cloud_proxy_error_and_environment() {
+        let err = parse_plaid_error(
+            403,
+            r#"{"error":"Managed Plaid Link requires the Pro Managed Sync plan.","code":"plan_upgrade_required"}"#,
+        );
+        assert!(matches!(err, ConnectorError::NeedsReauth(_)));
+        assert!(err.to_string().contains("Pro Managed Sync"));
+
+        assert_eq!(PlaidEnvironment::from_str_lossy("sandbox"), PlaidEnvironment::Sandbox);
+        assert_eq!(PlaidEnvironment::from_str_lossy("DEVELOPMENT"), PlaidEnvironment::Development);
+        assert_eq!(PlaidEnvironment::from_str_lossy("production"), PlaidEnvironment::Production);
+        assert_eq!(PlaidEnvironment::from_str_lossy("unknown"), PlaidEnvironment::Production);
     }
 }
