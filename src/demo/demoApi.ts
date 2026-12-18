@@ -1,5 +1,6 @@
 import type {
   Account,
+  AiDiscoveryResult,
   AiStatus,
   ApplyRulesResponse,
   AuthStatus,
@@ -2429,6 +2430,44 @@ export const demoApi = {
             enabled: !state.localOnlyMode,
           }
         : null,
+    };
+  },
+
+  async discoverAiServers(host?: string | null): Promise<AiDiscoveryResult> {
+    const cleanHost = host?.trim() || "127.0.0.1";
+    const isLocal = cleanHost === "127.0.0.1" || cleanHost === "localhost";
+    const scope = isLocal ? "on_this_host" : "on_your_network";
+    const base = `http://${cleanHost.replace(/^https?:\/\//, "").replace(/\/.*$/, "")}`;
+    return {
+      host: cleanHost,
+      privacy_scope: scope,
+      probed: [`${cleanHost}:11434`, `${cleanHost}:1234`, `${cleanHost}:8080`, `${cleanHost}:8081`, `${cleanHost}:8000`, `${cleanHost}:8787`],
+      servers: [
+        {
+          base_url: `${base}:11434`,
+          kind: "ollama",
+          label: "Ollama",
+          provider_id: "local-ollama",
+          models: ["qwen2.5:14b-instruct", "qwen2.5:7b-instruct", "llama3.2:3b"],
+          latency_ms: isLocal ? 4 : 11,
+          privacy_scope: scope,
+          decision_url: `${base}:11434/v1/chat/completions`,
+          decision_mode: "logprob",
+          insights_url: `${base}:11434/v1`,
+        },
+        {
+          base_url: `${base}:8787`,
+          kind: "clef",
+          label: "Clef / Jev",
+          provider_id: "local-clef",
+          models: ["clef-finance-v1"],
+          latency_ms: isLocal ? 3 : 9,
+          privacy_scope: scope,
+          decision_url: `${base}:8787/v1/decide`,
+          decision_mode: "jev_compatible",
+          insights_url: `${base}:8787/v1`,
+        },
+      ],
     };
   },
 

@@ -260,6 +260,20 @@ describe("Vault Pairing, Relay Proxy & Managed AI Proxy", () => {
       userId: user.id,
       userRole: "admin",
     });
+
+    // GET /spend-pulse is also proxied into the vault (not 404)
+    const pulseRes = await app.request(
+      "https://hearthmoney.app/api/v1/spend-pulse?month=2026-12&baseline=avg_6m&pace_adjusted=true",
+      { headers },
+      env,
+    );
+    expect(pulseRes.status).toBe(200);
+    expect(capturedHeaders[1]).toEqual({
+      path: "/api/v1/spend-pulse",
+      method: "GET",
+      userId: user.id,
+      userRole: "admin",
+    });
   });
 
   it("enforces vault auth, trial state, and monthly quotas on /api/v1/cloud-ai/*", async () => {

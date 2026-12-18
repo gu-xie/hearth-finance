@@ -254,13 +254,6 @@ jobs:
           path: vault-release-assets
           merge-multiple: true
 
-      - name: Generate vault SHA-256 checksums
-        run: |
-          set -euo pipefail
-          cd vault-release-assets
-          LC_ALL=C ls -A | grep -v '^SHA256SUMS-vault\.txt$' | LC_ALL=C sort | tr '\n' '\0' | xargs -0 sha256sum > SHA256SUMS-vault.txt
-          cat SHA256SUMS-vault.txt
-
       - name: Upload assets to GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}

@@ -2,7 +2,8 @@
 //! and config-driven router factory.
 
 use crate::{
-    ClassifyError, DecisionProvider, JevProvider, LogprobProvider, NetworkAuditSink,
+    ClassifyError, DecisionProvider, GeminiDecisionProvider, JevProvider, LogprobProvider,
+    NetworkAuditSink,
 };
 use async_trait::async_trait;
 use hearth_core::config::{DecisionConfig, DecisionEndpointConfig, DecisionRouterMode};
@@ -194,6 +195,13 @@ fn build_single_endpoint(
         DecisionRouterMode::Jev | DecisionRouterMode::JevCompatible => Ok(Arc::new(
             JevProvider::new(cfg.clone(), timeout_ms, local_only_mode, secrets, audit)?,
         )),
+        DecisionRouterMode::Gemini => Ok(Arc::new(GeminiDecisionProvider::new(
+            cfg.clone(),
+            timeout_ms,
+            local_only_mode,
+            secrets,
+            audit,
+        )?)),
         DecisionRouterMode::Logprob => Ok(Arc::new(LogprobProvider::new(
             cfg.clone(),
             timeout_ms,
@@ -203,7 +211,7 @@ fn build_single_endpoint(
         )?)),
         DecisionRouterMode::Off => Ok(Arc::new(OffProvider)),
         DecisionRouterMode::Fallback | DecisionRouterMode::Compare => Err(ClassifyError::Config(
-            "endpoint kind must be jev, jev_compatible, logprob, or off".to_string(),
+            "endpoint kind must be jev, jev_compatible, gemini, logprob, or off".to_string(),
         )),
     }
 }
@@ -219,6 +227,7 @@ pub fn build_decision_router(
         DecisionRouterMode::Off => Ok(Arc::new(OffProvider)),
         DecisionRouterMode::Jev
         | DecisionRouterMode::JevCompatible
+        | DecisionRouterMode::Gemini
         | DecisionRouterMode::Logprob => {
             let primary_cfg = config.primary.as_ref().ok_or_else(|| {
                 ClassifyError::Config("ai.decision.primary must be configured".to_string())

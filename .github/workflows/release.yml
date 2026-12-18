@@ -329,23 +329,15 @@ jobs:
 
           docker buildx imagetools inspect "${IMAGE_NAME}:${VERSION}"
 
-      - name: Assemble release assets and SHA-256 checksums
+      - name: Assemble release assets
         run: |
           set -euo pipefail
           rm -rf release-assets
           mkdir -p release-assets
-          cp docker-compose.yml release-assets/docker-compose.yml
-          cp .env.example release-assets/.env.example
-          cp config.toml.example release-assets/config.toml.example
-          cp design/brand/hearth-money-icon.png release-assets/hearth-money-icon.png
           if [ -d /tmp/vault-assets ]; then
             cp /tmp/vault-assets/* release-assets/
           fi
-          (
-            cd release-assets
-            LC_ALL=C ls -A | grep -v '^SHA256SUMS\.txt$' | LC_ALL=C sort | tr '\n' '\0' | xargs -0 sha256sum > SHA256SUMS.txt
-          )
-          cat release-assets/SHA256SUMS.txt
+          ls -lh release-assets
 
       - name: Generate release notes from CHANGELOG.md
         env:

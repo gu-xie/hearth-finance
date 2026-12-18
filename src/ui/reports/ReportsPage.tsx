@@ -20,6 +20,8 @@ export const ReportsPage: React.FC = () => {
   const blurred = usePrivacyBlurOptional();
 
   const [selectedMonth, setSelectedMonth] = useState<string>(() => getCurrentYearMonth());
+  const [rangeMonths, setRangeMonths] = useState<6 | 12>(12);
+  const [merchantScope, setMerchantScope] = useState<"12m" | "month">("12m");
   const [cashFlow, setCashFlow] = useState<CashFlowReport | null>(null);
   const [netWorth, setNetWorth] = useState<NetWorthPoint[]>([]);
   const [transactions, setTransactions] = useState<Transaction[]>([]);
@@ -55,24 +57,13 @@ export const ReportsPage: React.FC = () => {
     };
   }, [refreshTick, selectedMonth, pushToast]);
 
-  const topMerchants = useMemo(() => {
-    const totals = new Map<string, { cents: number; count: number }>();
-    for (const tx of transactions) {
-      if (tx.is_transfer || tx.is_hidden || tx.amount_cents >= 0) continue;
-      const cur = totals.get(tx.merchant_name) ?? { cents: 0, count: 0 };
-      cur.cents += Math.abs(tx.amount_cents);
-      cur.count += 1;
-      totals.set(tx.merchant_name, cur);
-    }
-    return Array.from(totals.entries())
-      .map(([name, v]) => ({ name, ...v }))
-      .sort((a, b) => b.cents - a.cents)
-      .slice(0, 8);
-  }, [transactions]);
+  const activeMonth = cashFlow?.month ?? selectedMonth;
 
-  const maxMerchant = Math.max(...topMerchants.map((m) => m.cents), 1);
+  const visibleNetWorth = useMemo(
+    () => netWorth.slice(-rangeMonths),
+    [netWorth, rangeMonths],
+  );
 
-  // 12-Month Income vs Expense paired chart dataset
   const monthlyIncomeExpense = useMemo<MonthlyIncomeExpense[]>(() => {
     const map = new Map<string, { income: number; expense: number }>();
     for (const tx of transactions) {
@@ -84,7 +75,7 @@ export const ReportsPage: React.FC = () => {
       else if (tx.amount_cents < 0) cur.expense += Math.abs(tx.amount_cents);
       map.set(ym, cur);
     }
-    const sortedMonths = Array.from(map.keys()).sort().slice(-12);
+    const sortedMonths = Array.from(map.keys()).sort().slice(-rangeMonths);
     return sortedMonths.map((month) => {
       const { income, expense } = map.get(month)!;
       const net = income - expense;
@@ -97,7 +88,29 @@ export const ReportsPage: React.FC = () => {
         savings_rate_pct: rate,
       };
     });
-  }, [transactions]);
+  }, [transactions, rangeMonths]);
+
+  const topMerchants = useMemo(() => {
+    const totals = new Map<string, { cents: number; count: number }>();
+    for (const tx of transactions) {
+      if (tx.is_transfer || tx.is_hidden || tx.amount_cents >= 0) continue;
+      if (merchantScope === "month" && !tx.posted_date.startsWith(activeMonth)) continue;
+      const cur = totals.get(tx.merchant_name) ?? { cents: 0, count: 0 };
+      cur.cents += Math.abs(tx.amount_cents);
+      cur.count += 1;
+      totals.set(tx.merchant_name, cur);
+    }
+    return Array.from(totals.entries())
+      .map(([name, v]) => ({ name, ...v }))
+      .sort((a, b) => b.cents - a.cents)
+      .slice(0, 8);
+  }, [transactions, merchantScope, activeMonth]);
+
+  const maxMerchant = Math.max(...topMerchants.map((m) => m.cents), 1);
+
+  const latestNw = visibleNetWorth[visibleNetWorth.length - 1];
+  const firstNw = visibleNetWorth[0];
+  const nwDelta = latestNw && firstNw ? latestNw.net_worth_cents - firstNw.net_worth_cents : 0;
 
   const handleSaveReport = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -106,7 +119,7 @@ export const ReportsPage: React.FC = () => {
       await api.createSavedReport({
         name: newReportName.trim(),
         report_type: "custom_cash_flow",
-        query_json: JSON.stringify({ month: cashFlow?.month ?? selectedMonth, include_transfers: false }),
+        query_json: JSON.stringify({ month: activeMonth, include_transfers: false }),
       });
       setNewReportName("");
       triggerRefresh();
@@ -144,58 +157,57 @@ export const ReportsPage: React.FC = () => {
     navigateToTransactions(q, "all");
   };
 
-  // Render P1-1 scaled 12-Month Net Worth bar chart ([min - pad, max + pad])
-  const renderNetWorthBars = () => {
-    if (netWorth.length === 0) {
+  const renderIncomeVsExpenseChart = () => {
+    if (monthlyIncomeExpense.length === 0) {
       return (
-        <div className="empty-state" style={{ padding: "24px 14px" }}>
-          <div className="empty-state-icon">
-            <Icon name="reports" size={16} />
-          </div>
-          <div className="empty-state-title">No net worth history yet</div>
+        <div className="empty-state reports-empty">
+          <div className="empty-state-title">No income or expense history yet</div>
           <div className="empty-state-desc">
-            Add accounts or load 12-month sample data to track monthly net worth progression.
+            Import transactions or load sample data to compare monthly income and spending.
           </div>
         </div>
       );
     }
 
-    const width = 460;
-    const height = 210;
-    const padLeft = 58;
-    const padRight = 12;
-    const padTop = 14;
-    const padBottom = 26;
+    const width = 560;
+    const height = 165;
+    const padLeft = 48;
+    const padRight = 10;
+    const padTop = 10;
+    const padBottom = 22;
     const plotW = width - padLeft - padRight;
     const plotH = height - padTop - padBottom;
     const plotBottom = padTop + plotH;
 
-    const vals = netWorth.map((p) => p.net_worth_cents);
-    const rawMin = Math.min(...vals);
-    const rawMax = Math.max(...vals);
-    const pad = Math.max((rawMax - rawMin) * 0.16, 10000);
-    const minVal = rawMin - pad;
-    const maxVal = rawMax + pad;
-    const range = Math.max(maxVal - minVal, 1);
+    const maxVal = Math.max(
+      ...monthlyIncomeExpense.flatMap((m) => [m.income_cents, m.expense_cents]),
+      10000,
+    );
+    const yMax = Math.ceil((maxVal * 1.12) / 10000) * 10000;
 
-    const slotW = plotW / Math.max(netWorth.length, 1);
-    const barW = Math.min(26, Math.max(10, slotW * 0.64));
+    const slotW = plotW / Math.max(monthlyIncomeExpense.length, 1);
+    const pairGap = 2.5;
+    const barW = Math.min(18, Math.max(6, (slotW * 0.68 - pairGap) / 2));
 
     const yTicks = [0, 0.5, 1].map((r) => ({
       y: padTop + r * plotH,
-      label: formatCents(Math.round(minVal + (1 - r) * range), { compact: true }),
+      label: formatCents(Math.round((1 - r) * yMax), { compact: true }),
     }));
 
-    const hovered = hoveredNwIdx !== null ? netWorth[hoveredNwIdx] : null;
+    const hovered = hoveredIeIdx !== null ? monthlyIncomeExpense[hoveredIeIdx] : null;
     const leftPct =
-      hoveredNwIdx !== null
-        ? ((padLeft + (hoveredNwIdx + 0.5) * slotW) / width) * 100
+      hoveredIeIdx !== null
+        ? ((padLeft + (hoveredIeIdx + 0.5) * slotW) / width) * 100
         : 0;
-    const tipOnLeft = hoveredNwIdx !== null && hoveredNwIdx > netWorth.length / 2;
+    const tipOnLeft = hoveredIeIdx !== null && hoveredIeIdx > monthlyIncomeExpense.length / 2;
 
     return (
-      <div className="chart-wrap" onMouseLeave={() => setHoveredNwIdx(null)} data-testid="reports-networth-chart">
-        <svg viewBox={`0 0 ${width} ${height}`} style={{ width: "100%", height: "auto", display: "block" }}>
+      <div className="chart-wrap reports-chart" onMouseLeave={() => setHoveredIeIdx(null)} data-testid="income-expense-chart">
+        <svg
+          viewBox={`0 0 ${width} ${height}`}
+          role="img"
+          aria-label="12-Month Income vs Expense bar chart"
+        >
           {yTicks.map((t, i) => (
             <g key={i}>
               <line
@@ -207,10 +219,10 @@ export const ReportsPage: React.FC = () => {
                 strokeDasharray="3 4"
               />
               <text
-                x={padLeft - 8}
-                y={t.y + 3.5}
+                x={padLeft - 6}
+                y={t.y + 3}
                 textAnchor="end"
-                fontSize="10"
+                fontSize="9.5"
                 fill="var(--text-faint)"
                 className={`tabular-nums ${blurred ? "privacy-blur" : ""}`}
               >
@@ -219,12 +231,178 @@ export const ReportsPage: React.FC = () => {
             </g>
           ))}
 
-          {netWorth.map((pt, i) => {
+          {monthlyIncomeExpense.map((m, i) => {
+            const centerX = padLeft + (i + 0.5) * slotW;
+            const incH = Math.max(2, (m.income_cents / yMax) * plotH);
+            const expH = Math.max(2, (m.expense_cents / yMax) * plotH);
+            const incX = centerX - barW - pairGap / 2;
+            const expX = centerX + pairGap / 2;
+            const isHovered = hoveredIeIdx === i;
+            const isSelected = m.month === activeMonth;
+            const monthShort = formatYearMonth(m.month, "short").split(" ")[0] ?? m.month;
+
+            return (
+              <g
+                key={m.month}
+                style={{ cursor: "pointer" }}
+                onMouseEnter={() => setHoveredIeIdx(i)}
+                onClick={() => setSelectedMonth(m.month)}
+              >
+                {(isHovered || isSelected) && (
+                  <rect
+                    x={padLeft + i * slotW + 2}
+                    y={padTop}
+                    width={Math.max(slotW - 4, 8)}
+                    height={plotH}
+                    rx="4"
+                    fill={isSelected ? "var(--green-soft)" : "var(--accent-soft)"}
+                  />
+                )}
+                <rect
+                  x={incX}
+                  y={plotBottom - incH}
+                  width={barW}
+                  height={incH}
+                  rx="2"
+                  fill="var(--chart-income)"
+                  fillOpacity={isHovered || isSelected ? 1 : 0.8}
+                />
+                <rect
+                  x={expX}
+                  y={plotBottom - expH}
+                  width={barW}
+                  height={expH}
+                  rx="2"
+                  fill="var(--chart-expense-1)"
+                  fillOpacity={isHovered || isSelected ? 0.96 : 0.56}
+                />
+                <text
+                  x={centerX}
+                  y={height - 5}
+                  textAnchor="middle"
+                  fontSize="9.5"
+                  fill={isSelected ? "var(--green)" : isHovered ? "var(--text-primary)" : "var(--text-muted)"}
+                  fontWeight={isSelected || isHovered ? "600" : "400"}
+                  className="tabular-nums"
+                >
+                  {monthShort}
+                </text>
+              </g>
+            );
+          })}
+        </svg>
+
+        {hovered && (
+          <div
+            className="chart-tooltip"
+            style={{
+              top: 4,
+              left: tipOnLeft ? undefined : `min(calc(${leftPct.toFixed(1)}% + 8px), calc(100% - 185px))`,
+              right: tipOnLeft ? `min(calc(${(100 - leftPct).toFixed(1)}% + 8px), calc(100% - 185px))` : undefined,
+            }}
+          >
+            <div className="chart-tooltip-title">{formatYearMonth(hovered.month, "long")}</div>
+            <div className="chart-tooltip-row">
+              <span>Income</span>
+              <strong className={`tabular-nums ${blurred ? "privacy-blur" : ""}`} style={{ color: "var(--green)" }}>
+                {formatCents(hovered.income_cents)}
+              </strong>
+            </div>
+            <div className="chart-tooltip-row">
+              <span>Expense</span>
+              <span className={`tabular-nums ${blurred ? "privacy-blur" : ""}`}>
+                {formatCents(hovered.expense_cents)}
+              </span>
+            </div>
+            <div className="chart-tooltip-row">
+              <span>Net</span>
+              <strong className={`tabular-nums ${blurred ? "privacy-blur" : ""}`}>
+                {formatCents(hovered.net_savings_cents, { showSign: true })} ({hovered.savings_rate_pct}%)
+              </strong>
+            </div>
+          </div>
+        )}
+      </div>
+    );
+  };
+
+  const renderNetWorthBars = () => {
+    if (visibleNetWorth.length === 0) {
+      return (
+        <div className="empty-state reports-empty">
+          <div className="empty-state-title">No net worth history yet</div>
+          <div className="empty-state-desc">
+            Add accounts or load sample data to track monthly net worth progression.
+          </div>
+        </div>
+      );
+    }
+
+    const width = 410;
+    const height = 165;
+    const padLeft = 48;
+    const padRight = 10;
+    const padTop = 10;
+    const padBottom = 22;
+    const plotW = width - padLeft - padRight;
+    const plotH = height - padTop - padBottom;
+    const plotBottom = padTop + plotH;
+
+    const vals = visibleNetWorth.map((p) => p.net_worth_cents);
+    const rawMin = Math.min(...vals);
+    const rawMax = Math.max(...vals);
+    const pad = Math.max((rawMax - rawMin) * 0.16, 10000);
+    const minVal = rawMin - pad;
+    const maxVal = rawMax + pad;
+    const range = Math.max(maxVal - minVal, 1);
+
+    const slotW = plotW / Math.max(visibleNetWorth.length, 1);
+    const barW = Math.min(24, Math.max(10, slotW * 0.62));
+
+    const yTicks = [0, 0.5, 1].map((r) => ({
+      y: padTop + r * plotH,
+      label: formatCents(Math.round(minVal + (1 - r) * range), { compact: true }),
+    }));
+
+    const hovered = hoveredNwIdx !== null ? visibleNetWorth[hoveredNwIdx] : null;
+    const leftPct =
+      hoveredNwIdx !== null
+        ? ((padLeft + (hoveredNwIdx + 0.5) * slotW) / width) * 100
+        : 0;
+    const tipOnLeft = hoveredNwIdx !== null && hoveredNwIdx > visibleNetWorth.length / 2;
+
+    return (
+      <div className="chart-wrap reports-chart" onMouseLeave={() => setHoveredNwIdx(null)} data-testid="reports-networth-chart">
+        <svg viewBox={`0 0 ${width} ${height}`} role="img" aria-label="Net worth history bar chart">
+          {yTicks.map((t, i) => (
+            <g key={i}>
+              <line
+                x1={padLeft}
+                x2={width - padRight}
+                y1={t.y}
+                y2={t.y}
+                stroke="var(--chart-grid)"
+                strokeDasharray="3 4"
+              />
+              <text
+                x={padLeft - 6}
+                y={t.y + 3}
+                textAnchor="end"
+                fontSize="9.5"
+                fill="var(--text-faint)"
+                className={`tabular-nums ${blurred ? "privacy-blur" : ""}`}
+              >
+                {t.label}
+              </text>
+            </g>
+          ))}
+
+          {visibleNetWorth.map((pt, i) => {
             const ratio = Math.max(0.08, (pt.net_worth_cents - minVal) / range);
-            const barH = Math.max(10, ratio * plotH);
+            const barH = Math.max(8, ratio * plotH);
             const x = padLeft + i * slotW + (slotW - barW) / 2;
             const y = plotBottom - barH;
-            const isLast = i === netWorth.length - 1;
+            const isLast = i === visibleNetWorth.length - 1;
             const isHovered = hoveredNwIdx === i;
             const monthShort = formatYearMonth(pt.date.slice(0, 7), "short").split(" ")[0] ?? pt.date.slice(5, 7);
             return (
@@ -232,6 +410,7 @@ export const ReportsPage: React.FC = () => {
                 key={pt.date}
                 style={{ cursor: "pointer" }}
                 onMouseEnter={() => setHoveredNwIdx(i)}
+                onClick={() => setSelectedMonth(pt.date.slice(0, 7))}
               >
                 <rect
                   x={x}
@@ -240,12 +419,12 @@ export const ReportsPage: React.FC = () => {
                   height={barH}
                   rx="3"
                   fill={isLast || isHovered ? "var(--chart-income)" : "var(--chart-expense-1)"}
-                  fillOpacity={isHovered ? 1 : isLast ? 0.88 : 0.48}
+                  fillOpacity={isHovered ? 1 : isLast ? 0.88 : 0.46}
                   style={{ transition: "fill-opacity 110ms ease" }}
                 />
                 <text
                   x={x + barW / 2}
-                  y={height - 6}
+                  y={height - 5}
                   textAnchor="middle"
                   fontSize="9.5"
                   fill={isHovered ? "var(--text-primary)" : "var(--text-muted)"}
@@ -262,9 +441,9 @@ export const ReportsPage: React.FC = () => {
           <div
             className="chart-tooltip"
             style={{
-              top: 6,
-              left: tipOnLeft ? undefined : `min(calc(${leftPct.toFixed(1)}% + 8px), calc(100% - 180px))`,
-              right: tipOnLeft ? `min(calc(${(100 - leftPct).toFixed(1)}% + 8px), calc(100% - 180px))` : undefined,
+              top: 4,
+              left: tipOnLeft ? undefined : `min(calc(${leftPct.toFixed(1)}% + 8px), calc(100% - 175px))`,
+              right: tipOnLeft ? `min(calc(${(100 - leftPct).toFixed(1)}% + 8px), calc(100% - 175px))` : undefined,
             }}
           >
             <div className="chart-tooltip-title">
@@ -294,287 +473,13 @@ export const ReportsPage: React.FC = () => {
     );
   };
 
-  // Render 12-Month Income vs Expense grouped SVG bar chart (P1-1)
-  const renderIncomeVsExpenseChart = () => {
-    if (monthlyIncomeExpense.length === 0) {
-      return (
-        <div className="empty-state" style={{ padding: "24px 14px" }}>
-          <div className="empty-state-icon">
-            <Icon name="reports" size={16} />
-          </div>
-          <div className="empty-state-title">No income or expense history yet</div>
-          <div className="empty-state-desc">
-            Import transactions or load sample data to compare monthly income, spending, and savings rate.
-          </div>
-        </div>
-      );
-    }
-
-    const width = 760;
-    const height = 215;
-    const padLeft = 60;
-    const padRight = 16;
-    const padTop = 14;
-    const padBottom = 26;
-    const plotW = width - padLeft - padRight;
-    const plotH = height - padTop - padBottom;
-    const plotBottom = padTop + plotH;
-
-    const maxVal = Math.max(
-      ...monthlyIncomeExpense.flatMap((m) => [m.income_cents, m.expense_cents]),
-      10000,
-    );
-    const yMax = Math.ceil((maxVal * 1.12) / 10000) * 10000;
-
-    const slotW = plotW / Math.max(monthlyIncomeExpense.length, 1);
-    const pairGap = 3;
-    const barW = Math.min(20, Math.max(6, (slotW * 0.7 - pairGap) / 2));
-
-    const yTicks = [0, 0.33, 0.66, 1].map((r) => ({
-      y: padTop + r * plotH,
-      label: formatCents(Math.round((1 - r) * yMax), { compact: true }),
-    }));
-
-    const hovered = hoveredIeIdx !== null ? monthlyIncomeExpense[hoveredIeIdx] : null;
-    const leftPct =
-      hoveredIeIdx !== null
-        ? ((padLeft + (hoveredIeIdx + 0.5) * slotW) / width) * 100
-        : 0;
-    const tipOnLeft = hoveredIeIdx !== null && hoveredIeIdx > monthlyIncomeExpense.length / 2;
-
-    return (
-      <div className="chart-wrap" onMouseLeave={() => setHoveredIeIdx(null)} data-testid="income-expense-chart">
-        <svg
-          viewBox={`0 0 ${width} ${height}`}
-          style={{ width: "100%", height: "auto", display: "block" }}
-          role="img"
-          aria-label="12-Month Income vs Expense bar chart"
-        >
-          {yTicks.map((t, i) => (
-            <g key={i}>
-              <line
-                x1={padLeft}
-                x2={width - padRight}
-                y1={t.y}
-                y2={t.y}
-                stroke="var(--chart-grid)"
-                strokeDasharray="3 4"
-              />
-              <text
-                x={padLeft - 8}
-                y={t.y + 3.5}
-                textAnchor="end"
-                fontSize="10"
-                fill="var(--text-faint)"
-                className={`tabular-nums ${blurred ? "privacy-blur" : ""}`}
-              >
-                {t.label}
-              </text>
-            </g>
-          ))}
-
-          {monthlyIncomeExpense.map((m, i) => {
-            const centerX = padLeft + (i + 0.5) * slotW;
-            const incH = Math.max(2, (m.income_cents / yMax) * plotH);
-            const expH = Math.max(2, (m.expense_cents / yMax) * plotH);
-            const incX = centerX - barW - pairGap / 2;
-            const expX = centerX + pairGap / 2;
-            const isHovered = hoveredIeIdx === i;
-            const monthShort = formatYearMonth(m.month, "short").split(" ")[0] ?? m.month;
-
-            return (
-              <g
-                key={m.month}
-                style={{ cursor: "pointer" }}
-                onMouseEnter={() => setHoveredIeIdx(i)}
-                onClick={() => setSelectedMonth(m.month)}
-              >
-                {isHovered && (
-                  <rect
-                    x={padLeft + i * slotW + 2}
-                    y={padTop}
-                    width={Math.max(slotW - 4, 8)}
-                    height={plotH}
-                    rx="4"
-                    fill="var(--accent-soft)"
-                  />
-                )}
-                <rect
-                  x={incX}
-                  y={plotBottom - incH}
-                  width={barW}
-                  height={incH}
-                  rx="2"
-                  fill="var(--chart-income)"
-                  fillOpacity={isHovered ? 1 : 0.85}
-                />
-                <rect
-                  x={expX}
-                  y={plotBottom - expH}
-                  width={barW}
-                  height={expH}
-                  rx="2"
-                  fill="var(--chart-expense-1)"
-                  fillOpacity={isHovered ? 0.95 : 0.6}
-                />
-                <text
-                  x={centerX}
-                  y={height - 6}
-                  textAnchor="middle"
-                  fontSize="10"
-                  fill={isHovered ? "var(--text-primary)" : "var(--text-muted)"}
-                  fontWeight={isHovered ? "600" : "400"}
-                  className="tabular-nums"
-                >
-                  {monthShort}
-                </text>
-              </g>
-            );
-          })}
-        </svg>
-
-        {hovered && (
-          <div
-            className="chart-tooltip"
-            style={{
-              top: 6,
-              left: tipOnLeft ? undefined : `min(calc(${leftPct.toFixed(1)}% + 10px), calc(100% - 195px))`,
-              right: tipOnLeft ? `min(calc(${(100 - leftPct).toFixed(1)}% + 10px), calc(100% - 195px))` : undefined,
-            }}
-          >
-            <div className="chart-tooltip-title">{formatYearMonth(hovered.month, "long")}</div>
-            <div className="chart-tooltip-row">
-              <span>Income</span>
-              <strong className={`tabular-nums ${blurred ? "privacy-blur" : ""}`} style={{ color: "var(--green)" }}>
-                {formatCents(hovered.income_cents)}
-              </strong>
-            </div>
-            <div className="chart-tooltip-row">
-              <span>Expense</span>
-              <span className={`tabular-nums ${blurred ? "privacy-blur" : ""}`}>
-                {formatCents(hovered.expense_cents)}
-              </span>
-            </div>
-            <div className="chart-tooltip-row">
-              <span>Net Savings</span>
-              <strong className={`tabular-nums ${blurred ? "privacy-blur" : ""}`}>
-                {formatCents(hovered.net_savings_cents, { showSign: true })}
-              </strong>
-            </div>
-            <div className="chart-tooltip-row">
-              <span>Savings Rate</span>
-              <span className="tabular-nums">{hovered.savings_rate_pct}%</span>
-            </div>
-          </div>
-        )}
-      </div>
-    );
-  };
-
   return (
-    <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
-      {/* Saved Reports Bar */}
-      <div className="card card-compact">
-        <div className="card-header" style={{ marginBottom: 8 }}>
-          <h2 className="card-title">Saved Custom Reports</h2>
-          <form onSubmit={handleSaveReport} style={{ display: "flex", gap: 8 }}>
-            <input
-              type="text"
-              className="input"
-              placeholder="New report name..."
-              value={newReportName}
-              onChange={(e) => setNewReportName(e.target.value)}
-            />
-            <button type="submit" className="btn btn-primary btn-sm">
-              Save View
-            </button>
-          </form>
-        </div>
-        <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
-          {savedReports.map((r) => (
-            <span
-              key={r.id}
-              className="badge chip-shared"
-              style={{ padding: "3px 6px 3px 10px", gap: 6 }}
-            >
-              <button
-                type="button"
-                style={{
-                  border: "none",
-                  background: "transparent",
-                  padding: 0,
-                  cursor: "pointer",
-                  fontWeight: 500,
-                  color: "inherit",
-                }}
-                onClick={() => handleLoadSavedReport(r)}
-              >
-                {r.name}
-              </button>
-              <button
-                type="button"
-                style={{
-                  border: "none",
-                  background: "transparent",
-                  padding: "0 2px",
-                  cursor: "pointer",
-                  color: "var(--text-muted)",
-                  display: "inline-flex",
-                  alignItems: "center",
-                }}
-                onClick={() => void handleDeleteSavedReport(r)}
-                aria-label={`Delete saved report ${r.name}`}
-                title="Delete saved report"
-              >
-                <Icon name="x" size={11} />
-              </button>
-            </span>
-          ))}
-          {savedReports.length === 0 && (
-            <span style={{ fontSize: 12, color: "var(--text-muted)" }}>
-              No saved reports yet — enter a name and click Save View to bookmark this month.
-            </span>
-          )}
-        </div>
-      </div>
-
-      {/* 12-Month Income vs Expense Paired Bar Chart (P1-1) */}
-      <div className="card">
-        <div className="card-header">
-          <div>
-            <h2 className="card-title">12-Month Income vs Expense</h2>
-            <div style={{ fontSize: 11, color: "var(--text-muted)" }}>
-              Click any month to inspect its Cash Flow Sankey below · Transfers excluded
-            </div>
-          </div>
-          <div style={{ display: "flex", alignItems: "center", gap: 12, fontSize: 11, color: "var(--text-secondary)" }}>
-            <span style={{ display: "inline-flex", alignItems: "center", gap: 5 }}>
-              <span className="status-dot" style={{ background: "var(--chart-income)" }} /> Income
-            </span>
-            <span style={{ display: "inline-flex", alignItems: "center", gap: 5 }}>
-              <span className="status-dot" style={{ background: "var(--chart-expense-1)" }} /> Expense
-            </span>
-          </div>
-        </div>
-        {renderIncomeVsExpenseChart()}
-      </div>
-
-      {/* Cash Flow Sankey + Scaled 12-Month Net Worth SVG Bars */}
-      <div className="grid-2">
-        <div className="card">
-          <div className="card-header">
-            <div>
-              <h2 className="card-title">
-                Cash Flow — {formatYearMonth(cashFlow?.month ?? selectedMonth, "short")}
-              </h2>
-              <div style={{ fontSize: 11, color: "var(--text-muted)" }}>
-                Savings rate{" "}
-                <strong className="tabular-nums" style={{ color: "var(--green)" }}>
-                  {cashFlow?.savings_rate_pct ?? 0}%
-                </strong>
-              </div>
-            </div>
-            <div style={{ display: "inline-flex", alignItems: "center", gap: 4 }} role="group" aria-label="Cash flow month">
+    <div className="reports-page">
+      {/* Compact Toolbar: Month Stepper + Range + Inline Saved Views */}
+      <div className="card card-compact reports-toolbar">
+        <div className="reports-toolbar-main">
+          <div className="reports-controls">
+            <div className="reports-month-nav" role="group" aria-label="Report month">
               <button
                 type="button"
                 className="btn btn-sm btn-icon"
@@ -583,8 +488,8 @@ export const ReportsPage: React.FC = () => {
               >
                 ‹
               </button>
-              <span className="tabular-nums" style={{ minWidth: 74, textAlign: "center", fontSize: 12, fontWeight: 600 }}>
-                {formatYearMonth(cashFlow?.month ?? selectedMonth, "short")}
+              <span className="tabular-nums reports-month-label">
+                {formatYearMonth(activeMonth, "short")}
               </span>
               <button
                 type="button"
@@ -595,81 +500,222 @@ export const ReportsPage: React.FC = () => {
                 ›
               </button>
             </div>
+
+            <div className="segmented" role="group" aria-label="Report history range">
+              {([6, 12] as const).map((n) => (
+                <button
+                  key={n}
+                  type="button"
+                  className={`segmented-btn ${rangeMonths === n ? "active" : ""}`}
+                  aria-pressed={rangeMonths === n}
+                  onClick={() => {
+                    setRangeMonths(n);
+                    setHoveredIeIdx(null);
+                    setHoveredNwIdx(null);
+                  }}
+                >
+                  {n}M
+                </button>
+              ))}
+            </div>
           </div>
-          {cashFlow && <SankeyChart report={cashFlow} onSelectGroup={handleSankeySelect} />}
+
+          <form onSubmit={handleSaveReport} className="reports-save-form">
+            <input
+              type="text"
+              className="input reports-save-input"
+              placeholder="New report name..."
+              value={newReportName}
+              onChange={(e) => setNewReportName(e.target.value)}
+            />
+            <button type="submit" className="btn btn-primary btn-sm">
+              Save View
+            </button>
+          </form>
         </div>
 
-        <div className="card">
-          <div className="card-header">
-            <h2 className="card-title">12-Month Net Worth History</h2>
-            <span className="section-label">Assets − Liabilities</span>
+        {savedReports.length > 0 && (
+          <div className="reports-saved-chips" aria-label="Saved custom reports">
+            <span className="section-label">Saved</span>
+            {savedReports.map((r) => (
+              <span key={r.id} className="badge chip-shared reports-saved-chip">
+                <button
+                  type="button"
+                  className="reports-chip-load"
+                  onClick={() => handleLoadSavedReport(r)}
+                >
+                  {r.name}
+                </button>
+                <button
+                  type="button"
+                  className="reports-chip-del"
+                  onClick={() => void handleDeleteSavedReport(r)}
+                  aria-label={`Delete saved report ${r.name}`}
+                  title="Delete saved report"
+                >
+                  <Icon name="x" size={11} />
+                </button>
+              </span>
+            ))}
+          </div>
+        )}
+      </div>
+
+      {/* Compact KPI Summary Strip */}
+      <div className="grid-4 reports-kpis">
+        <div className="card card-compact">
+          <div className="section-label">Income · {formatYearMonth(activeMonth, "short")}</div>
+          <div className="kpi-figure reports-kpi-val">
+            <MoneyCell cents={cashFlow?.income_cents ?? 0} />
+          </div>
+        </div>
+        <div className="card card-compact">
+          <div className="section-label">Spending · {formatYearMonth(activeMonth, "short")}</div>
+          <div className="kpi-figure reports-kpi-val">
+            <MoneyCell cents={cashFlow?.expenses_cents ?? 0} />
+          </div>
+        </div>
+        <div className="card card-compact">
+          <div className="section-label">Net Savings</div>
+          <div className="reports-kpi-row">
+            <span className="kpi-figure reports-kpi-val">
+              <MoneyCell cents={cashFlow?.net_savings_cents ?? 0} colorize />
+            </span>
+            <span className="badge badge-local tabular-nums" style={{ fontSize: 10 }}>
+              {cashFlow?.savings_rate_pct ?? 0}%
+            </span>
+          </div>
+        </div>
+        <div className="card card-compact">
+          <div className="section-label">Net Worth ({rangeMonths}M)</div>
+          <div className="reports-kpi-row">
+            <span className="kpi-figure reports-kpi-val">
+              <MoneyCell cents={latestNw?.net_worth_cents ?? 0} />
+            </span>
+            {visibleNetWorth.length >= 2 && (
+              <span
+                className={`badge tabular-nums ${nwDelta >= 0 ? "badge-local" : "variance-spike"}`}
+                style={{ fontSize: 10 }}
+              >
+                <MoneyCell cents={nwDelta} showSign />
+              </span>
+            )}
+          </div>
+        </div>
+      </div>
+
+      {/* Row 1: Income vs Expense + Net Worth History (Balanced & Height-Capped) */}
+      <div className="reports-grid">
+        <div className="card card-compact">
+          <div className="card-header reports-card-head">
+            <div>
+              <h2 className="card-title">{rangeMonths}-Month Income vs Expense</h2>
+              <div className="reports-card-sub">Click a month to update Cash Flow · Transfers excluded</div>
+            </div>
+            <div className="reports-legend">
+              <span><span className="status-dot" style={{ background: "var(--chart-income)" }} /> Income</span>
+              <span><span className="status-dot" style={{ background: "var(--chart-expense-1)" }} /> Expense</span>
+            </div>
+          </div>
+          {renderIncomeVsExpenseChart()}
+        </div>
+
+        <div className="card card-compact">
+          <div className="card-header reports-card-head">
+            <div>
+              <h2 className="card-title">Net Worth History</h2>
+              <div className="reports-card-sub">Assets minus liabilities</div>
+            </div>
+            <span className="section-label">{rangeMonths}M</span>
           </div>
           {renderNetWorthBars()}
         </div>
       </div>
 
-      {/* Top Merchants Breakdown (Clickable Drilldown) */}
-      <div className="card" style={{ padding: 0, overflow: "hidden" }}>
-        <div className="card-header" style={{ padding: "14px 16px 8px", marginBottom: 0 }}>
-          <div>
-            <h2 className="card-title">Top Merchants (12 Months)</h2>
-            <div style={{ fontSize: 11, color: "var(--text-muted)" }}>
-              Excluding internal transfers · Click any merchant to filter ledger
-            </div>
-          </div>
-        </div>
-        {topMerchants.length === 0 ? (
-          <div style={{ padding: 16 }}>
-            <div className="empty-state" style={{ padding: "20px 14px" }}>
-              <div className="empty-state-title">No merchant spend recorded yet</div>
-              <div className="empty-state-desc">
-                Add or import transactions to rank your highest-spend household merchants.
+      {/* Row 2: Cash Flow Sankey + Compact Top Merchants */}
+      <div className="reports-grid">
+        <div className="card card-compact">
+          <div className="card-header reports-card-head">
+            <div>
+              <h2 className="card-title">
+                Cash Flow — {formatYearMonth(activeMonth, "short")}
+              </h2>
+              <div className="reports-card-sub">
+                Select any flow to inspect matching transactions
               </div>
             </div>
           </div>
-        ) : (
-          <div style={{ overflowX: "auto" }}>
-            <table className="data-table">
-              <thead>
-                <tr>
-                  <th>Merchant</th>
-                  <th style={{ width: "40%" }}>Share</th>
-                  <th className="num">Transactions</th>
-                  <th className="num">Total Spend</th>
-                </tr>
-              </thead>
-              <tbody>
-                {topMerchants.map((m) => (
-                  <tr
-                    key={m.name}
-                    style={{ cursor: "pointer" }}
-                    onClick={() => navigateToTransactions(m.name, "all")}
-                    title={`Inspect ${m.name} transactions`}
-                  >
-                    <td style={{ fontWeight: 500 }}>{m.name}</td>
-                    <td>
-                      <div className="prob-bar-track">
-                        <div
-                          className="prob-bar-fill"
-                          style={{
-                            width: `${Math.round((m.cents / maxMerchant) * 100)}%`,
-                            background: "var(--chart-expense-2)",
-                          }}
-                        />
-                      </div>
-                    </td>
-                    <td className="num" style={{ color: "var(--text-muted)" }}>
-                      {m.count}
-                    </td>
-                    <td className="num" style={{ fontWeight: 600 }}>
-                      <MoneyCell cents={-m.cents} />
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
+          <div className="reports-sankey-wrap">
+            {cashFlow && <SankeyChart report={cashFlow} height={195} onSelectGroup={handleSankeySelect} />}
           </div>
-        )}
+        </div>
+
+        <div className="card card-compact">
+          <div className="card-header reports-card-head">
+            <div>
+              <h2 className="card-title">Top Merchants</h2>
+              <div className="reports-card-sub">Click a merchant to filter ledger</div>
+            </div>
+            <div className="segmented" role="group" aria-label="Top merchants scope">
+              <button
+                type="button"
+                className={`segmented-btn ${merchantScope === "month" ? "active" : ""}`}
+                aria-pressed={merchantScope === "month"}
+                onClick={() => setMerchantScope("month")}
+              >
+                Month
+              </button>
+              <button
+                type="button"
+                className={`segmented-btn ${merchantScope === "12m" ? "active" : ""}`}
+                aria-pressed={merchantScope === "12m"}
+                onClick={() => setMerchantScope("12m")}
+              >
+                12M
+              </button>
+            </div>
+          </div>
+
+          {topMerchants.length === 0 ? (
+            <div className="empty-state reports-empty">
+              <div className="empty-state-title">No merchant spend recorded</div>
+              <div className="empty-state-desc">
+                {merchantScope === "month"
+                  ? `No outflows in ${formatYearMonth(activeMonth, "short")}.`
+                  : "Add or import transactions to rank top household merchants."}
+              </div>
+            </div>
+          ) : (
+            <div className="reports-merchant-list">
+              {topMerchants.map((m) => (
+                <button
+                  key={m.name}
+                  type="button"
+                  className="reports-merchant-row"
+                  onClick={() => navigateToTransactions(m.name, "all")}
+                  title={`Inspect ${m.name} transactions`}
+                >
+                  <div className="reports-merchant-meta">
+                    <span className="reports-merchant-name">{m.name}</span>
+                    <span className="reports-merchant-count tabular-nums">{m.count}</span>
+                    <span className="reports-merchant-amt tabular-nums">
+                      <MoneyCell cents={-m.cents} />
+                    </span>
+                  </div>
+                  <div className="prob-bar-track reports-merchant-bar">
+                    <div
+                      className="prob-bar-fill"
+                      style={{
+                        width: `${Math.max(4, Math.round((m.cents / maxMerchant) * 100))}%`,
+                        background: "var(--chart-expense-2)",
+                      }}
+                    />
+                  </div>
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
       </div>
     </div>
   );

@@ -15,7 +15,6 @@ import { RulesPage } from "./ui/rules/RulesPage";
 import { SettingsPage } from "./ui/settings/SettingsPage";
 import { SpendPulsePage } from "./ui/spend-pulse/SpendPulsePage";
 import { TransactionsPage } from "./ui/transactions/TransactionsPage";
-import { VaultPage } from "./ui/vault/VaultPairPage";
 
 type PublicLegalPage = "privacy" | "terms" | null;
 
@@ -51,7 +50,7 @@ const ActiveView: React.FC = () => {
     case "settings":
       return <SettingsPage />;
     case "vault":
-      return <VaultPage />;
+      return <SettingsPage initialTab="vault" />;
     case "admin":
       return <AdminPage />;
   }
