@@ -497,6 +497,13 @@
                 </div>
                 <button class="v-switch" id="obLaunchSwitch" type="button" onclick="this.classList.toggle('on')" aria-label="Launch at Login"></button>
               </div>
+              <div id="obLanRow" style="display:flex;align-items:center;justify-content:space-between;gap:12px;">
+                <div>
+                  <div class="v-row-title">Local Network Access</div>
+                  <div class="v-row-sub">Allows scanning &amp; connecting to LAN AI servers (Ollama, llama.cpp, LM Studio).</div>
+                </div>
+                <button class="v-btn v-btn-sm" type="button" onclick="send('request_local_network')">Request Access</button>
+              </div>
             </div>
             <details style="font-size:11.5px;color:var(--v-muted);border-top:1px solid var(--v-hairline);padding-top:8px;">
               <summary style="cursor:pointer;font-weight:500;color:var(--v-text-2);">Custom relay server (advanced)</summary>
@@ -771,6 +778,16 @@
           <div class="v-row">
             <div><div class="v-row-title">Launch at Login</div><div class="v-row-sub v-mono" id="setLoginSub">app.hearthmoney.vault.plist</div></div>
             <button class="v-switch" id="setLaunchSwitch" type="button" onclick="toggleLaunchAtLogin()"></button>
+          </div>
+          <div class="v-row" id="setLanRow">
+            <div>
+              <div class="v-row-title">Local Network Access</div>
+              <div class="v-row-sub">Required on macOS to reach AI servers on your LAN.</div>
+            </div>
+            <div style="display:flex;gap:6px;flex-wrap:wrap;">
+              <button class="v-btn v-btn-sm" type="button" onclick="send('request_local_network')">Request Access</button>
+              <button class="v-btn v-btn-sm" type="button" onclick="send('open_local_network_settings')">System Settings</button>
+            </div>
           </div>
           <div class="v-row">
             <div><div class="v-row-title">Appearance</div><div class="v-row-sub" id="setAppearanceSub">Window theme (menu bar follows macOS)</div></div>
@@ -1287,6 +1304,8 @@
     document.getElementById("resetFullDesc").textContent = isWin
       ? "Deletes the encrypted database, master key, Credential Manager entries, config, and Startup entry."
       : "Deletes the encrypted database, master key, Keychain entries, config, and LaunchAgent.";
+    document.getElementById("obLanRow").classList.toggle("hidden", isWin);
+    document.getElementById("setLanRow").classList.toggle("hidden", isWin);
 
     // Onboarding details
     document.getElementById("obDataDir").textContent = s.storage.root;

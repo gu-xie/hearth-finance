@@ -85,6 +85,8 @@ pub struct AiDiscoveryResult {
     pub privacy_scope: PrivacyScope,
     pub probed: Vec<String>,
     pub servers: Vec<DiscoveredAiServer>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub hint: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -208,7 +210,14 @@ async fn fetch_models(
         }
         Err(err) => {
             let elapsed = started.elapsed();
-            let reason = if err.is_connect() {
+            let detail = format!("{err:?}");
+            let reason = if detail.contains("Operation not permitted")
+                || detail.contains("os error 1")
+                || detail.contains("No route to host")
+                || detail.contains("os error 65")
+            {
+                "local network blocked (permission or route)".to_string()
+            } else if err.is_connect() {
                 "nothing listening".to_string()
             } else if err.is_timeout() {
                 "timed out".to_string()
@@ -306,6 +315,7 @@ pub async fn scan_ai_servers(
             privacy_scope: target.privacy_scope,
             probed,
             servers: Vec::new(),
+            hint: None,
         };
     };
 
@@ -330,9 +340,17 @@ pub async fn scan_ai_servers(
     results.sort_by_key(|(index, _)| *index);
 
     let mut servers = Vec::new();
+    let mut lan_blocked = false;
     for (_, (maybe_server, records)) in results {
-        if let Some(sink) = audit {
-            for rec in records {
+        for rec in records {
+            if rec
+                .error
+                .as_deref()
+                .is_some_and(|e| e.contains("local network blocked"))
+            {
+                lan_blocked = true;
+            }
+            if let Some(sink) = audit {
                 sink.record(rec);
             }
         }
@@ -341,11 +359,24 @@ pub async fn scan_ai_servers(
         }
     }
 
+    let hint = if servers.is_empty()
+        && lan_blocked
+        && target.privacy_scope == PrivacyScope::OnYourNetwork
+    {
+        Some(
+            "Your OS may be blocking Hearth Vault from reaching the local network. On macOS, enable Hearth Vault under System Settings → Privacy & Security → Local Network, then scan again."
+                .to_string(),
+        )
+    } else {
+        None
+    };
+
     AiDiscoveryResult {
         host: target.host.clone(),
         privacy_scope: target.privacy_scope,
         probed,
         servers,
+        hint,
     }
 }
 

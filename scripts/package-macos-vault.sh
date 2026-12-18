@@ -98,6 +98,13 @@ case "${SUBCMD}" in
   <true/>
   <key>NSHighResolutionCapable</key>
   <true/>
+  <key>NSLocalNetworkUsageDescription</key>
+  <string>Hearth Vault connects to AI servers on your local network (such as Ollama, LM Studio, llama.cpp, or vLLM) when you scan or configure a LAN endpoint.</string>
+  <key>NSAppTransportSecurity</key>
+  <dict>
+    <key>NSAllowsLocalNetworking</key>
+    <true/>
+  </dict>
 </dict>
 </plist>
 EOF
