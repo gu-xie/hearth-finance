@@ -7,6 +7,7 @@ import type {
   AiStatus,
   DecisionRouterMode,
   DiscoveredAiServer,
+  HouseholdInvitesResponse,
   NetworkLogEntry,
   PrivacyScope,
   UpdateAiConfig,
@@ -249,6 +250,9 @@ export const SettingsPage: React.FC = () => {
   const {
     currentUser,
     edition,
+    authMode,
+    entitlement,
+    cloudHousehold,
     demoMode,
     sandboxStatus,
     sandboxBusy,
@@ -260,8 +264,13 @@ export const SettingsPage: React.FC = () => {
   } = useApp();
   const isAdmin = currentUser?.role === "admin";
   const showVaultSection = edition === "saas";
+  const usesGoogleIdentity = !demoMode && (authMode === "google_oauth" || edition === "saas");
+  const isWritable = entitlement?.is_writable ?? true;
 
   const [users, setUsers] = useState<User[]>([]);
+  const [inviteSummary, setInviteSummary] = useState<HouseholdInvitesResponse | null>(null);
+  const [lastInviteMessage, setLastInviteMessage] = useState<string | null>(null);
+  const [revokingInviteId, setRevokingInviteId] = useState<string | null>(null);
   const [aiStatus, setAiStatus] = useState<AiStatus | null>(null);
   const [networkLog, setNetworkLog] = useState<NetworkLogEntry[]>([]);
   const [scopeFilter, setScopeFilter] = useState<PrivacyScope | "all">("all");
@@ -319,17 +328,60 @@ export const SettingsPage: React.FC = () => {
   const [scanError, setScanError] = useState<string | null>(null);
   const [pickedModels, setPickedModels] = useState<Record<string, string>>({});
 
+  // Load household members (and pending Google invites in SaaS mode) separately
+  // from vault-proxied endpoints so membership stays accessible even when a vault
+  // is offline or unpaired.
   useEffect(() => {
     let cancelled = false;
     (async () => {
       try {
-        const [u, ai, logs] = await Promise.all([
-          api.getHouseholdUsers(),
+        const u = await api.getHouseholdUsers();
+        if (!cancelled) {
+          setUsers(Array.isArray(u) ? u : []);
+        }
+      } catch (err) {
+        if (!cancelled) {
+          if (
+            err instanceof ApiError &&
+            (err.code === "vault_not_paired" || err.code === "vault_offline")
+          ) {
+            setUsers([]);
+          } else {
+            pushToast(err instanceof Error ? err.message : "Failed to load household members");
+          }
+        }
+      }
+
+      if (!usesGoogleIdentity) {
+        if (!cancelled) setInviteSummary(null);
+        return;
+      }
+
+      try {
+        const inv = await api.getHouseholdInvites();
+        if (!cancelled) {
+          setInviteSummary(inv && Array.isArray(inv.invites) ? inv : null);
+        }
+      } catch {
+        if (!cancelled) {
+          setInviteSummary(null);
+        }
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [refreshTick, usesGoogleIdentity, pushToast]);
+
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      try {
+        const [ai, logs] = await Promise.all([
           api.getAiStatus(),
           api.getNetworkLog(scopeFilter),
         ]);
         if (!cancelled) {
-          setUsers(Array.isArray(u) ? u : []);
           setAiStatus(ai && ai.decision_profile && ai.insights_profile ? ai : null);
           setNetworkLog(Array.isArray(logs) ? logs : []);
         }
@@ -339,7 +391,6 @@ export const SettingsPage: React.FC = () => {
             err instanceof ApiError &&
             (err.code === "vault_not_paired" || err.code === "vault_offline")
           ) {
-            setUsers([]);
             setAiStatus(null);
             setNetworkLog([]);
             return;
@@ -521,8 +572,35 @@ export const SettingsPage: React.FC = () => {
   const handleAddMember = async (e: React.FormEvent) => {
     e.preventDefault();
     setMemberError(null);
-    const trimmedName = memberName.trim();
     const trimmedEmail = memberEmail.trim();
+
+    if (usesGoogleIdentity) {
+      if (!trimmedEmail || !trimmedEmail.includes("@")) {
+        setMemberError("A valid Google email address is required.");
+        return;
+      }
+
+      setMemberSaving(true);
+      setLastInviteMessage(null);
+      try {
+        const res = await api.createHouseholdInvite({
+          email: trimmedEmail,
+          role: memberRole,
+        });
+        setMemberEmail("");
+        setMemberRole("member");
+        setLastInviteMessage(res.invite_message);
+        triggerRefresh();
+        pushToast(`Invited ${res.invite.email} — they can sign in with Google without a password`);
+      } catch (err) {
+        setMemberError(err instanceof Error ? err.message : "Failed to invite household member");
+      } finally {
+        setMemberSaving(false);
+      }
+      return;
+    }
+
+    const trimmedName = memberName.trim();
     if (!trimmedName || !trimmedEmail.includes("@")) {
       setMemberError("Valid display name and email are required.");
       return;
@@ -550,6 +628,29 @@ export const SettingsPage: React.FC = () => {
       setMemberError(err instanceof Error ? err.message : "Failed to add household member");
     } finally {
       setMemberSaving(false);
+    }
+  };
+
+  const handleRevokeInvite = async (inviteId: string) => {
+    setRevokingInviteId(inviteId);
+    try {
+      await api.revokeHouseholdInvite(inviteId);
+      triggerRefresh();
+      pushToast("Invite revoked");
+    } catch (err) {
+      pushToast(err instanceof Error ? err.message : "Failed to revoke invite");
+    } finally {
+      setRevokingInviteId(null);
+    }
+  };
+
+  const handleCopyInviteMessage = async () => {
+    if (!lastInviteMessage) return;
+    try {
+      await navigator.clipboard.writeText(lastInviteMessage);
+      pushToast("Invite message copied");
+    } catch {
+      pushToast("Select and copy the invite message manually");
     }
   };
 
@@ -1591,115 +1692,275 @@ export const SettingsPage: React.FC = () => {
       )}
 
       {/* Household Members */}
-      <div className="card" style={{ padding: 0, overflow: "hidden" }}>
-        <div className="card-header" style={{ padding: "14px 16px 8px", marginBottom: 0 }}>
-          <h2 className="card-title">Household Members</h2>
-          <span className="section-label">Shared + Private Account Isolation</span>
-        </div>
-        <div style={{ overflowX: "auto" }}>
-          <table className="data-table">
-            <thead>
-              <tr>
-                <th>Member</th>
-                <th>Email</th>
-                <th>Role</th>
-                <th>Access Scope</th>
-              </tr>
-            </thead>
-            <tbody>
-              {users.map((u) => (
-                <tr key={u.id}>
-                  <td style={{ fontWeight: 500 }}>{u.display_name}</td>
-                  <td className="mono" style={{ fontSize: 12, color: "var(--text-muted)" }}>
-                    {u.email}
-                  </td>
-                  <td>
-                    <span className="badge chip-shared" style={{ textTransform: "capitalize" }}>
-                      {u.role}
-                    </span>
-                  </td>
-                  <td style={{ fontSize: 12, color: "var(--text-secondary)" }}>
-                    Shared household accounts + own private accounts
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
+      {(() => {
+        const pendingInvites = (inviteSummary?.invites ?? []).filter(
+          (inv) => inv.status === "pending",
+        );
+        const seatsUsed = inviteSummary?.seats_used ?? users.length;
+        const maxMembers = inviteSummary?.max_members ?? cloudHousehold?.max_members ?? null;
+        const seatLimitReached =
+          usesGoogleIdentity && maxMembers !== null && seatsUsed >= maxMembers;
 
-        {isAdmin && (
-          <div style={{ padding: "14px 16px", borderTop: "1px solid var(--border-hairline)" }}>
-            <div className="section-label" style={{ marginBottom: 10 }}>
-              Add Household Member
+        return (
+          <div className="card" style={{ padding: 0, overflow: "hidden" }}>
+            <div className="card-header" style={{ padding: "14px 16px 8px", marginBottom: 0 }}>
+              <h2 className="card-title">Household Members</h2>
+              {usesGoogleIdentity && maxMembers !== null ? (
+                <span className="badge chip-shared tabular-nums">
+                  {seatsUsed} / {maxMembers} seats
+                </span>
+              ) : (
+                <span className="section-label">Shared + Private Account Isolation</span>
+              )}
             </div>
-            {memberError && (
-              <div className="auth-alert" role="alert" style={{ marginBottom: 10 }}>
-                {memberError}
+            <div style={{ overflowX: "auto" }}>
+              <table className="data-table">
+                <thead>
+                  <tr>
+                    <th>Member</th>
+                    <th>Email</th>
+                    <th>Role</th>
+                    <th>Access Scope</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {users.map((u) => (
+                    <tr key={u.id}>
+                      <td style={{ fontWeight: 500 }}>{u.display_name}</td>
+                      <td className="mono" style={{ fontSize: 12, color: "var(--text-muted)" }}>
+                        {u.email}
+                      </td>
+                      <td>
+                        <span className="badge chip-shared" style={{ textTransform: "capitalize" }}>
+                          {u.role}
+                        </span>
+                      </td>
+                      <td style={{ fontSize: 12, color: "var(--text-secondary)" }}>
+                        Shared household accounts + own private accounts
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+
+            {usesGoogleIdentity && pendingInvites.length > 0 && (
+              <div style={{ padding: "12px 16px", borderTop: "1px solid var(--border-hairline)" }}>
+                <div className="section-label" style={{ marginBottom: 8 }}>
+                  Pending Google Invites ({pendingInvites.length})
+                </div>
+                <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+                  {pendingInvites.map((inv) => {
+                    const expired = new Date(inv.expires_at).getTime() <= Date.now();
+                    return (
+                      <div
+                        key={inv.id}
+                        style={{
+                          display: "flex",
+                          justifyContent: "space-between",
+                          alignItems: "center",
+                          gap: 10,
+                          flexWrap: "wrap",
+                          padding: "8px 10px",
+                          borderRadius: 8,
+                          background: "var(--surface-2)",
+                        }}
+                      >
+                        <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+                          <span className="mono" style={{ fontSize: 12, fontWeight: 500 }}>
+                            {inv.email}
+                          </span>
+                          <span className="badge chip-shared" style={{ textTransform: "capitalize" }}>
+                            {inv.role}
+                          </span>
+                          <span style={{ fontSize: 11, color: "var(--text-muted)" }}>
+                            {expired
+                              ? "Expired"
+                              : `Expires ${new Date(inv.expires_at).toLocaleDateString()}`}
+                          </span>
+                        </div>
+                        {isAdmin && (
+                          <button
+                            type="button"
+                            className="btn btn-sm"
+                            disabled={revokingInviteId === inv.id}
+                            onClick={() => void handleRevokeInvite(inv.id)}
+                          >
+                            {revokingInviteId === inv.id ? "Revoking..." : "Revoke"}
+                          </button>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
               </div>
             )}
-            <form
-              onSubmit={(e) => void handleAddMember(e)}
-              noValidate
-              style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(160px, 1fr))", gap: 8, alignItems: "end" }}
-            >
-              <label style={{ display: "flex", flexDirection: "column", gap: 4, fontSize: 12 }}>
-                <span className="section-label">Display Name</span>
-                <input
-                  type="text"
-                  className="input"
-                  placeholder="Jordan Lee"
-                  value={memberName}
-                  onChange={(e) => setMemberName(e.target.value)}
-                  required
-                />
-              </label>
 
-              <label style={{ display: "flex", flexDirection: "column", gap: 4, fontSize: 12 }}>
-                <span className="section-label">Email</span>
-                <input
-                  type="email"
-                  className="input"
-                  placeholder="member@example.com"
-                  value={memberEmail}
-                  onChange={(e) => setMemberEmail(e.target.value)}
-                  required
-                />
-              </label>
+            {isAdmin && (
+              <div style={{ padding: "14px 16px", borderTop: "1px solid var(--border-hairline)" }}>
+                <div className="section-label" style={{ marginBottom: usesGoogleIdentity ? 4 : 10 }}>
+                  Add Household Member
+                </div>
+                {usesGoogleIdentity && (
+                  <div style={{ fontSize: 12, color: "var(--text-muted)", marginBottom: 10 }}>
+                    Invite with their Google / Gmail address — no password required. They&apos;ll join automatically when signing in with Google.
+                  </div>
+                )}
+                {lastInviteMessage && (
+                  <div
+                    role="status"
+                    style={{
+                      display: "flex",
+                      justifyContent: "space-between",
+                      alignItems: "center",
+                      gap: 12,
+                      padding: "10px 12px",
+                      marginBottom: 10,
+                      borderRadius: 8,
+                      border: "1px solid var(--green)",
+                      background: "var(--surface-2)",
+                    }}
+                  >
+                    <div>
+                      <div className="section-label">Copyable Invite Message</div>
+                      <div style={{ fontSize: 12, marginTop: 3 }}>{lastInviteMessage}</div>
+                    </div>
+                    <button
+                      type="button"
+                      className="btn btn-sm btn-primary"
+                      onClick={() => void handleCopyInviteMessage()}
+                    >
+                      Copy
+                    </button>
+                  </div>
+                )}
+                {memberError && (
+                  <div className="auth-alert" role="alert" style={{ marginBottom: 10 }}>
+                    {memberError}
+                  </div>
+                )}
+                {usesGoogleIdentity ? (
+                  <>
+                    <form
+                      onSubmit={(e) => void handleAddMember(e)}
+                      noValidate
+                      style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(180px, 1fr))", gap: 8, alignItems: "end" }}
+                    >
+                      <label style={{ display: "flex", flexDirection: "column", gap: 4, fontSize: 12 }}>
+                        <span className="section-label">Google Email</span>
+                        <input
+                          type="email"
+                          className="input"
+                          placeholder="member@gmail.com"
+                          value={memberEmail}
+                          onChange={(e) => setMemberEmail(e.target.value)}
+                          disabled={memberSaving || seatLimitReached || !isWritable}
+                          required
+                        />
+                      </label>
 
-              <label style={{ display: "flex", flexDirection: "column", gap: 4, fontSize: 12 }}>
-                <span className="section-label">Role</span>
-                <select
-                  className="select"
-                  value={memberRole}
-                  onChange={(e) => setMemberRole(e.target.value as UserRole)}
-                >
-                  <option value="member">Member</option>
-                  <option value="admin">Admin</option>
-                </select>
-              </label>
+                      <label style={{ display: "flex", flexDirection: "column", gap: 4, fontSize: 12 }}>
+                        <span className="section-label">Role</span>
+                        <select
+                          className="select"
+                          value={memberRole}
+                          onChange={(e) => setMemberRole(e.target.value as UserRole)}
+                          disabled={memberSaving || seatLimitReached || !isWritable}
+                        >
+                          <option value="member">Member</option>
+                          <option value="admin">Admin</option>
+                        </select>
+                      </label>
 
-              <label style={{ display: "flex", flexDirection: "column", gap: 4, fontSize: 12 }}>
-                <span className="section-label">Password</span>
-                <input
-                  type="password"
-                  className="input"
-                  placeholder="Min 6 characters"
-                  value={memberPassword}
-                  onChange={(e) => setMemberPassword(e.target.value)}
-                  autoComplete="new-password"
-                  minLength={6}
-                  required
-                />
-              </label>
+                      <button
+                        type="submit"
+                        className="btn btn-primary"
+                        disabled={memberSaving || seatLimitReached || !isWritable}
+                        title={
+                          !isWritable
+                            ? "Active subscription or trial required to invite members"
+                            : seatLimitReached
+                              ? "Household seat limit reached"
+                              : undefined
+                        }
+                      >
+                        <Icon name="plus" size={12} />
+                        {memberSaving ? "Adding..." : "Add Member"}
+                      </button>
+                    </form>
+                    {seatLimitReached && maxMembers !== null && (
+                      <div style={{ fontSize: 12, color: "var(--text-muted)", marginTop: 8 }}>
+                        Household member limit reached ({seatsUsed}/{maxMembers}, including pending invites).
+                      </div>
+                    )}
+                  </>
+                ) : (
+                  <form
+                    onSubmit={(e) => void handleAddMember(e)}
+                    noValidate
+                    style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(160px, 1fr))", gap: 8, alignItems: "end" }}
+                  >
+                    <label style={{ display: "flex", flexDirection: "column", gap: 4, fontSize: 12 }}>
+                      <span className="section-label">Display Name</span>
+                      <input
+                        type="text"
+                        className="input"
+                        placeholder="Jordan Lee"
+                        value={memberName}
+                        onChange={(e) => setMemberName(e.target.value)}
+                        required
+                      />
+                    </label>
 
-              <button type="submit" className="btn btn-primary" disabled={memberSaving}>
-                <Icon name="plus" size={12} />
-                {memberSaving ? "Adding..." : "Add Member"}
-              </button>
-            </form>
+                    <label style={{ display: "flex", flexDirection: "column", gap: 4, fontSize: 12 }}>
+                      <span className="section-label">Email</span>
+                      <input
+                        type="email"
+                        className="input"
+                        placeholder="member@example.com"
+                        value={memberEmail}
+                        onChange={(e) => setMemberEmail(e.target.value)}
+                        required
+                      />
+                    </label>
+
+                    <label style={{ display: "flex", flexDirection: "column", gap: 4, fontSize: 12 }}>
+                      <span className="section-label">Role</span>
+                      <select
+                        className="select"
+                        value={memberRole}
+                        onChange={(e) => setMemberRole(e.target.value as UserRole)}
+                      >
+                        <option value="member">Member</option>
+                        <option value="admin">Admin</option>
+                      </select>
+                    </label>
+
+                    <label style={{ display: "flex", flexDirection: "column", gap: 4, fontSize: 12 }}>
+                      <span className="section-label">Password</span>
+                      <input
+                        type="password"
+                        className="input"
+                        placeholder="Min 6 characters"
+                        value={memberPassword}
+                        onChange={(e) => setMemberPassword(e.target.value)}
+                        autoComplete="new-password"
+                        minLength={6}
+                        required
+                      />
+                    </label>
+
+                    <button type="submit" className="btn btn-primary" disabled={memberSaving}>
+                      <Icon name="plus" size={12} />
+                      {memberSaving ? "Adding..." : "Add Member"}
+                    </button>
+                  </form>
+                )}
+              </div>
+            )}
           </div>
-        )}
-      </div>
+        );
+      })()}
 
       {/* Data Export */}
       <div className="card">
