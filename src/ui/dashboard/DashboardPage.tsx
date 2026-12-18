@@ -345,7 +345,7 @@ export const DashboardPage: React.FC = () => {
             type="text"
             className="input"
             style={{ flex: 1, minWidth: "min(220px, 100%)" }}
-            placeholder='How much did we spend on dining this month?'
+            placeholder='Ask Hearth: How much did we spend on dining this month?'
             value={question}
             onChange={(e) => setQuestion(e.target.value)}
           />
