@@ -22,7 +22,8 @@ describe("PrivacyBadge", () => {
     expect(screen.getByText("Stays on your network")).toBeInTheDocument();
     expect(container.querySelector(".badge-lan")).toBeInTheDocument();
 
-    expect(screen.getByText("Sends summary to api.openai.com")).toBeInTheDocument();
+    expect(screen.getByText("Sends externally")).toBeInTheDocument();
+    expect(screen.getByTitle("Sends externally (api.openai.com)")).toBeInTheDocument();
     expect(container.querySelector(".badge-cloud")).toBeInTheDocument();
 
     expect(screen.getByText("Blocked by Local-Only Mode")).toBeInTheDocument();

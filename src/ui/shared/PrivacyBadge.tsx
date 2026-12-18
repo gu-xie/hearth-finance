@@ -23,7 +23,7 @@ export const PrivacyBadge: React.FC<PrivacyBadgeProps> = ({ scope, host, classNa
       break;
     case "external_host":
       scopeClass = "badge-cloud";
-      label = `Sends summary to ${host || "external host"}`;
+      label = "Sends externally";
       break;
     case "blocked":
       scopeClass = "badge-blocked";

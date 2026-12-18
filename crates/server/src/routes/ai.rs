@@ -301,6 +301,9 @@ async fn update_ai_config(
         if let Some(sk) = insights_secret_key {
             cfg.ai.insights.secret_key_name = Some(sk);
         }
+        if let Ok(serialized) = serde_json::to_string(&cfg.ai) {
+            state.vault.set("ai.settings", &serialized)?;
+        }
     }
 
     state.rebuild_ai_providers()?;

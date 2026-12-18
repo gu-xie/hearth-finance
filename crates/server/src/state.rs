@@ -9,7 +9,9 @@ use hearth_classify::{
 use hearth_connectors::mock::{
     MockConnectorMode, MockPlaidConnector, MockSimpleFinConnector, MockTellerConnector,
 };
-use hearth_core::config::{DecisionRouterMode, HearthConfig, SyncConfig};
+use hearth_core::config::{
+    AiConfig, DecisionRouterMode, HearthConfig, PrivacyConfig, SyncConfig,
+};
 use hearth_core::db::{Database, MasterKey};
 use hearth_core::demo::{seed_demo_data, DEMO_ALEX_ID};
 use hearth_core::vault::{EncryptedSqlVault, SecretStore};
@@ -161,12 +163,22 @@ impl AppState {
         let db = Arc::new(Mutex::new(db));
         let vault = Arc::new(EncryptedSqlVault::new(Arc::clone(&db), master_key)?);
 
-        // Restore persisted auto-sync settings if previously saved in the encrypted vault.
+        // Restore persisted auto-sync, AI, and privacy settings if previously saved in the encrypted vault.
         if let Ok(Some(raw_sync)) = vault.get("sync.settings") {
             if let Ok(saved_sync) = serde_json::from_str::<SyncConfig>(raw_sync.as_str()) {
                 if saved_sync.interval_minutes > 0 {
                     config.sync = saved_sync;
                 }
+            }
+        }
+        if let Ok(Some(raw_ai)) = vault.get("ai.settings") {
+            if let Ok(saved_ai) = serde_json::from_str::<AiConfig>(raw_ai.as_str()) {
+                config.ai = saved_ai;
+            }
+        }
+        if let Ok(Some(raw_privacy)) = vault.get("privacy.settings") {
+            if let Ok(saved_privacy) = serde_json::from_str::<PrivacyConfig>(raw_privacy.as_str()) {
+                config.privacy = saved_privacy;
             }
         }
         let plaid_byo_configured = vault
