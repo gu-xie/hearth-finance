@@ -55,6 +55,15 @@ describe("SaaS Landing Page, Legal Pages & Vault Pairing", () => {
     fireEvent.click(screen.getByRole("button", { name: "3M" }));
     expect(screen.getByRole("img", { name: "Household Net Worth 3M trend chart" })).toBeInTheDocument();
 
+    fireEvent.click(screen.getByRole("button", { name: "Spend Pulse", pressed: false }));
+    expect(screen.getByText("Groceries")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Recurring", pressed: false }));
+    expect(screen.getByText("Monthly recurring total")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Accounts", pressed: false }));
+    expect(screen.getByText("Investments · private")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Net worth", pressed: false }));
+    expect(screen.getByRole("button", { name: "3M", pressed: true })).toBeInTheDocument();
+
     // Step-by-step setup guide & platform switcher
     expect(screen.getByText(/Up and running in five minutes/)).toBeInTheDocument();
     expect(screen.getByText(/Hearth Vault\.app/)).toBeInTheDocument();
