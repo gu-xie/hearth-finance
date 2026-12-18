@@ -32,6 +32,10 @@ on:
 permissions:
   contents: write
 
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+
 jobs:
   build-vault:
     name: Build Hearth Vault (${{ matrix.target }})
@@ -61,6 +65,9 @@ jobs:
 
       - name: Cache Rust dependencies
         uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: "vault-release-${{ matrix.target }}-v1"
+          cache-on-failure: true
 
       - name: Set up macOS signing identity
         if: runner.os == 'macOS'

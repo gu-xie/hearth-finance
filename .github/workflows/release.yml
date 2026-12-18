@@ -13,6 +13,10 @@ on:
           - patch
           - minor
           - major
+      skip_verify:
+        description: "Skip re-running Rust/frontend checks (use only when main CI is already green on HEAD)"
+        type: boolean
+        default: false
 
 permissions:
   contents: write
@@ -21,6 +25,10 @@ permissions:
 concurrency:
   group: release-main
   cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
 
 jobs:
   verify-and-tag:
@@ -63,7 +71,7 @@ jobs:
 
       - name: Sync Cargo.lock for bumped workspace version
         if: steps.version.outputs.bumped == 'true'
-        run: cargo check --workspace
+        run: cargo update --workspace --offline || cargo update --workspace
 
       - name: Verify repository hygiene
         run: |
@@ -83,12 +91,15 @@ jobs:
         run: node --test scripts/release-version.test.mjs
 
       - name: Run Rust workspace tests
+        if: inputs.skip_verify != true
         run: cargo test --workspace --locked
 
       - name: Run Rust strict Clippy
+        if: inputs.skip_verify != true
         run: cargo clippy --workspace --all-targets -- -D warnings
 
       - name: Install, typecheck, test, and build frontend
+        if: inputs.skip_verify != true
         run: |
           pnpm install --frozen-lockfile
           pnpm typecheck

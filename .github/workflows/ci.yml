@@ -1,5 +1,8 @@
 name: CI
 
+# Build & verification workflow (separate from manual Release in release.yml).
+# Uses conservative path-based change detection so docs, frontend, cloud, and
+# vault-agent PRs only run the checks they can affect.
 on:
   push:
     branches:
@@ -7,26 +10,79 @@ on:
   pull_request:
     branches:
       - main
+    types: [opened, reopened, synchronize]
+  workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
 
 jobs:
-  vault-update:
-    name: Vault updater (${{ matrix.os }})
-    strategy:
-      matrix:
-        os: [macos-15, windows-latest]
-    runs-on: ${{ matrix.os }}
+  changes:
+    name: Detect changes
+    runs-on: ubuntu-latest
+    outputs:
+      docs_only: ${{ steps.classify.outputs.docs_only }}
+      run_frontend: ${{ steps.classify.outputs.run_frontend }}
+      run_cloud: ${{ steps.classify.outputs.run_cloud }}
+      run_rust: ${{ steps.classify.outputs.run_rust }}
+      run_vault_updater: ${{ steps.classify.outputs.run_vault_updater }}
+      run_docker: ${{ steps.classify.outputs.run_docker }}
+      run_docker_on_pr: ${{ steps.classify.outputs.run_docker_on_pr }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-      - run: cargo test --locked -p hearth-vault --features keychain,gui update::tests
+      - name: Checkout repository
+        if: github.event_name == 'pull_request' || github.event_name == 'push'
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Classify changed files
+        id: classify
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PUSH_BEFORE_SHA: ${{ github.event.before }}
+          GITHUB_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          emit_all_true() {
+            {
+              echo "docs_only=false"
+              echo "run_frontend=true"
+              echo "run_cloud=true"
+              echo "run_rust=true"
+              echo "run_vault_updater=true"
+              echo "run_docker=true"
+              echo "run_docker_on_pr=true"
+            } >> "$GITHUB_OUTPUT"
+          }
+
+          if [ "${EVENT_NAME}" = "pull_request" ]; then
+            BASE_SHA="${PR_BASE_SHA}"
+            HEAD_SHA="${PR_HEAD_SHA}"
+          elif [ "${EVENT_NAME}" = "push" ]; then
+            BASE_SHA="${PUSH_BEFORE_SHA}"
+            HEAD_SHA="${GITHUB_SHA}"
+          else
+            emit_all_true
+            exit 0
+          fi
+
+          if ! node scripts/classify-ci-changes.mjs \
+            --base "${BASE_SHA}" \
+            --head "${HEAD_SHA}" \
+            --github-output "$GITHUB_OUTPUT"; then
+            echo "::warning::Change classification failed; running all CI jobs."
+            emit_all_true
+          fi
 
   hygiene:
     name: Hygiene
@@ -51,9 +107,16 @@ jobs:
             exit 1
           fi
 
+      - name: Test CI and release helper scripts
+        run: node --test scripts/classify-ci-changes.test.mjs scripts/release-version.test.mjs
+
   rust:
     name: Rust
+    needs: [changes]
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.run_rust != 'false') }}
     runs-on: ubuntu-latest
+    env:
+      CARGO_PROFILE_DEV_DEBUG: "0"
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -65,15 +128,45 @@ jobs:
 
       - name: Cache Rust dependencies and build artifacts
         uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: "linux-rust-debug-v1"
+          cache-on-failure: true
 
       - name: Run workspace tests
-        run: cargo test --workspace
+        run: cargo test --locked --workspace
 
       - name: Run Clippy
-        run: cargo clippy --workspace --all-targets -- -D warnings
+        run: cargo clippy --locked --workspace --all-targets -- -D warnings
+
+  vault-update:
+    name: Vault updater (${{ matrix.os }})
+    needs: [changes]
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.run_vault_updater != 'false') }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, windows-latest]
+    runs-on: ${{ matrix.os }}
+    env:
+      CARGO_PROFILE_DEV_DEBUG: "0"
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Rust dependencies and build artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: "vault-updater-${{ matrix.os }}-v1"
+          cache-on-failure: true
+
+      - name: Run vault updater tests
+        run: cargo test --locked -p hearth-vault --features keychain,gui update::tests
 
   frontend:
     name: Frontend
+    needs: [changes]
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.run_frontend != 'false') }}
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
@@ -102,6 +195,8 @@ jobs:
 
   cloud:
     name: Cloud Worker
+    needs: [changes]
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.run_cloud != 'false') }}
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
@@ -117,10 +212,10 @@ jobs:
           cache: pnpm
           cache-dependency-path: cloud/pnpm-lock.yaml
 
-      - name: Install root and build SPA assets for Wrangler
+      - name: Prepare placeholder dist directory for Wrangler dry-run
         run: |
-          pnpm install --frozen-lockfile
-          pnpm build
+          mkdir -p dist
+          [ -f dist/index.html ] || printf '<!doctype html>\n' > dist/index.html
 
       - name: Install cloud dependencies
         working-directory: cloud
@@ -144,19 +239,38 @@ jobs:
 
   docker:
     name: Docker
+    needs: [changes]
+    # On PRs, only build Docker when Dockerfile/manifests/CI change.
+    # On push to main or manual dispatch, build whenever frontend/server/Docker changed.
+    if: >-
+      ${{
+        !cancelled() && (
+          needs.changes.result != 'success' ||
+          github.event_name == 'workflow_dispatch' ||
+          (github.event_name == 'push' && needs.changes.outputs.run_docker != 'false') ||
+          (github.event_name == 'pull_request' && needs.changes.outputs.run_docker_on_pr != 'false')
+        )
+      }}
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
-
       - name: Validate Compose configuration
         run: docker compose config >/dev/null
 
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
       - name: Build Docker image
-        run: docker build -t hearth-money:ci .
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: linux/amd64
+          load: true
+          tags: hearth-money:ci
+          cache-from: type=gha,scope=docker-amd64
+          cache-to: type=gha,mode=max,scope=docker-amd64
 
       - name: Smoke-test container in demo mode
         run: |
