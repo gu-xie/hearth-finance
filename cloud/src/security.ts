@@ -4,6 +4,17 @@ import type { Env } from "./types";
 export const STRICT_CSP =
   "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self' data: https://lh3.googleusercontent.com; connect-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'self'";
 
+export const PLAID_ENABLED_CSP =
+  "default-src 'self'; script-src 'self' https://cdn.plaid.com; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self' data: https://lh3.googleusercontent.com; connect-src 'self' https://cdn.plaid.com https://sandbox.plaid.com https://development.plaid.com https://production.plaid.com; frame-src 'self' https://cdn.plaid.com; object-src 'none'; frame-ancestors 'none'; base-uri 'self'";
+
+export function buildContentSecurityPolicy(env?: Env): string {
+  const raw = env?.MANAGED_PLAID_ENABLED?.trim().toLowerCase();
+  if (raw === "true" || raw === "1") {
+    return PLAID_ENABLED_CSP;
+  }
+  return STRICT_CSP;
+}
+
 interface OriginTriple {
   scheme: string;
   host: string;
@@ -84,7 +95,7 @@ export const securityHeadersMiddleware: MiddlewareHandler<{ Bindings: Env }> = a
   next,
 ) => {
   await next();
-  c.header("Content-Security-Policy", STRICT_CSP);
+  c.header("Content-Security-Policy", buildContentSecurityPolicy(c.env));
   c.header("X-Content-Type-Options", "nosniff");
   c.header("X-Frame-Options", "DENY");
   c.header("Referrer-Policy", "strict-origin-when-cross-origin");

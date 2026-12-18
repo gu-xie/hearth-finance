@@ -15,6 +15,7 @@ import type {
   CheckAiProviderInput,
   CloudVaultInfo,
   Connection,
+  ConnectionWithSyncResponse,
   ConnectorHealth,
   ConnectorKind,
   CreateTransactionInput,
@@ -24,9 +25,13 @@ import type {
   ImportCommitResponse,
   ImportPreviewResponse,
   InsightsAnswer,
+  ManagedPlaidExchangeResponse,
+  ManagedPlaidStatus,
   MockConnectorMode,
   NetworkLogEntry,
   NetWorthPoint,
+  PlaidEnvironment,
+  PlaidLinkTokenResponse,
   PrivacyScope,
   RecurringSeries,
   Rule,
@@ -37,6 +42,7 @@ import type {
   SavedReport,
   SpendPulseReport,
   SyncResult,
+  SyncSettings,
   Tag,
   Transaction,
   TransactionSplitInput,
@@ -45,6 +51,7 @@ import type {
   User,
   UserRole,
   VaultListResponse,
+  VaultPlaidConfig,
 } from "./types";
 
 const API_BASE = "/api/v1";
@@ -383,6 +390,131 @@ export const api = {
       },
       () => demoApi.deleteConnection(id),
     ),
+
+  getSyncSettings: (): Promise<SyncSettings> =>
+    withFallback(
+      () => fetchJson<SyncSettings>("/connections/sync-settings"),
+      () => demoApi.getSyncSettings(),
+    ),
+
+  updateSyncSettings: (patch: Partial<SyncSettings>): Promise<SyncSettings> =>
+    withFallback(
+      () =>
+        fetchJson<SyncSettings>("/connections/sync-settings", {
+          method: "PATCH",
+          body: JSON.stringify(patch),
+        }),
+      () => demoApi.updateSyncSettings(patch),
+    ),
+
+  claimSimpleFinToken: (input: {
+    setup_token: string;
+    display_name?: string;
+    sync_now?: boolean;
+  }): Promise<ConnectionWithSyncResponse> =>
+    withFallback(
+      () =>
+        fetchJson<ConnectionWithSyncResponse>("/connections/simplefin/claim", {
+          method: "POST",
+          body: JSON.stringify(input),
+        }),
+      () => demoApi.claimSimpleFinToken(input),
+    ),
+
+  getVaultPlaidConfig: (): Promise<VaultPlaidConfig> =>
+    withFallback(
+      () => fetchJson<VaultPlaidConfig>("/connections/plaid/config"),
+      () => demoApi.getVaultPlaidConfig(),
+    ),
+
+  updateVaultPlaidConfig: (input: {
+    client_id: string;
+    secret: string;
+    environment?: PlaidEnvironment;
+  }): Promise<VaultPlaidConfig> =>
+    withFallback(
+      () =>
+        fetchJson<VaultPlaidConfig>("/connections/plaid/config", {
+          method: "PUT",
+          body: JSON.stringify(input),
+        }),
+      () => demoApi.updateVaultPlaidConfig(input),
+    ),
+
+  createVaultPlaidLinkToken: (input?: {
+    connection_id?: string;
+    redirect_uri?: string;
+    institution_id?: string;
+  }): Promise<PlaidLinkTokenResponse> =>
+    withFallback(
+      () =>
+        fetchJson<PlaidLinkTokenResponse>("/connections/plaid/link-token", {
+          method: "POST",
+          body: JSON.stringify(input ?? {}),
+        }),
+      () => demoApi.createVaultPlaidLinkToken(input),
+    ),
+
+  exchangeVaultPlaidToken: (input: {
+    public_token: string;
+    institution_name?: string;
+    institution_id?: string;
+    sync_now?: boolean;
+  }): Promise<ConnectionWithSyncResponse> =>
+    withFallback(
+      () =>
+        fetchJson<ConnectionWithSyncResponse>("/connections/plaid/exchange", {
+          method: "POST",
+          body: JSON.stringify(input),
+        }),
+      () => demoApi.exchangeVaultPlaidToken(input),
+    ),
+
+  getManagedPlaidStatus: async (): Promise<ManagedPlaidStatus> => {
+    if (forceDemoMode) {
+      return {
+        enabled: false,
+        configured: false,
+        environment: "sandbox",
+        eligible: false,
+        reason: null,
+      };
+    }
+    try {
+      const res = await fetchJson<Omit<ManagedPlaidStatus, "enabled">>("/plaid/status");
+      return { enabled: true, ...res };
+    } catch (err) {
+      if (err instanceof ApiError && (err.status === 403 || err.status === 404)) {
+        return {
+          enabled: false,
+          configured: false,
+          environment: "production",
+          eligible: false,
+          reason: err.code === "managed_plaid_disabled" ? null : err.message,
+        };
+      }
+      throw err;
+    }
+  },
+
+  createManagedPlaidLinkToken: (input?: {
+    redirect_uri?: string;
+    institution_id?: string;
+  }): Promise<PlaidLinkTokenResponse> =>
+    fetchJson<PlaidLinkTokenResponse>("/plaid/link-token", {
+      method: "POST",
+      body: JSON.stringify(input ?? {}),
+    }),
+
+  exchangeManagedPlaidToken: (input: {
+    public_token: string;
+    institution_name?: string;
+    institution_id?: string;
+  }): Promise<ManagedPlaidExchangeResponse> =>
+    fetchJson<ManagedPlaidExchangeResponse>("/plaid/exchange", {
+      method: "POST",
+      body: JSON.stringify(input),
+    }),
 
   getSpendPulse: (params: {
     month?: string;

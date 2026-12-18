@@ -1454,3 +1454,375 @@ async fn transactions_category_filter_matches_category_group_name() {
         "category:Housing should match transactions in Housing group"
     );
 }
+
+fn encode_base64_std(input: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(input.len().div_ceil(3) * 4);
+    for chunk in input.chunks(3) {
+        let b0 = u32::from(chunk[0]);
+        let b1 = u32::from(*chunk.get(1).unwrap_or(&0));
+        let b2 = u32::from(*chunk.get(2).unwrap_or(&0));
+        let triple = (b0 << 16) | (b1 << 8) | b2;
+        out.push(TABLE[((triple >> 18) & 0x3f) as usize] as char);
+        out.push(TABLE[((triple >> 12) & 0x3f) as usize] as char);
+        out.push(if chunk.len() > 1 { TABLE[((triple >> 6) & 0x3f) as usize] as char } else { '=' });
+        out.push(if chunk.len() > 2 { TABLE[(triple & 0x3f) as usize] as char } else { '=' });
+    }
+    out
+}
+
+#[tokio::test]
+async fn streamlined_account_sync_simplefin_claim_managed_plaid_relay_and_byo_config() {
+    use axum::body::to_bytes;
+    use axum::routing::{get as ax_get, post as ax_post};
+    use axum::{http::HeaderMap, Json as AxJson, Router};
+    use hearth_server::state::CloudRelayConfig;
+    use std::sync::{Arc, Mutex};
+    use zeroize::Zeroizing;
+
+    let seen_auth: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+    let seen_bodies: Arc<Mutex<Vec<Value>>> = Arc::new(Mutex::new(Vec::new()));
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let base_url = format!("http://{addr}");
+    let sfin_access_url = format!("http://sfinuser:sfinpass@{addr}/simplefin");
+
+    let auth_clone = Arc::clone(&seen_auth);
+    let body_clone = Arc::clone(&seen_bodies);
+    let auth_clone2 = Arc::clone(&seen_auth);
+    let body_clone2 = Arc::clone(&seen_bodies);
+    let mock_router = Router::new()
+        .route(
+            "/simplefin/claim/token123",
+            ax_post(move || {
+                let url = sfin_access_url.clone();
+                async move { url }
+            }),
+        )
+        .route(
+            "/simplefin/accounts",
+            ax_get(|| async {
+                AxJson(json!({
+                    "errors": [],
+                    "accounts": [{
+                        "id": "sfin-acct-1",
+                        "name": "Wells Fargo Checking (...4411)",
+                        "currency": "USD",
+                        "balance": "1500.25",
+                        "org": { "name": "Wells Fargo" },
+                        "transactions": [{
+                            "id": "sfin-tx-1",
+                            "posted": 1765843200,
+                            "amount": "-12.50",
+                            "description": "COFFEE SHOP",
+                            "pending": false
+                        }]
+                    }]
+                }))
+            }),
+        )
+        .route(
+            "/api/v1/plaid-vault/transactions/sync",
+            ax_post(move |headers: HeaderMap, AxJson(body): AxJson<Value>| {
+                let auth_log = Arc::clone(&auth_clone);
+                let body_log = Arc::clone(&body_clone);
+                async move {
+                    if let Some(a) = headers.get("authorization").and_then(|v| v.to_str().ok()) {
+                        auth_log.lock().unwrap().push(a.to_string());
+                    }
+                    body_log.lock().unwrap().push(body);
+                    AxJson(json!({
+                        "accounts": [{
+                            "account_id": "plaid-a1",
+                            "name": "Total Checking",
+                            "mask": "9901",
+                            "type": "depository",
+                            "subtype": "checking",
+                            "balances": { "current": 4200.00, "available": 4100.00, "iso_currency_code": "USD" }
+                        }],
+                        "added": [{
+                            "transaction_id": "plaid-tx-1",
+                            "account_id": "plaid-a1",
+                            "amount": 19.99,
+                            "date": "2026-12-16",
+                            "name": "TRADER JOES",
+                            "merchant_name": "Trader Joe's",
+                            "pending": false
+                        }],
+                        "modified": [],
+                        "removed": [],
+                        "next_cursor": "cursor-1",
+                        "has_more": false
+                    }))
+                }
+            }),
+        )
+        .route(
+            "/api/v1/plaid-vault/link/token/create",
+            ax_post(move |headers: HeaderMap, AxJson(body): AxJson<Value>| {
+                let auth_log = Arc::clone(&auth_clone2);
+                let body_log = Arc::clone(&body_clone2);
+                async move {
+                    if let Some(a) = headers.get("authorization").and_then(|v| v.to_str().ok()) {
+                        auth_log.lock().unwrap().push(a.to_string());
+                    }
+                    body_log.lock().unwrap().push(body);
+                    AxJson(json!({ "link_token": "link-managed-update-1" }))
+                }
+            }),
+        );
+
+    let server_task = tokio::spawn(async move {
+        let _ = axum::serve(listener, mock_router).await;
+    });
+
+    let key = MasterKey::from_bytes([0x77; 32]);
+    let db = Database::open_in_memory(&key).unwrap();
+    let cfg = HearthConfig::default();
+    let state = AppState::new_for_vault_tunnel_with_relay(
+        db,
+        &key,
+        cfg,
+        "tunnel-secret-xyz".to_string(),
+        Some(CloudRelayConfig {
+            base_url: base_url.clone(),
+            vault_token: Zeroizing::new("vt-relay-secret".to_string()),
+        }),
+    )
+    .unwrap();
+    let app = build_router(state);
+
+    let tunnel_req = |method: Method, path: &str, body: Option<Value>| {
+        let mut builder = Request::builder()
+            .method(method)
+            .uri(path)
+            .header("x-hearth-tunnel-secret", "tunnel-secret-xyz")
+            .header("x-hearth-user-id", "u-admin")
+            .header("x-hearth-user-email", "admin@hearthmoney.app")
+            .header("x-hearth-user-name", "Admin")
+            .header("x-hearth-user-role", "admin");
+        let bytes = if let Some(b) = body {
+            builder = builder.header("content-type", "application/json");
+            serde_json::to_vec(&b).unwrap()
+        } else {
+            Vec::new()
+        };
+        builder.body(Body::from(bytes)).unwrap()
+    };
+
+    // 1. Sync settings read/update
+    let resp = app
+        .clone()
+        .oneshot(tunnel_req(
+            Method::PATCH,
+            "/api/v1/connections/sync-settings",
+            Some(json!({ "enabled": true, "interval_minutes": 120 })),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let body: Value = serde_json::from_slice(&to_bytes(resp.into_body(), 1_000_000).await.unwrap()).unwrap();
+    assert_eq!(body["interval_minutes"], 120);
+
+    // 2. SimpleFIN setup token claim + immediate sync
+    let setup_token = encode_base64_std(format!("{base_url}/simplefin/claim/token123").as_bytes());
+    let resp = app
+        .clone()
+        .oneshot(tunnel_req(
+            Method::POST,
+            "/api/v1/connections/simplefin/claim",
+            Some(json!({ "setup_token": setup_token, "sync_now": true })),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let claim_body: Value = serde_json::from_slice(&to_bytes(resp.into_body(), 1_000_000).await.unwrap()).unwrap();
+    assert!(!claim_body.to_string().contains("sfinpass"));
+    assert_eq!(claim_body["sync"]["updated_accounts"], 1);
+    assert_eq!(claim_body["sync"]["added"], 1);
+
+    // 3. Managed Plaid connection syncs via CloudRelayConfig with Bearer token (no client_id/secret)
+    let resp = app
+        .clone()
+        .oneshot(tunnel_req(
+            Method::POST,
+            "/api/v1/connections",
+            Some(json!({
+                "connector_kind": "plaid",
+                "display_name": "Chase",
+                "credentials": { "access_token": "access-sandbox-chase" },
+                "config": { "managed": true, "environment": "sandbox", "institution_name": "Chase" }
+            })),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let created: Value = serde_json::from_slice(&to_bytes(resp.into_body(), 1_000_000).await.unwrap()).unwrap();
+    let plaid_conn_id = created["id"].as_str().unwrap().to_string();
+
+    let resp = app
+        .clone()
+        .oneshot(tunnel_req(
+            Method::POST,
+            &format!("/api/v1/connections/{plaid_conn_id}/sync"),
+            None,
+        ))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let sync_body: Value = serde_json::from_slice(&to_bytes(resp.into_body(), 1_000_000).await.unwrap()).unwrap();
+    assert_eq!(sync_body["updated_accounts"], 1);
+    assert_eq!(sync_body["added"], 1);
+
+    // Verify account carries human-readable institution_name ("Chase"), not "Plaid Institution"
+    let resp = app
+        .clone()
+        .oneshot(tunnel_req(Method::GET, "/api/v1/accounts", None))
+        .await
+        .unwrap();
+    let accts: Value = serde_json::from_slice(&to_bytes(resp.into_body(), 1_000_000).await.unwrap()).unwrap();
+    assert!(accts.to_string().contains("\"Chase\""));
+    assert!(!accts.to_string().contains("Plaid Institution"));
+
+    // 4. Update-mode link token for Managed Plaid passes access_token via relay
+    let resp = app
+        .clone()
+        .oneshot(tunnel_req(
+            Method::POST,
+            "/api/v1/connections/plaid/link-token",
+            Some(json!({ "connection_id": plaid_conn_id })),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let upd: Value = serde_json::from_slice(&to_bytes(resp.into_body(), 1_000_000).await.unwrap()).unwrap();
+    assert_eq!(upd["link_token"], "link-managed-update-1");
+    assert_eq!(upd["mode"], "managed");
+
+    let auths = seen_auth.lock().unwrap().clone();
+    assert_eq!(auths, vec!["Bearer vt-relay-secret", "Bearer vt-relay-secret"]);
+    let bodies = seen_bodies.lock().unwrap().clone();
+    assert_eq!(bodies[0]["access_token"], "access-sandbox-chase");
+    assert!(bodies[0].get("client_id").is_none());
+    assert!(bodies[0].get("secret").is_none());
+    assert_eq!(bodies[1]["access_token"], "access-sandbox-chase");
+    assert!(bodies[1].get("products").is_none());
+
+    // 5. BYO Plaid config saves keys encrypted and expands CSP only when configured
+    let before_csp = app
+        .clone()
+        .oneshot(Request::builder().uri("/healthz").body(Body::empty()).unwrap())
+        .await
+        .unwrap()
+        .headers()
+        .get("content-security-policy")
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .to_string();
+    assert!(!before_csp.contains("cdn.plaid.com"));
+
+    let resp = app
+        .clone()
+        .oneshot(tunnel_req(
+            Method::PUT,
+            "/api/v1/connections/plaid/config",
+            Some(json!({ "client_id": "byo-cid", "secret": "byo-sec", "environment": "sandbox" })),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let cfg_body: Value = serde_json::from_slice(&to_bytes(resp.into_body(), 1_000_000).await.unwrap()).unwrap();
+    assert_eq!(cfg_body["byo_configured"], true);
+    assert!(!cfg_body.to_string().contains("byo-sec"));
+
+    let after_csp = app
+        .clone()
+        .oneshot(Request::builder().uri("/healthz").body(Body::empty()).unwrap())
+        .await
+        .unwrap()
+        .headers()
+        .get("content-security-policy")
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .to_string();
+    assert!(after_csp.contains("https://cdn.plaid.com"));
+
+    // 6. Security: create_connection strips caller-supplied vault_keys and base_url_override,
+    //    and non-admin members cannot mutate household sync-settings.
+    let member_req = |method: Method, path: &str, body: Option<Value>| {
+        let mut builder = Request::builder()
+            .method(method)
+            .uri(path)
+            .header("x-hearth-tunnel-secret", "tunnel-secret-xyz")
+            .header("x-hearth-user-id", "u-member")
+            .header("x-hearth-user-email", "member@hearthmoney.app")
+            .header("x-hearth-user-name", "Member")
+            .header("x-hearth-user-role", "member");
+        let bytes = if let Some(b) = body {
+            builder = builder.header("content-type", "application/json");
+            serde_json::to_vec(&b).unwrap()
+        } else {
+            Vec::new()
+        };
+        builder.body(Body::from(bytes)).unwrap()
+    };
+
+    let denied_sync = app
+        .clone()
+        .oneshot(member_req(
+            Method::PATCH,
+            "/api/v1/connections/sync-settings",
+            Some(json!({ "interval_minutes": 15 })),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(denied_sync.status(), StatusCode::FORBIDDEN);
+
+    let injected = app
+        .clone()
+        .oneshot(member_req(
+            Method::POST,
+            "/api/v1/connections",
+            Some(json!({
+                "connector_kind": "plaid",
+                "display_name": "Injected",
+                "config": {
+                    "managed": true,
+                    "base_url_override": format!("{base_url}/evil"),
+                    "vault_keys": {
+                        "client_id_key": "plaid.byo.client_id",
+                        "secret_key": "plaid.byo.secret",
+                        "access_token_key": format!("connector.{plaid_conn_id}.access_token")
+                    }
+                }
+            })),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(injected.status(), StatusCode::OK);
+    let injected_body: Value =
+        serde_json::from_slice(&to_bytes(injected.into_body(), 1_000_000).await.unwrap()).unwrap();
+    let injected_cfg = injected_body["config_json"].as_str().unwrap();
+    assert!(!injected_cfg.contains("vault_keys"));
+    assert!(!injected_cfg.contains("base_url_override"));
+
+    // Attempting to sync the injected connection must NOT reach the mock server or use victim token.
+    let injected_id = injected_body["id"].as_str().unwrap();
+    let before_calls = seen_auth.lock().unwrap().len();
+    let hijack_sync = app
+        .clone()
+        .oneshot(member_req(
+            Method::POST,
+            &format!("/api/v1/connections/{injected_id}/sync"),
+            None,
+        ))
+        .await
+        .unwrap();
+    assert_ne!(hijack_sync.status(), StatusCode::OK);
+    assert_eq!(seen_auth.lock().unwrap().len(), before_calls);
+
+    server_task.abort();
+}

@@ -370,6 +370,9 @@ describe("Production Auth & Live Error Handling", () => {
     const addBtn = await screen.findByRole("button", { name: /Add Connection/i });
     fireEvent.click(addBtn);
 
+    // Open Advanced / raw credentials view from the streamlined institution picker
+    fireEvent.click(await screen.findByRole("button", { name: /^Advanced$/i }));
+
     // SimpleFIN -> access_url
     expect(screen.getByLabelText(/SimpleFIN Access URL/i)).toBeInTheDocument();
 

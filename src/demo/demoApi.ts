@@ -10,6 +10,7 @@ import type {
   Category,
   CheckAiProviderInput,
   Connection,
+  ConnectionWithSyncResponse,
   ConnectorHealth,
   ConnectorKind,
   CreateTransactionInput,
@@ -23,6 +24,8 @@ import type {
   MockConnectorMode,
   NetworkLogEntry,
   NetWorthPoint,
+  PlaidEnvironment,
+  PlaidLinkTokenResponse,
   PrivacyScope,
   RecurringSeries,
   Rule,
@@ -35,6 +38,7 @@ import type {
   SpendPulseReport,
   SpendPulseRow,
   SyncResult,
+  SyncSettings,
   Tag,
   Transaction,
   TransactionSplitInput,
@@ -42,6 +46,7 @@ import type {
   User,
   UserRole,
   VarianceDriver,
+  VaultPlaidConfig,
 } from "../contracts/types";
 
 export const SAMPLE_MONARCH_CSV = `Date,Merchant,Category,Account,Original Statement,Notes,Amount,Tags
@@ -60,6 +65,9 @@ interface OpUndoEntry {
 interface DemoState {
   currentUserId: string;
   localOnlyMode: boolean;
+  syncSettings: SyncSettings;
+  plaidByoConfigured: boolean;
+  plaidByoEnv: PlaidEnvironment;
   aiStatus: AiStatus;
   users: User[];
   connections: Connection[];
@@ -1266,6 +1274,9 @@ function buildInitialState(): DemoState {
   return {
     currentUserId: "user-alex",
     localOnlyMode: false,
+    syncSettings: { enabled: true, interval_minutes: 360, lookback_days: 30 },
+    plaidByoConfigured: false,
+    plaidByoEnv: "sandbox",
     aiStatus: {
       local_only_mode: false,
       decision_profile: {
@@ -2029,6 +2040,94 @@ export const demoApi = {
 
   async deleteConnection(id: string): Promise<void> {
     state.connections = state.connections.filter((c) => c.id !== id);
+  },
+
+  async getSyncSettings(): Promise<SyncSettings> {
+    return { ...state.syncSettings };
+  },
+
+  async updateSyncSettings(patch: Partial<SyncSettings>): Promise<SyncSettings> {
+    state.syncSettings = {
+      enabled: patch.enabled ?? state.syncSettings.enabled,
+      interval_minutes: Math.max(15, Math.min(10_080, patch.interval_minutes ?? state.syncSettings.interval_minutes)),
+      lookback_days: Math.max(7, Math.min(730, patch.lookback_days ?? state.syncSettings.lookback_days)),
+    };
+    return { ...state.syncSettings };
+  },
+
+  async claimSimpleFinToken(input: {
+    setup_token: string;
+    display_name?: string;
+    sync_now?: boolean;
+  }): Promise<ConnectionWithSyncResponse> {
+    if (!input.setup_token.trim()) {
+      throw new Error("setup_token is required");
+    }
+    const conn = await this.addConnection({
+      connector_kind: "simplefin",
+      display_name: input.display_name?.trim() || "SimpleFIN Bridge",
+      config: { bridge_host: "beta-bridge.simplefin.org" },
+    });
+    const sync = input.sync_now
+      ? { added: 0, promoted_pending: 0, updated_accounts: 1, connection_id: conn.id, synced_connections: 1, failed: 0, skipped_local_only: false }
+      : undefined;
+    return { connection: conn, sync };
+  },
+
+  async getVaultPlaidConfig(): Promise<VaultPlaidConfig> {
+    return {
+      byo_configured: state.plaidByoConfigured,
+      environment: state.plaidByoEnv,
+      managed_proxy_available: false,
+      local_only_mode: state.localOnlyMode,
+    };
+  },
+
+  async updateVaultPlaidConfig(input: {
+    client_id: string;
+    secret: string;
+    environment?: PlaidEnvironment;
+  }): Promise<VaultPlaidConfig> {
+    if (!input.client_id.trim() || !input.secret.trim()) {
+      throw new Error("both client_id and secret are required");
+    }
+    state.plaidByoConfigured = true;
+    state.plaidByoEnv = input.environment ?? "sandbox";
+    return this.getVaultPlaidConfig();
+  },
+
+  async createVaultPlaidLinkToken(input?: {
+    connection_id?: string;
+    redirect_uri?: string;
+    institution_id?: string;
+  }): Promise<PlaidLinkTokenResponse> {
+    return {
+      link_token: `link-demo-${input?.connection_id ?? Date.now()}`,
+      mode: "byo",
+      environment: state.plaidByoEnv,
+    };
+  },
+
+  async exchangeVaultPlaidToken(input: {
+    public_token: string;
+    institution_name?: string;
+    institution_id?: string;
+    sync_now?: boolean;
+  }): Promise<ConnectionWithSyncResponse> {
+    const conn = await this.addConnection({
+      connector_kind: "plaid",
+      display_name: input.institution_name?.trim() || "Plaid Bank Connection",
+      config: {
+        environment: state.plaidByoEnv,
+        institution_name: input.institution_name?.trim() || "Plaid Bank Connection",
+        institution_id: input.institution_id,
+        managed: false,
+      },
+    });
+    const sync = input.sync_now
+      ? { added: 0, promoted_pending: 0, updated_accounts: 1, connection_id: conn.id, synced_connections: 1, failed: 0, skipped_local_only: false }
+      : undefined;
+    return { connection: conn, sync, item_id: `item-demo-${Date.now()}` };
   },
 
   async getSpendPulse(params: {

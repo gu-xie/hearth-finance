@@ -170,7 +170,12 @@ Base path: `/api/v1`
   - `GET /tags`, `POST /tags`
 - **Connectors & Import**:
   - `GET /connections`, `POST /connections`, `DELETE /connections/:id`
-  - `POST /connections/:id/sync`, `POST /connections/sync-all`
+  - `POST /connections/:id/sync`, `POST /connections/sync-all`, `GET /connections/:id/health`
+  - `GET /connections/sync-settings`, `PATCH /connections/sync-settings`
+  - `POST /connections/simplefin/claim` (claims single-use base64 setup token inside the vault)
+  - `GET /connections/plaid/config`, `PUT /connections/plaid/config` (shared BYO Plaid keys stored in SQLCipher)
+  - `POST /connections/plaid/link-token` (new BYO item or update-mode re-auth via `connection_id` for BYO/Managed)
+  - `POST /connections/plaid/exchange` (BYO `public_token` exchange straight into SQLCipher)
   - `POST /import/preview`, `POST /import/commit` (CSV, OFX/QFX, QIF, Monarch Money)
 - **Rules**:
   - `GET /rules`, `POST /rules`, `PATCH /rules/:id`, `DELETE /rules/:id`

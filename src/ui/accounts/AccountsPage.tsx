@@ -1,76 +1,51 @@
 import { BalanceSky } from "../shared/BalanceSky";
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import { api } from "../../contracts/api";
 import type {
   Account,
   AccountType,
   AccountVisibility,
   Connection,
-  ConnectorKind,
+  SyncSettings,
 } from "../../contracts/types";
 import { useApp } from "../../state/AppContext";
+import {
+  clearPendingPlaidOAuth,
+  getPlaidOAuthRedirectUri,
+  openPlaidLink,
+  readPendingPlaidOAuth,
+  savePendingPlaidOAuth,
+} from "../../utils/plaidLink";
 import { Icon } from "../shared/Icon";
 import { formatCents, MoneyCell } from "../shared/MoneyCell";
+import { ConnectAccountModal } from "./ConnectAccountModal";
 
-interface CredentialFieldDef {
-  key: string;
-  label: string;
-  placeholder: string;
-  kind: "text" | "password" | "textarea";
+function formatRelativeSync(iso: string | null): string {
+  if (!iso) return "never";
+  const ts = Date.parse(iso);
+  if (!Number.isFinite(ts)) return iso.slice(0, 16).replace("T", " ");
+  const diffSec = Math.max(0, Math.floor((Date.now() - ts) / 1000));
+  if (diffSec < 60) return "just now";
+  const diffMin = Math.floor(diffSec / 60);
+  if (diffMin < 60) return `${diffMin}m ago`;
+  const diffHr = Math.floor(diffMin / 60);
+  if (diffHr < 48) return `${diffHr}h ago`;
+  const diffDays = Math.floor(diffHr / 24);
+  return `${diffDays}d ago`;
 }
 
-const CONNECTOR_CREDENTIALS: Record<ConnectorKind, CredentialFieldDef[]> = {
-  simplefin: [
-    {
-      key: "access_url",
-      label: "SimpleFIN Access URL",
-      placeholder: "https://...@beta-bridge.simplefin.org/simplefin",
-      kind: "password",
-    },
-  ],
-  teller: [
-    {
-      key: "access_token",
-      label: "Teller Access Token",
-      placeholder: "token_...",
-      kind: "password",
-    },
-    {
-      key: "cert_pem",
-      label: "Client Certificate (cert_pem)",
-      placeholder: "-----BEGIN CERTIFICATE-----",
-      kind: "textarea",
-    },
-    {
-      key: "key_pem",
-      label: "Private Key (key_pem)",
-      placeholder: "-----BEGIN PRIVATE KEY-----",
-      kind: "textarea",
-    },
-  ],
-  plaid: [
-    {
-      key: "client_id",
-      label: "Plaid Client ID",
-      placeholder: "Plaid client_id",
-      kind: "text",
-    },
-    {
-      key: "secret",
-      label: "Plaid Secret",
-      placeholder: "Plaid secret",
-      kind: "password",
-    },
-    {
-      key: "access_token",
-      label: "Plaid Access Token",
-      placeholder: "access-...",
-      kind: "password",
-    },
-  ],
-  manual: [],
-  import: [],
-};
+function formatConnectorBadge(conn: Connection): string {
+  if (conn.connector_kind === "plaid") {
+    try {
+      const cfg = JSON.parse(conn.config_json || "{}") as { managed?: boolean };
+      if (cfg.managed) return "PLAID · MANAGED";
+    } catch {
+      // Ignore invalid config JSON
+    }
+    return "PLAID";
+  }
+  return conn.connector_kind.toUpperCase();
+}
 
 const LIABILITY_TYPES = new Set<AccountType>(["credit", "loan", "mortgage"]);
 
@@ -102,12 +77,11 @@ export const AccountsPage: React.FC = () => {
   const [connections, setConnections] = useState<Connection[]>([]);
   const [showHidden, setShowHidden] = useState(false);
 
-  // Add Connection Modal state
-  const [connectorKind, setConnectorKind] = useState<ConnectorKind>("simplefin");
-  const [displayName, setDisplayName] = useState("");
-  const [credentials, setCredentials] = useState<Record<string, string>>({});
-  const [savingConn, setSavingConn] = useState(false);
-  const [connModalError, setConnModalError] = useState<string | null>(null);
+  // Connect modal initial step & auto-sync settings
+  const [connModalInitialStep, setConnModalInitialStep] = useState<"picker" | "simplefin">("picker");
+  const [syncSettings, setSyncSettings] = useState<SyncSettings | null>(null);
+  const [savingSyncSettings, setSavingSyncSettings] = useState(false);
+  const oauthResumedRef = useRef(false);
 
   // Add Manual Account Modal state
   const [acctName, setAcctName] = useState("");
@@ -130,10 +104,17 @@ export const AccountsPage: React.FC = () => {
     let cancelled = false;
     (async () => {
       try {
-        const [accts, conns] = await Promise.all([api.getAccounts(), api.getConnections()]);
+        const [accts, conns, settings] = await Promise.all([
+          api.getAccounts(),
+          api.getConnections(),
+          api.getSyncSettings().catch(() => null),
+        ]);
         if (!cancelled) {
           setAccounts(accts);
           setConnections(conns);
+          if (settings && typeof settings.enabled === "boolean") {
+            setSyncSettings(settings);
+          }
         }
       } catch (err) {
         if (!cancelled) {
@@ -145,6 +126,77 @@ export const AccountsPage: React.FC = () => {
       cancelled = true;
     };
   }, [refreshTick, pushToast]);
+
+  // Resume an interrupted Plaid OAuth redirect (e.g. mobile/Safari Chase or Wells Fargo).
+  useEffect(() => {
+    if (oauthResumedRef.current || typeof window === "undefined") return;
+    if (!window.location.search.includes("oauth_state_id=")) return;
+    const pending = readPendingPlaidOAuth();
+    if (!pending) return;
+    oauthResumedRef.current = true;
+    const receivedRedirectUri = window.location.href;
+    const cleanUrl = `${window.location.pathname}${window.location.hash}`;
+
+    void openPlaidLink({
+      token: pending.link_token,
+      receivedRedirectUri,
+      onSuccess: async (publicToken, metadata) => {
+        clearPendingPlaidOAuth();
+        window.history.replaceState(null, "", cleanUrl);
+        try {
+          if (pending.connection_id) {
+            await api.syncConnection(pending.connection_id);
+            pushToast(`Reconnected ${pending.institution_name ?? "Plaid connection"}`);
+          } else {
+            const name = metadata.institution?.name?.trim() || pending.institution_name || "Plaid Bank";
+            const instId = metadata.institution?.institution_id ?? pending.institution_id;
+            if (pending.mode === "managed") {
+              const ex = await api.exchangeManagedPlaidToken({
+                public_token: publicToken,
+                institution_name: name,
+                institution_id: instId,
+              });
+              if (ex.connection_id) {
+                await api.syncConnection(ex.connection_id).catch(() => {});
+              }
+            } else {
+              await api.exchangeVaultPlaidToken({
+                public_token: publicToken,
+                institution_name: name,
+                institution_id: instId,
+                sync_now: true,
+              });
+            }
+            pushToast(`Connected ${name} via Plaid`);
+          }
+          triggerRefresh();
+        } catch (err) {
+          pushToast(err instanceof Error ? err.message : "Failed to finish Plaid connection");
+        }
+      },
+      onExit: (exitErr) => {
+        clearPendingPlaidOAuth();
+        window.history.replaceState(null, "", cleanUrl);
+        if (exitErr) {
+          pushToast(exitErr.display_message || exitErr.error_message || "Plaid sign-in cancelled");
+        }
+      },
+    }).catch((err) => {
+      clearPendingPlaidOAuth();
+      window.history.replaceState(null, "", cleanUrl);
+      pushToast(err instanceof Error ? err.message : "Could not resume Plaid OAuth");
+    });
+  }, [pushToast, triggerRefresh]);
+
+  const accountCountByConn = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const a of accounts) {
+      if (a.connection_id) {
+        counts.set(a.connection_id, (counts.get(a.connection_id) ?? 0) + 1);
+      }
+    }
+    return counts;
+  }, [accounts]);
 
   const hiddenCount = useMemo(() => accounts.filter((a) => a.is_hidden).length, [accounts]);
   const displayedAccounts = useMemo(
@@ -285,11 +337,92 @@ export const AccountsPage: React.FC = () => {
     }
   };
 
+  const handleReconnect = async (conn: Connection) => {
+    if (conn.connector_kind === "simplefin") {
+      setConnModalInitialStep("simplefin");
+      setConnectionModalOpen(true);
+      return;
+    }
+    if (conn.connector_kind !== "plaid") {
+      setConnModalInitialStep("picker");
+      setConnectionModalOpen(true);
+      return;
+    }
+    setBusyConnId(conn.id);
+    try {
+      const redirectUri = getPlaidOAuthRedirectUri();
+      const resp = await api.createVaultPlaidLinkToken({
+        connection_id: conn.id,
+        redirect_uri: redirectUri,
+      });
+      savePendingPlaidOAuth({
+        link_token: resp.link_token,
+        mode: resp.mode === "managed" ? "managed" : "byo",
+        connection_id: conn.id,
+        institution_name: conn.display_name,
+      });
+      await openPlaidLink({
+        token: resp.link_token,
+        onSuccess: async () => {
+          clearPendingPlaidOAuth();
+          try {
+            const res = await api.syncConnection(conn.id);
+            triggerRefresh();
+            pushToast(
+              `Reconnected ${conn.display_name}: +${res.added} new, ${res.updated_accounts} updated`,
+            );
+          } catch (syncErr) {
+            triggerRefresh();
+            pushToast(
+              syncErr instanceof Error
+                ? `Reconnected ${conn.display_name}, sync failed: ${syncErr.message}`
+                : `Reconnected ${conn.display_name}`,
+            );
+          } finally {
+            setBusyConnId(null);
+          }
+        },
+        onExit: (exitErr) => {
+          clearPendingPlaidOAuth();
+          if (exitErr) {
+            pushToast(
+              exitErr.display_message || exitErr.error_message || `Reconnect cancelled for ${conn.display_name}`,
+            );
+          }
+          setBusyConnId(null);
+        },
+      });
+    } catch (err) {
+      clearPendingPlaidOAuth();
+      pushToast(err instanceof Error ? err.message : `Failed to reconnect ${conn.display_name}`);
+      setBusyConnId(null);
+    }
+  };
+
+  const handleAutoSyncChange = async (value: string) => {
+    setSavingSyncSettings(true);
+    try {
+      const patch =
+        value === "off"
+          ? { enabled: false }
+          : { enabled: true, interval_minutes: Number(value) };
+      const updated = await api.updateSyncSettings(patch);
+      setSyncSettings(updated);
+      pushToast(
+        updated.enabled
+          ? `Auto-sync set to every ${Math.round(updated.interval_minutes / 60)}h in your Privacy Vault`
+          : "Automatic background sync paused",
+      );
+    } catch (err) {
+      pushToast(err instanceof Error ? err.message : "Failed to update auto-sync schedule");
+    } finally {
+      setSavingSyncSettings(false);
+    }
+  };
+
   const closeConnModal = () => {
     setConnectionModalOpen(false);
-    setDisplayName("");
-    setCredentials({});
-    setConnModalError(null);
+    setConnModalInitialStep("picker");
   };
 
   const closeManualModal = () => {
@@ -302,36 +435,7 @@ export const AccountsPage: React.FC = () => {
     setAcctModalError(null);
   };
 
-  const handleAddConnector = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!displayName.trim()) return;
-    setConnModalError(null);
 
-    const fields = CONNECTOR_CREDENTIALS[connectorKind] ?? [];
-    const filteredCreds: Record<string, string> = {};
-    for (const field of fields) {
-      const val = credentials[field.key]?.trim();
-      if (val) {
-        filteredCreds[field.key] = val;
-      }
-    }
-
-    setSavingConn(true);
-    try {
-      await api.addConnection({
-        connector_kind: connectorKind,
-        display_name: displayName.trim(),
-        credentials: Object.keys(filteredCreds).length > 0 ? filteredCreds : undefined,
-      });
-      closeConnModal();
-      triggerRefresh();
-      pushToast(`Added read-only ${connectorKind} connection (credentials stored in encrypted vault)`);
-    } catch (err) {
-      setConnModalError(err instanceof Error ? err.message : "Failed to add connection");
-    } finally {
-      setSavingConn(false);
-    }
-  };
 
   const handleAddManualAccount = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -675,7 +779,26 @@ export const AccountsPage: React.FC = () => {
               Strictly read-only feeds · Credentials encrypted via XChaCha20-Poly1305 inside SQLCipher
             </div>
           </div>
-          <div style={{ display: "flex", gap: 8 }}>
+          <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
+            {syncSettings && (
+              <label style={{ display: "inline-flex", alignItems: "center", gap: 6, fontSize: 11, color: "var(--text-muted)" }}>
+                <span>Auto-sync</span>
+                <select
+                  className="select"
+                  aria-label="Auto-sync schedule"
+                  style={{ fontSize: 11, padding: "4px 8px", minHeight: 28 }}
+                  value={syncSettings.enabled ? String(syncSettings.interval_minutes) : "off"}
+                  onChange={(e) => void handleAutoSyncChange(e.target.value)}
+                  disabled={savingSyncSettings}
+                >
+                  <option value="off">Off</option>
+                  <option value="60">Every 1h</option>
+                  <option value="360">Every 6h</option>
+                  <option value="720">Every 12h</option>
+                  <option value="1440">Daily</option>
+                </select>
+              </label>
+            )}
             <button
               type="button"
               className="btn btn-sm"
@@ -684,7 +807,14 @@ export const AccountsPage: React.FC = () => {
             >
               <Icon name="refresh" size={12} /> Sync All
             </button>
-            <button type="button" className="btn btn-primary btn-sm" onClick={() => setConnectionModalOpen(true)}>
+            <button
+              type="button"
+              className="btn btn-primary btn-sm"
+              onClick={() => {
+                setConnModalInitialStep("picker");
+                setConnectionModalOpen(true);
+              }}
+            >
               <Icon name="plus" size={12} /> Add Connection
             </button>
           </div>
@@ -697,13 +827,16 @@ export const AccountsPage: React.FC = () => {
             </div>
             <div className="empty-state-title">No bank connections configured</div>
             <div className="empty-state-desc">
-              Connect a read-only SimpleFIN Bridge, Teller mTLS, or Plaid BYO feed to keep balances and transactions in sync automatically.
+              Connect Chase, Wells Fargo, Fidelity, or 12,000+ other institutions through your Privacy Vault — strictly read-only and encrypted at rest.
             </div>
             <div className="empty-state-actions">
               <button
                 type="button"
-                className="btn btn-sm"
-                onClick={() => setConnectionModalOpen(true)}
+                className="btn btn-primary btn-sm"
+                onClick={() => {
+                  setConnModalInitialStep("picker");
+                  setConnectionModalOpen(true);
+                }}
               >
                 <Icon name="plus" size={12} /> Connect Bank Feed
               </button>
@@ -715,6 +848,8 @@ export const AccountsPage: React.FC = () => {
               const isRemote = c.connector_kind !== "manual" && c.connector_kind !== "import";
               const isBusy = busyConnId === c.id;
               const isConfirmRemove = confirmDeleteConnId === c.id;
+              const linkedCount = accountCountByConn.get(c.id) ?? 0;
+              const needsReconnect = c.status === "needs_reauth";
               return (
                 <div
                   key={c.id}
@@ -737,18 +872,33 @@ export const AccountsPage: React.FC = () => {
                           {c.display_name}
                         </span>
                       </span>
-                      <span className="badge chip-shared" style={{ textTransform: "uppercase", fontSize: 10 }}>
-                        {c.connector_kind}
+                      <span className="badge chip-shared" style={{ textTransform: "uppercase", fontSize: 10, flexShrink: 0 }}>
+                        {formatConnectorBadge(c)}
                       </span>
                     </div>
-                    <div style={{ fontSize: 11, color: c.last_error ? "var(--amber)" : "var(--text-muted)", marginTop: 6 }}>
-                      {c.last_error ? c.last_error : `Last synced ${c.last_sync_at?.slice(0, 16).replace("T", " ") ?? "never"}`}
+                    <div
+                      style={{ fontSize: 11, color: c.last_error ? "var(--amber)" : "var(--text-muted)", marginTop: 6 }}
+                      title={c.last_sync_at ?? undefined}
+                    >
+                      {c.last_error
+                        ? c.last_error
+                        : `Synced ${formatRelativeSync(c.last_sync_at)}${linkedCount > 0 ? ` · ${linkedCount} ${linkedCount === 1 ? "account" : "accounts"}` : ""}`}
                     </div>
                   </div>
 
                   <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 6, flexWrap: "wrap" }}>
                     <div style={{ display: "flex", gap: 6 }}>
-                      {isRemote && (
+                      {isRemote && needsReconnect && (
+                        <button
+                          type="button"
+                          className="btn btn-primary btn-sm"
+                          onClick={() => void handleReconnect(c)}
+                          disabled={isBusy}
+                        >
+                          <Icon name="refresh" size={11} /> Reconnect
+                        </button>
+                      )}
+                      {isRemote && !needsReconnect && (
                         <>
                           <button
                             type="button"
@@ -954,106 +1104,13 @@ export const AccountsPage: React.FC = () => {
         </div>
       )}
 
-      {/* Connector Setup Modal */}
-      {connectionModalOpen && (
-        <div
-          className="overlay-backdrop"
-          role="dialog"
-          aria-modal="true"
-          aria-label="Add Bank Connection"
-          onClick={closeConnModal}
-        >
-          <div
-            className="glass-panel"
-            style={{ padding: 18, maxHeight: "85vh", overflowY: "auto" }}
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="card-header">
-              <h2 className="card-title">Add Read-Only Bank Connection</h2>
-              <button type="button" className="btn btn-ghost btn-icon" onClick={closeConnModal} aria-label="Close modal">
-                <Icon name="x" size={14} />
-              </button>
-            </div>
-
-            {connModalError && (
-              <div className="auth-alert" role="alert" style={{ marginBottom: 12 }}>
-                {connModalError}
-              </div>
-            )}
-
-            <form onSubmit={(e) => void handleAddConnector(e)} style={{ display: "flex", flexDirection: "column", gap: 12 }}>
-              <label style={{ display: "flex", flexDirection: "column", gap: 4, fontSize: 12 }}>
-                <span className="section-label">Connector Type</span>
-                <select
-                  className="select"
-                  value={connectorKind}
-                  onChange={(e) => {
-                    setConnectorKind(e.target.value as ConnectorKind);
-                    setCredentials({});
-                    setConnModalError(null);
-                  }}
-                >
-                  <option value="simplefin">SimpleFIN Bridge (Access URL)</option>
-                  <option value="teller">Teller BYO (mTLS Cert + Token)</option>
-                  <option value="plaid">Plaid BYO (Client ID + Secret)</option>
-                  <option value="manual">Manual Account Feed</option>
-                </select>
-              </label>
-
-              <label style={{ display: "flex", flexDirection: "column", gap: 4, fontSize: 12 }}>
-                <span className="section-label">Connection Name</span>
-                <input
-                  type="text"
-                  className="input"
-                  placeholder="e.g., SimpleFIN — Credit Union"
-                  value={displayName}
-                  onChange={(e) => setDisplayName(e.target.value)}
-                  required
-                />
-              </label>
-
-              {(CONNECTOR_CREDENTIALS[connectorKind] ?? []).map((field) => (
-                <label key={field.key} style={{ display: "flex", flexDirection: "column", gap: 4, fontSize: 12 }}>
-                  <span className="section-label">{field.label} (Encrypted at rest)</span>
-                  {field.kind === "textarea" ? (
-                    <textarea
-                      rows={3}
-                      className="textarea mono"
-                      placeholder={field.placeholder}
-                      value={credentials[field.key] ?? ""}
-                      onChange={(e) =>
-                        setCredentials((prev) => ({ ...prev, [field.key]: e.target.value }))
-                      }
-                      spellCheck={false}
-                      autoComplete="off"
-                    />
-                  ) : (
-                    <input
-                      type={field.kind}
-                      className="input mono"
-                      placeholder={field.placeholder}
-                      value={credentials[field.key] ?? ""}
-                      onChange={(e) =>
-                        setCredentials((prev) => ({ ...prev, [field.key]: e.target.value }))
-                      }
-                      autoComplete="off"
-                    />
-                  )}
-                </label>
-              ))}
-
-              <div style={{ display: "flex", justifyContent: "flex-end", gap: 8, marginTop: 4 }}>
-                <button type="button" className="btn" onClick={closeConnModal}>
-                  Cancel
-                </button>
-                <button type="submit" className="btn btn-primary" disabled={savingConn}>
-                  {savingConn ? "Saving..." : "Save Read-Only Connection"}
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>
-      )}
+      <ConnectAccountModal
+        open={connectionModalOpen}
+        onClose={closeConnModal}
+        onOpenManualAccount={() => setManualAccountModalOpen(true)}
+        onConnected={triggerRefresh}
+        initialStep={connModalInitialStep}
+      />
     </div>
   );
 };

@@ -1908,3 +1908,87 @@ button.mobile-menu-btn,
   background: url(/hills.svg) center bottom / 100% 38% no-repeat, var(--bg-canvas);
 }
 .auth-card .input, .auth-card .btn-primary { min-height: 42px; }
+
+/* Streamlined Connect Financial Account modal */
+.bank-connect-modal {
+  padding: 20px;
+  width: min(560px, calc(100vw - 24px));
+  max-height: 88vh;
+  overflow-y: auto;
+}
+.bank-picker-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+.bank-picker-tile {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px;
+  border-radius: var(--radius-md);
+  background: var(--bg-canvas);
+  border: 1px solid var(--border-hairline);
+  color: var(--text-primary);
+  cursor: pointer;
+  transition: border-color 140ms ease, background 140ms ease;
+  min-width: 0;
+}
+.bank-picker-tile:hover:not(:disabled) {
+  border-color: var(--border-strong, var(--text-muted));
+  background: var(--bg-surface-hover, var(--bg-surface));
+}
+.bank-picker-tile:disabled { opacity: 0.6; cursor: wait; }
+.bank-monogram {
+  width: 30px;
+  height: 30px;
+  border-radius: 8px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-hairline);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.03em;
+  flex-shrink: 0;
+  color: var(--text-primary);
+}
+.bank-tile-name {
+  display: block;
+  font-size: 12px;
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.bank-tile-cat {
+  display: block;
+  font-size: 10px;
+  color: var(--text-muted);
+}
+.bank-method-card {
+  width: 100%;
+  padding: 12px 14px;
+  border-radius: var(--radius-md);
+  background: var(--bg-canvas);
+  border: 1px solid var(--border-hairline);
+  color: var(--text-primary);
+  cursor: pointer;
+  transition: border-color 140ms ease, background 140ms ease;
+}
+.bank-method-card:hover {
+  border-color: var(--border-strong, var(--text-muted));
+  background: var(--bg-surface-hover, var(--bg-surface));
+}
+.bank-picker-footer {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 4px 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border-hairline);
+}
+@media (max-width: 560px) {
+  .bank-picker-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}

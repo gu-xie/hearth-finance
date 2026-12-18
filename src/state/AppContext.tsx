@@ -10,6 +10,7 @@ import type {
   VaultListResponse,
 } from "../contracts/types";
 import { readPendingPairCode } from "../utils/pairing";
+import { readPendingPlaidOAuth } from "../utils/plaidLink";
 
 export type VaultConnectionPhase = "idle" | "connecting" | "online" | "offline";
 
@@ -332,6 +333,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode; initialRoute?: R
 
       if (auth.edition === "saas" && auth.current_user && readPendingPairCode()) {
         setRouteState("vault");
+      } else if (
+        typeof window !== "undefined" &&
+        window.location.search.includes("oauth_state_id=") &&
+        readPendingPlaidOAuth()
+      ) {
+        setRouteState("accounts");
       }
 
       if (
@@ -694,11 +701,24 @@ export const AppProvider: React.FC<{ children: React.ReactNode; initialRoute?: R
     try {
       const res = await api.syncAllConnections();
       triggerRefresh();
-      if (res.added === 0 && res.promoted_pending === 0 && res.updated_accounts === 0) {
+      if (
+        res.skipped_local_only ||
+        (res.skipped_local_only === undefined &&
+          res.synced_connections === undefined &&
+          res.added === 0 &&
+          res.promoted_pending === 0 &&
+          res.updated_accounts === 0)
+      ) {
         pushToast("Sync blocked by Local-Only Mode (logged in What Left My Server)");
+      } else if ((res.failed ?? 0) > 0 && (res.synced_connections ?? 0) === 0) {
+        pushToast(`Sync failed for ${res.failed} ${res.failed === 1 ? "connection" : "connections"}`);
+      } else if (res.added === 0 && res.promoted_pending === 0) {
+        const suffix = (res.failed ?? 0) > 0 ? ` · ${res.failed} need attention` : "";
+        pushToast(`All accounts are up to date (${res.updated_accounts} checked)${suffix}`);
       } else {
+        const suffix = (res.failed ?? 0) > 0 ? `, ${res.failed} failed` : "";
         pushToast(
-          `Sync complete: +${res.added} new, ${res.promoted_pending} pending posted, ${res.updated_accounts} connections healthy`,
+          `Sync complete: +${res.added} new, ${res.promoted_pending} pending posted, ${res.updated_accounts} updated${suffix}`,
         );
       }
     } catch (err) {

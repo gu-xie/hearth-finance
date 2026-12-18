@@ -8,12 +8,13 @@ use axum::Router;
 use hearth_core::config::HearthConfig;
 use hearth_core::db::Database;
 use hearth_server::build_router;
-use hearth_server::state::{AppState, SseEvent};
+use hearth_server::state::{AppState, CloudRelayConfig, SseEvent};
 use rand::rngs::OsRng;
 use rand::RngCore;
 use std::path::Path;
 use std::time::Duration;
 use tokio::sync::broadcast;
+use zeroize::Zeroizing;
 
 pub const LAUNCH_AGENT_LABEL: &str = "app.hearthmoney.vault";
 
@@ -21,6 +22,7 @@ pub struct VaultRuntime {
     pub tunnel_url: String,
     pub vault_token: String,
     pub tunnel_auth_secret: String,
+    pub state: AppState,
     pub router: Router,
     pub events_tx: broadcast::Sender<SseEvent>,
 }
@@ -135,15 +137,29 @@ pub fn open_vault_runtime(
     OsRng.fill_bytes(&mut secret_bytes);
     let tunnel_auth_secret = hex::encode(secret_bytes);
 
-    let state =
-        AppState::new_for_vault_tunnel(db, &master_key, hearth_cfg, tunnel_auth_secret.clone())?;
+    let cloud_base_url = server_override
+        .unwrap_or(&cfg.server_url)
+        .trim_end_matches('/')
+        .to_string();
+
+    let state = AppState::new_for_vault_tunnel_with_relay(
+        db,
+        &master_key,
+        hearth_cfg,
+        tunnel_auth_secret.clone(),
+        Some(CloudRelayConfig {
+            base_url: cloud_base_url,
+            vault_token: Zeroizing::new(vault_token.to_string()),
+        }),
+    )?;
     let events_tx = state.events_tx.clone();
-    let router = build_router(state);
+    let router = build_router(state.clone());
 
     Ok(VaultRuntime {
         tunnel_url,
         vault_token: vault_token.to_string(),
         tunnel_auth_secret,
+        state,
         router,
         events_tx,
     })
