@@ -6,7 +6,7 @@ const LegalShell: React.FC<{
   onBack: () => void;
   children: React.ReactNode;
 }> = ({ title, onBack, children }) => (
-  <div style={{ minHeight: "100vh", background: "var(--bg)", color: "var(--text)", padding: "32px 24px" }}>
+  <div style={{ minHeight: "100vh", background: "var(--bg-canvas)", color: "var(--text-primary)", padding: "32px 24px" }}>
     <div style={{ maxWidth: 760, margin: "0 auto" }}>
       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 24 }}>
         <div className="brand-lockup">

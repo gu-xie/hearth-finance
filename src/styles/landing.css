@@ -1,8 +1,64 @@
 .landing {
-  background: #faf9f5;
+  --landing-bg: #faf9f5;
+  --landing-nav-link: #24483e;
+  --landing-sky: radial-gradient(ellipse at 40% 95%, #ffd69b, transparent 48%),
+    linear-gradient(#faf9f5, #f8f4df 55%, #ffdec1);
+  --valley-orb: #ffbd66;
+  --valley-ridge-1: #f6c594;
+  --valley-ridge-2: #a7bfa4;
+  --valley-ridge-3: #599581;
+  --valley-ridge-4: #28675c;
+  --valley-ridge-5: #12483f;
+  --landing-heading: #102f29;
+  --landing-em: #1f6e54;
+  --landing-body: #525866;
+  --landing-primary-bg: #12483f;
+  --landing-primary-hover: #206755;
+  --landing-primary-fg: #ffffff;
+  --landing-ghost-fg: #181b20;
+  --landing-ghost-hover: rgba(24, 27, 32, 0.06);
+  --landing-icon-fg: #181b20;
+  --landing-step-bg: #ffffff;
+  --landing-step-shadow: 0 2px 10px rgba(15, 17, 21, 0.04);
+  --landing-step-featured-border: rgba(24, 27, 32, 0.28);
+  --landing-link: #1b644c;
+  --landing-code-bg: #15181e;
+  --landing-code-border: transparent;
+  --landing-pair-border: rgba(27, 100, 76, 0.35);
+  --landing-pair-bg: rgba(27, 100, 76, 0.08);
+  background: var(--landing-bg);
   color: var(--text-primary);
   min-height: 100%;
   --gutter: clamp(20px, 5vw, 84px);
+}
+[data-theme="dark"] .landing {
+  --landing-bg: var(--bg-canvas);
+  --landing-nav-link: var(--text-secondary);
+  --landing-sky: radial-gradient(ellipse at 37% 86%, rgba(168, 212, 232, 0.16), transparent 46%),
+    linear-gradient(#0f1115, #121b22 55%, #18292e);
+  --valley-orb: #d8e8f2;
+  --valley-ridge-1: #233840;
+  --valley-ridge-2: #1c3236;
+  --valley-ridge-3: #162c2b;
+  --valley-ridge-4: #112322;
+  --valley-ridge-5: #0c1819;
+  --landing-heading: var(--text-primary);
+  --landing-em: var(--green);
+  --landing-body: var(--text-muted);
+  --landing-primary-bg: var(--confirm-bg);
+  --landing-primary-hover: #247d60;
+  --landing-primary-fg: var(--confirm-fg);
+  --landing-ghost-fg: var(--text-primary);
+  --landing-ghost-hover: rgba(255, 255, 255, 0.08);
+  --landing-icon-fg: var(--green);
+  --landing-step-bg: var(--card-bg);
+  --landing-step-shadow: var(--card-shadow);
+  --landing-step-featured-border: rgba(74, 222, 154, 0.32);
+  --landing-link: var(--green);
+  --landing-code-bg: #0b0d11;
+  --landing-code-border: var(--border-hairline);
+  --landing-pair-border: rgba(74, 222, 154, 0.35);
+  --landing-pair-bg: rgba(74, 222, 154, 0.1);
 }
 .landing :is(header, footer, .landing-hero, .benefits, .setup-guide, #waitlist, main > .auth-alert) {
   width: min(1180px, 100% - 2 * var(--gutter));
@@ -16,22 +72,50 @@
   gap: 12px;
 }
 .landing header { padding-block: 24px; }
+.landing-header-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
 .landing .brand-lockup { font-size: 21px; letter-spacing: -.05em; }
-.landing .btn:not(.btn-ghost) { padding: 13px 22px; font-size: 15px; border-radius: 28px; }
+.landing .btn:not(.btn-ghost):not(.btn-icon) { padding: 13px 22px; font-size: 15px; border-radius: 28px; }
+.landing .landing-theme-btn {
+  width: 42px;
+  height: 42px;
+  padding: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--text-primary);
+}
 .landing header .btn { background: transparent; }
 .landing nav { display: flex; gap: 32px; }
-.landing nav a { color: #24483e; text-decoration: none; font-weight: 600; }
-.landing nav a:hover { text-decoration: underline; text-underline-offset: 6px; }
+.landing nav a { color: var(--landing-nav-link); text-decoration: none; font-weight: 600; }
+.landing nav a:hover { color: var(--text-primary); text-decoration: underline; text-underline-offset: 6px; }
+.landing-pair-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px;
+  border-color: var(--landing-pair-border);
+  background: var(--landing-pair-bg);
+  color: var(--text-primary);
+}
 .landscape {
   position: relative;
   isolation: isolate;
-  background: radial-gradient(ellipse at 40% 95%, #ffd69b, transparent 48%),
-    linear-gradient(#faf9f5, #f8f4df 55%, #ffdec1);
+  background: var(--landing-sky);
 }
 .valley { position: absolute; bottom: 0; width: 100%; height: min(22vw, 310px); z-index: -1; }
-.landing .btn-primary { background: #12483f; color: white; }
-.landing .btn-primary:hover { background: #206755; }
-.landing h1 { color: #102f29; }
+.valley-orb { fill: var(--valley-orb); }
+.valley-ridge-1 { fill: var(--valley-ridge-1); }
+.valley-ridge-2 { fill: var(--valley-ridge-2); }
+.valley-ridge-3 { fill: var(--valley-ridge-3); }
+.valley-ridge-4 { fill: var(--valley-ridge-4); }
+.valley-ridge-5 { fill: var(--valley-ridge-5); }
+.landing .btn-primary { background: var(--landing-primary-bg); color: var(--landing-primary-fg); }
+.landing .btn-primary:hover { background: var(--landing-primary-hover); }
+.landing h1 { color: var(--landing-heading); }
 .landing-hero, .benefits, .landing #waitlist {
   display: grid;
   gap: clamp(32px, 5vw, 80px);
@@ -50,7 +134,7 @@
   letter-spacing: .1em;
   color: var(--green);
 }
-.beta-label::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: #1f6e54; }
+.beta-label::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: var(--green); }
 .landing h1, .landing #waitlist h2:not(.card-title) {
   margin: 24px 0;
   font-size: clamp(48px, 6.25vw, 90px);
@@ -58,8 +142,8 @@
   letter-spacing: -.068em;
   font-weight: 600;
 }
-.landing h1 em { font: italic 1.04em Georgia, serif; color: #1f6e54; letter-spacing: -.065em; }
-.landing p { color: #525866; line-height: 1.65; font-size: 16px; margin: 0 0 18px; }
+.landing h1 em { font: italic 1.04em Georgia, serif; color: var(--landing-em); letter-spacing: -.065em; }
+.landing p { color: var(--landing-body); line-height: 1.65; font-size: 16px; margin: 0 0 18px; }
 .landing-hero p { max-width: 455px; margin-bottom: 30px; font-size: 18px; }
 .landing-hero-actions {
   display: flex;
@@ -72,9 +156,9 @@
   padding: 13px 18px;
   font-size: 15px;
   border-radius: 28px;
-  color: #181b20;
+  color: var(--landing-ghost-fg);
 }
-.landing-hero .btn-ghost:hover { background: rgba(24, 27, 32, 0.06); }
+.landing-hero .btn-ghost:hover { background: var(--landing-ghost-hover); }
 .landing .portfolio {
   border-radius: 26px;
   padding: clamp(14px, 2vw, 30px);
@@ -82,12 +166,16 @@
   scroll-margin: 24px;
   box-shadow: 0 26px 50px -16px rgba(15, 17, 21, 0.28);
 }
+[data-theme="dark"] .landing .portfolio {
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  box-shadow: 0 26px 50px -16px rgba(0, 0, 0, 0.65);
+}
 .portfolio-row { color: #b8c0cc; }
 .portfolio-row b { display: block; color: white; font-size: 16px; margin-top: 4px; }
 .portfolio-row:last-child { border-top: 1px solid #ffffff24; padding-top: 20px; }
 .landing .hero-figure { display: block; margin: 12px 0 16px; }
 .benefits { grid-template-columns: repeat(3, 1fr); align-items: start; padding-block: 80px; }
-.benefits svg { color: #181b20; }
+.benefits svg { color: var(--landing-icon-fg); }
 .benefits h2, .landing .card-title { font-size: 23px; margin: 18px 0 10px; letter-spacing: -.04em; }
 
 /* Step-by-step setup & vault provisioning guide */
@@ -118,7 +206,7 @@
   display: inline-flex;
   padding: 4px;
   border-radius: 999px;
-  background: #eeeff2;
+  background: var(--segmented-bg);
   border: 1px solid var(--border-strong);
   gap: 4px;
 }
@@ -127,12 +215,12 @@
   padding: 8px 16px;
   font-size: 13px;
   font-weight: 500;
-  color: #434956;
+  color: var(--text-secondary);
 }
 .setup-platform-toggle .segmented-btn.active {
-  background: #181b20;
-  color: #ffffff;
-  border-color: transparent;
+  background: var(--segmented-active-bg);
+  color: var(--segmented-active-fg);
+  border-color: var(--segmented-active-border);
 }
 .setup-steps {
   list-style: none;
@@ -147,20 +235,20 @@
   flex-direction: column;
   padding: 24px;
   border-radius: 20px;
-  background: #ffffff;
+  background: var(--landing-step-bg);
   border: 1px solid var(--border-strong);
-  box-shadow: 0 2px 10px rgba(15, 17, 21, 0.04);
+  box-shadow: var(--landing-step-shadow);
 }
 .setup-step-featured {
-  border-color: rgba(24, 27, 32, 0.28);
-  background: #ffffff;
+  border-color: var(--landing-step-featured-border);
+  background: var(--landing-step-bg);
 }
 .setup-step-num {
   font-family: var(--font-mono);
   font-size: 12px;
   font-weight: 600;
   letter-spacing: .08em;
-  color: #5c6473;
+  color: var(--text-muted);
   margin-bottom: 14px;
 }
 .setup-step h3 {
@@ -168,7 +256,7 @@
   font-size: 19px;
   line-height: 1.25;
   letter-spacing: -.03em;
-  color: #15181e;
+  color: var(--text-primary);
 }
 .setup-step p {
   font-size: 14px;
@@ -177,14 +265,15 @@
 }
 .setup-step-note {
   font-size: 13px !important;
-  color: #5c6473 !important;
+  color: var(--text-muted) !important;
 }
 .setup-code-block {
   position: relative;
   margin: 4px 0 14px;
   padding: 12px;
   border-radius: 12px;
-  background: #15181e;
+  background: var(--landing-code-bg);
+  border: 1px solid var(--landing-code-border);
   color: #f3f4f6;
 }
 .setup-code-block pre {
@@ -218,7 +307,7 @@
   gap: 6px;
   font-size: 13.5px;
   font-weight: 600;
-  color: #1b644c;
+  color: var(--landing-link);
   text-decoration: none;
 }
 .setup-link:hover { text-decoration: underline; }
@@ -226,7 +315,7 @@
   display: block;
   font-size: 12.5px;
   line-height: 1.5;
-  color: #5c6473;
+  color: var(--text-muted);
 }
 .landing #waitlist { border-top: 1px solid var(--border-strong); padding-block: 72px; }
 .landing #waitlist h2:not(.card-title) { font-size: clamp(40px, 4vw, 60px); }
@@ -246,7 +335,8 @@
   .landing-hero p { max-width: 560px; }
   .landing .portfolio { width: 100%; max-width: 600px; }
   .benefits, .setup-guide, .landing #waitlist { padding-block: 48px; }
-  .landing header .btn { padding: 10px 12px; font-size: 12px; }
+  .landing header .btn:not(.btn-icon) { padding: 10px 12px; font-size: 12px; }
+  .landing .landing-theme-btn { width: 34px; height: 34px; }
   .landing .brand-lockup { font-size: 16px; gap: 4px; }
 }
 @media (max-width: 640px) {
@@ -337,7 +427,7 @@
 }
 @media (max-width: 480px) {
   .landing header { gap: 6px; }
-  .landing header .btn:not(.btn-ghost) { font-size: 12px; padding: 9px; }
+  .landing header .btn:not(.btn-ghost):not(.btn-icon) { font-size: 12px; padding: 9px; }
   .landing-hero-actions .btn { flex: auto; justify-content: center; }
   .tour-nav button { font-size: 10px; }
   .tour-footer button { font-size: 12px; }

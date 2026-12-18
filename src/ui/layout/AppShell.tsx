@@ -58,6 +58,8 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
     route,
     setRoute,
     theme,
+    themePreference,
+    setThemePreference,
     toggleTheme,
     privacyBlur,
     togglePrivacyBlur,
@@ -245,10 +247,23 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
         id: "act-theme",
         group: "Quick Actions",
         label: theme === "dark" ? "Toggle Theme (Light)" : "Toggle Theme (Dark)",
+        sublabel: themePreference === "system" ? `Following system (${theme})` : undefined,
         icon: theme === "dark" ? "sun" : "moon",
         hint: "L",
         run: () => toggleTheme(),
       },
+      ...(themePreference !== "system"
+        ? [
+            {
+              id: "act-theme-system",
+              group: "Quick Actions" as const,
+              label: "Use System Theme",
+              icon: "settings" as IconName,
+              hint: "Auto",
+              run: () => setThemePreference("system"),
+            },
+          ]
+        : []),
       {
         id: "act-undo",
         group: "Quick Actions",
@@ -293,6 +308,8 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
     cmdQuery,
     privacyBlur,
     theme,
+    themePreference,
+    setThemePreference,
     demoMode,
     currentUser?.role,
     sandboxStatus?.has_sample_data,
@@ -585,7 +602,11 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
                 type="button"
                 className="btn btn-icon"
                 onClick={toggleTheme}
-                title="Toggle Light / Dark Theme (L)"
+                title={
+                  themePreference === "system"
+                    ? `Theme: System (${theme}) — click to switch (L)`
+                    : "Toggle Light / Dark Theme (L)"
+                }
                 aria-label="Toggle theme"
               >
                 <Icon name={theme === "dark" ? "sun" : "moon"} size={14} />
