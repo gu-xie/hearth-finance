@@ -493,6 +493,22 @@ export const api = {
       () => demoApi.discoverAiServers(host),
     ),
 
+  listAiModels: (input: {
+    endpoint: string;
+    api_key?: string;
+    role?: "decision" | "insights";
+  }): Promise<string[]> =>
+    withFallback(
+      async () => {
+        const res = await fetchJson<{ models: string[] }>("/ai/models", {
+          method: "POST",
+          body: JSON.stringify(input),
+        });
+        return res.models;
+      },
+      () => demoApi.listAiModels(input),
+    ),
+
   testAiDecision: (req: DecisionRequest): Promise<DecisionResponse> =>
     withFallback(
       () => fetchJson<DecisionResponse>("/ai/test-decision", { method: "POST", body: JSON.stringify(req) }),

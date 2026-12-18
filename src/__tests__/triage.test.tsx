@@ -12,17 +12,26 @@ describe("Keyboard Triage & Privacy Blur", () => {
     const firstMerchant = row0.textContent ?? "";
     expect(firstMerchant).toContain("Blue Bottle Coffee");
 
-    // Press J to move down to row 1
+    // Press J to move down to row 1 and auto-expand its inline drawer
     fireEvent.keyDown(window, { key: "j" });
     await waitFor(() => {
       expect(screen.getByTestId("tx-row-1")).toHaveAttribute("data-focused", "true");
+      expect(screen.getByTestId("tx-row-1")).toHaveAttribute("aria-expanded", "true");
     });
 
-    // Press K to move back up to row 0
+    // Press K to move back up to row 0 and auto-expand its inline drawer
     fireEvent.keyDown(window, { key: "k" });
     await waitFor(() => {
       expect(screen.getByTestId("tx-row-0")).toHaveAttribute("data-focused", "true");
+      expect(screen.getByTestId("tx-row-0")).toHaveAttribute("aria-expanded", "true");
     });
+
+    // Press X to multi-select row 0, then Escape to clear selection
+    fireEvent.keyDown(window, { key: "x" });
+    const checkbox0 = screen.getByLabelText("Select Blue Bottle Coffee") as HTMLInputElement;
+    expect(checkbox0.checked).toBe(true);
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(checkbox0.checked).toBe(false);
 
     // Press V to mark Blue Bottle Coffee reviewed (removes it from Triage Inbox)
     fireEvent.keyDown(window, { key: "v" });

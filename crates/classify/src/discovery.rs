@@ -5,7 +5,7 @@
 //! reads model lists from Ollama's `/api/tags` or OpenAI-compatible `/v1/models`, and refuses
 //! public (`external_host`) addresses. Every probe is recorded in `network_log`.
 
-use crate::NetworkAuditSink;
+use crate::{build_no_redirect_client, enforce_outbound_policy, ClassifyError, NetworkAuditSink};
 use hearth_core::config::DecisionRouterMode;
 use hearth_core::privacy::{classify_url, RecordNetworkRequest};
 use hearth_core::types::{NetworkPurpose, PrivacyScope};
@@ -349,6 +349,129 @@ pub async fn scan_ai_servers(
     }
 }
 
+/// Derives the model-listing URL from a provider's configured endpoint.
+pub fn models_url_for_endpoint(endpoint: &str) -> Result<String, String> {
+    let trimmed = endpoint.trim().trim_end_matches('/');
+    if trimmed.is_empty() {
+        return Err("Endpoint URL is required to fetch models".to_string());
+    }
+    let parsed = url::Url::parse(trimmed).map_err(|_| format!("Invalid endpoint URL: '{trimmed}'"))?;
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return Err("Endpoint URL must use http:// or https://".to_string());
+    }
+
+    let origin = parsed.origin().ascii_serialization();
+    let path = parsed.path().trim_end_matches('/');
+
+    if path.ends_with("/models") {
+        return Ok(trimmed.to_string());
+    }
+    for suffix in ["/chat/completions", "/completions", "/decide", "/decisions", "/systemone", "/messages"] {
+        if let Some(prefix) = path.strip_suffix(suffix) {
+            let base = if prefix.is_empty() { "/v1" } else { prefix };
+            return Ok(format!("{origin}{base}/models"));
+        }
+    }
+    if path.is_empty() {
+        Ok(format!("{origin}/v1/models"))
+    } else {
+        Ok(format!("{origin}{path}/models"))
+    }
+}
+
+/// Fetches available model IDs from a configured provider endpoint using either the supplied
+/// API key or none (for local servers). Enforces `local_only_mode`, disables redirects, and
+/// records the request in `network_log` without ever logging the API key.
+pub async fn fetch_provider_models(
+    endpoint: &str,
+    api_key: Option<&str>,
+    local_only_mode: bool,
+    audit: Option<&Arc<dyn NetworkAuditSink>>,
+) -> Result<Vec<String>, ClassifyError> {
+    let models_url =
+        models_url_for_endpoint(endpoint).map_err(ClassifyError::InvalidEndpoint)?;
+    let classified = enforce_outbound_policy(
+        &models_url,
+        local_only_mode,
+        "ai-models",
+        "GET",
+        NetworkPurpose::HealthCheck,
+        audit,
+    )?;
+
+    let client = build_no_redirect_client(8_000)?;
+    let host_lower = classified.host.to_ascii_lowercase();
+    let is_native_gemini =
+        host_lower.contains("generativelanguage.googleapis.com") && !models_url.contains("/openai");
+    let is_anthropic = host_lower.contains("api.anthropic.com");
+
+    let send_get = |url: &str| {
+        let mut req = client.get(url);
+        if let Some(key) = api_key.map(str::trim).filter(|k| !k.is_empty()) {
+            if is_native_gemini {
+                req = req.header("x-goog-api-key", key);
+            } else if is_anthropic {
+                req = req
+                    .header("x-api-key", key)
+                    .header("anthropic-version", "2023-06-01");
+            } else {
+                req = req.bearer_auth(key);
+            }
+        }
+        req
+    };
+
+    let started = Instant::now();
+    let resp = send_get(&models_url).send().await?;
+    let status = resp.status();
+    let bytes = resp.bytes().await?;
+    let elapsed_ms = started.elapsed().as_millis() as i64;
+
+    if let Some(sink) = audit {
+        sink.record(RecordNetworkRequest {
+            purpose: NetworkPurpose::HealthCheck,
+            provider_id: "ai-models".to_string(),
+            method: "GET".to_string(),
+            raw_url: models_url.clone(),
+            status_code: Some(status.as_u16() as i32),
+            bytes_sent: 0,
+            bytes_received: bytes.len() as i64,
+            duration_ms: elapsed_ms,
+            blocked: false,
+            error: if status.is_success() {
+                None
+            } else {
+                Some(format!("HTTP {}", status.as_u16()))
+            },
+        });
+    }
+
+    if !status.is_success() {
+        let body_text: String = String::from_utf8_lossy(&bytes).chars().take(200).collect();
+        return Err(ClassifyError::HttpStatus {
+            status: status.as_u16(),
+            body: body_text,
+        });
+    }
+
+    let parsed: Value = serde_json::from_slice(&bytes)
+        .map_err(|e| ClassifyError::InvalidResponse(e.to_string()))?;
+    let mut models = parse_model_list(&parsed)
+        .ok_or_else(|| ClassifyError::InvalidResponse("response missing models list".to_string()))?;
+
+    // Native Gemini returns names prefixed with "models/" (e.g. "models/gemini-decision-2").
+    if is_native_gemini {
+        models = models
+            .into_iter()
+            .map(|m| m.strip_prefix("models/").unwrap_or(&m).to_string())
+            .collect();
+        models.sort();
+        models.dedup();
+    }
+
+    Ok(models)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -382,5 +505,33 @@ mod tests {
             "models": [{"name": "mistral:latest"}, {"name": "mistral:latest"}]
         });
         assert_eq!(parse_model_list(&ollama).unwrap(), vec!["mistral:latest"]);
+    }
+
+    #[test]
+    fn derives_models_url_from_provider_endpoints() {
+        assert_eq!(
+            models_url_for_endpoint("https://generativelanguage.googleapis.com/v1beta/decisions").unwrap(),
+            "https://generativelanguage.googleapis.com/v1beta/models"
+        );
+        assert_eq!(
+            models_url_for_endpoint("https://generativelanguage.googleapis.com/v1beta/openai").unwrap(),
+            "https://generativelanguage.googleapis.com/v1beta/openai/models"
+        );
+        assert_eq!(
+            models_url_for_endpoint("https://api.openai.com/v1/chat/completions").unwrap(),
+            "https://api.openai.com/v1/models"
+        );
+        assert_eq!(
+            models_url_for_endpoint("https://api.anthropic.com/v1").unwrap(),
+            "https://api.anthropic.com/v1/models"
+        );
+        assert_eq!(
+            models_url_for_endpoint("http://127.0.0.1:11434/v1").unwrap(),
+            "http://127.0.0.1:11434/v1/models"
+        );
+        assert_eq!(
+            models_url_for_endpoint("http://127.0.0.1:8787/v1/decide").unwrap(),
+            "http://127.0.0.1:8787/v1/models"
+        );
     }
 }
