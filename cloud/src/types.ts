@@ -180,6 +180,7 @@ export interface Env {
   STRIPE_PRICE_PRO_MANAGED_SYNC?: string;
   RESEND_API_KEY?: string;
   EMAIL_FROM?: string;
+  MANAGED_PLAID_ENABLED?: string;
   PLAID_CLIENT_ID?: string;
   PLAID_SECRET?: string;
   PLAID_ENV?: string;
