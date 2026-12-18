@@ -14,6 +14,30 @@ pub fn current_version() -> &'static str {
     CURRENT
 }
 
+/// Removes leftover `.hearth-*` update staging directories next to the current executable.
+/// On Windows, the exiting process keeps its renamed previous binary locked until exit, so
+/// the newly launched binary cleans up the stale directory on startup.
+pub fn cleanup_stale_staging() {
+    let Ok(exe) = std::env::current_exe() else {
+        return;
+    };
+    let Some(parent) = exe.parent() else {
+        return;
+    };
+    let Ok(entries) = fs::read_dir(parent) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(name_str) = name.to_str() else {
+            continue;
+        };
+        if name_str.starts_with(".hearth-") && entry.path().is_dir() {
+            let _ = fs::remove_dir_all(entry.path());
+        }
+    }
+}
+
 /// Checks whether the current process is installed in a self-updatable layout
 /// (macOS `Hearth Vault.app` bundle or Windows `hearth-vault.exe`).
 pub fn can_self_update() -> Result<()> {

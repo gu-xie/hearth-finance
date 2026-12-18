@@ -459,6 +459,28 @@ impl VaultPaths {
                         .push("app.hearthmoney.vault.plist".to_string());
                 }
             }
+            #[cfg(target_os = "windows")]
+            {
+                use std::os::windows::process::CommandExt;
+                const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+                if let Ok(status) = std::process::Command::new("reg")
+                    .args([
+                        "delete",
+                        r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run",
+                        "/v",
+                        "HearthVault",
+                        "/f",
+                    ])
+                    .creation_flags(CREATE_NO_WINDOW)
+                    .status()
+                {
+                    if status.success() {
+                        report
+                            .removed_files
+                            .push(r"HKCU\...\Run\HearthVault".to_string());
+                    }
+                }
+            }
         }
 
         Ok(report)

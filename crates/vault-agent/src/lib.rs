@@ -1,7 +1,7 @@
 //! Hearth Money Privacy Vault Agent (`hearth-vault`).
 
 pub mod dispatch;
-#[cfg(all(feature = "gui", target_os = "macos"))]
+#[cfg(all(feature = "gui", any(target_os = "macos", target_os = "windows")))]
 pub mod gui;
 pub mod pairing;
 pub mod protocol;

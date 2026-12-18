@@ -53,20 +53,6 @@ function detectPlatform(): VaultPlatform {
 
 function SetupGuide() {
   const [platform, setPlatform] = useState<VaultPlatform>(() => detectPlatform());
-  const [copied, setCopied] = useState(false);
-
-  const windowsCommands =
-    "hearth-vault pair --server https://hearthmoney.app\nhearth-vault run --auto-update";
-
-  const copyCommands = async () => {
-    try {
-      await navigator.clipboard.writeText(windowsCommands);
-      setCopied(true);
-      window.setTimeout(() => setCopied(false), 2000);
-    } catch {
-      // Clipboard may be unavailable in restricted contexts
-    }
-  };
 
   return (
     <section id="how-it-works" className="setup-guide" aria-label="How setup works">
@@ -131,19 +117,13 @@ function SetupGuide() {
           ) : (
             <>
               <p>
-                Download the Windows ZIP, extract it to a writable folder, and run these commands in
-                PowerShell or Terminal:
+                Download and run the Windows installer (<code>Hearth-Vault-*-x64-setup.exe</code>)
+                and open <strong>Hearth Vault</strong> from your Start Menu or System Tray.
               </p>
-              <div className="setup-code-block">
-                <pre>{windowsCommands}</pre>
-                <button
-                  type="button"
-                  className="btn btn-sm setup-copy-btn"
-                  onClick={() => void copyCommands()}
-                >
-                  {copied ? "Copied" : "Copy"}
-                </button>
-              </div>
+              <p className="setup-step-note">
+                Hearth Vault creates an encrypted local database, stores keys in Windows Credential
+                Manager, and checks for signed updates automatically.
+              </p>
             </>
           )}
           <div className="setup-step-footer">
@@ -153,29 +133,28 @@ function SetupGuide() {
               target="_blank"
               rel="noreferrer"
             >
-              Download Hearth Vault ({platform === "macos" ? "macOS DMG" : "Windows ZIP"}) ↗
+              Download Hearth Vault ({platform === "macos" ? "macOS DMG" : "Windows Installer"}) ↗
             </a>
           </div>
         </li>
 
         <li className="setup-step">
           <span className="setup-step-num" aria-hidden="true">03</span>
-          <h3>Pair with a one-time code</h3>
+          <h3>Pair in one click</h3>
           {platform === "macos" ? (
             <p>
-              Click the Hearth icon in your menu bar and choose <strong>Pair Vault…</strong>. It
-              copies your 8-character code and opens hearthmoney.app to confirm in one click.
+              Open <strong>Hearth Vault</strong> from your menu bar and click{" "}
+              <strong>Pair Vault</strong>. It opens hearthmoney.app and links your Mac automatically.
             </p>
           ) : (
             <p>
-              <code>hearth-vault pair</code> displays an 8-character code like{" "}
-              <code>ABCD-2345</code>. Confirm it on the Privacy Vault page to link your PC.
+              Open <strong>Hearth Vault</strong> from your Windows System Tray and click{" "}
+              <strong>Pair Vault</strong>. It opens hearthmoney.app and links your PC automatically.
             </p>
           )}
           <div className="setup-step-footer">
             <span className="setup-step-meta">
-              Enable <strong>Launch at Login</strong> (macOS) or <code>--auto-update</code>{" "}
-              (Windows) to stay connected.
+              Enable <strong>Launch at Login</strong> on macOS or Windows to stay connected.
             </span>
           </div>
         </li>

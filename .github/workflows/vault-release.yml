@@ -136,9 +136,9 @@ jobs:
         if: runner.os == 'macOS'
         run: cargo build --release --locked -p hearth-vault --features keychain,gui --target ${{ matrix.target }}
 
-      - name: Build hearth-vault (Windows + Credential Manager)
+      - name: Build hearth-vault (Windows GUI + Credential Manager)
         if: runner.os == 'Windows'
-        run: cargo build --release --locked -p hearth-vault --features keychain --target ${{ matrix.target }}
+        run: cargo build --release --locked -p hearth-vault --features keychain,gui --target ${{ matrix.target }}
 
       - name: Package, sign, notarize, and staple macOS .app and .dmg
         if: runner.os == 'macOS'
@@ -216,15 +216,56 @@ jobs:
           security delete-keychain "${HEARTH_KEYCHAIN_PATH}" || true
           rm -f "${HEARTH_CERT_PATH:-}" "${HEARTH_ORIG_KEYCHAINS_FILE:-}"
 
-      - name: Package Windows archive
+      - name: Smoke-test and package Windows installer & archive
         if: runner.os == 'Windows'
         shell: pwsh
+        env:
+          TAG: ${{ inputs.tag }}
+          WINDOWS_CERT_PFX_BASE64: ${{ secrets.WINDOWS_CERT_PFX_BASE64 }}
+          WINDOWS_CERT_PASSWORD: ${{ secrets.WINDOWS_CERT_PASSWORD }}
         run: |
+          $ErrorActionPreference = "Stop"
+          $version = $env:TAG -replace '^v', ''
           New-Item -ItemType Directory -Force -Path dist-vault-stage, dist-vault | Out-Null
           $targetRoot = if ($env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR } else { "target" }
-          Copy-Item "$targetRoot/${{ matrix.target }}/release/hearth-vault.exe" dist-vault-stage/
+          $exePath = "$targetRoot/${{ matrix.target }}/release/hearth-vault.exe"
+          Copy-Item $exePath dist-vault-stage/hearth-vault.exe
+
+          $smoke = & dist-vault-stage/hearth-vault.exe --smoke-test
+          if ($LASTEXITCODE -ne 0 -or $smoke.Trim() -ne "hearth-vault $version ok") {
+            throw "Unexpected Windows smoke-test output: '$smoke' (exit $LASTEXITCODE)"
+          }
+          Write-Host "Windows smoke test passed: $smoke"
+
+          $pfxPath = $null
+          if ($env:WINDOWS_CERT_PFX_BASE64 -and $env:WINDOWS_CERT_PASSWORD) {
+            $pfxPath = Join-Path $env:RUNNER_TEMP "hearth-win-cert.pfx"
+            [IO.File]::WriteAllBytes($pfxPath, [Convert]::FromBase64String($env:WINDOWS_CERT_PFX_BASE64))
+            $signtool = Get-ChildItem "C:\Program Files (x86)\Windows Kits\10\bin\*\x64\signtool.exe" | Sort-Object FullName -Descending | Select-Object -First 1
+            if (-not $signtool) { throw "signtool.exe not found" }
+            & $signtool.FullName sign /f $pfxPath /p $env:WINDOWS_CERT_PASSWORD /fd SHA256 /tr http://timestamp.digicert.com /td SHA256 dist-vault-stage/hearth-vault.exe
+            if ($LASTEXITCODE -ne 0) { throw "signtool failed for hearth-vault.exe" }
+          }
+
           Copy-Item dist-vault-stage/hearth-vault.exe dist-vault/windows-x64.update
           Compress-Archive -Path dist-vault-stage/hearth-vault.exe -DestinationPath "dist-vault/hearth-vault-${{ inputs.tag }}-${{ matrix.target }}.zip"
+
+          $iscc = (Get-Command iscc -ErrorAction SilentlyContinue)?.Source
+          if (-not $iscc) {
+            $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+          }
+          if (-not (Test-Path $iscc)) {
+            throw "Inno Setup compiler (ISCC.exe) not found on runner"
+          }
+          & $iscc "/DAppVersion=$version" "/DBinaryPath=dist-vault-stage\hearth-vault.exe" "/DIconPath=crates\vault-agent\assets\hearth-vault.ico" "/DOutputDir=dist-vault" "scripts\hearth-vault.iss"
+          if ($LASTEXITCODE -ne 0) { throw "Inno Setup installer build failed" }
+
+          $setupExe = "dist-vault/Hearth-Vault-$version-x64-setup.exe"
+          if ($pfxPath -and (Test-Path $setupExe)) {
+            & $signtool.FullName sign /f $pfxPath /p $env:WINDOWS_CERT_PASSWORD /fd SHA256 /tr http://timestamp.digicert.com /td SHA256 $setupExe
+            if ($LASTEXITCODE -ne 0) { throw "signtool failed for setup installer" }
+            Remove-Item -Force $pfxPath -ErrorAction SilentlyContinue
+          }
 
       - name: Sign update payload with the pinned Vault key
         shell: bash

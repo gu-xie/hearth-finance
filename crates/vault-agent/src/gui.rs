@@ -1,33 +1,38 @@
-//! Native macOS menu-bar & control-panel UI (`Hearth Vault.app`).
+//! Native macOS menu-bar & Windows system-tray control-panel UI (`Hearth Vault`).
 //!
-//! Uses a native macOS template menu-bar icon and native `NSMenu` dropdown so
-//! the menu bar always matches macOS light/dark appearance and wallpaper
-//! tinting. Opening setup or settings presents a dedicated `tao` + `wry`
-//! (`WKWebView`) window with `ActivationPolicy::Regular`, returning to
-//! `ActivationPolicy::Accessory` when closed.
+//! Uses a native menu-bar / system-tray icon and native context menu. Opening
+//! setup or settings presents a dedicated `tao` + `wry` (`WKWebView` on macOS,
+//! `WebView2` on Windows) window, hiding back to the tray when closed.
 
 use crate::pairing::{
-    build_http_client, init_pairing, open_vault_runtime, poll_pairing_once,
-    render_launch_agent_plist, revoke_self_vault, save_paired_vault,
+    build_http_client, init_pairing, open_vault_runtime, poll_pairing_once, revoke_self_vault,
+    save_paired_vault,
 };
+#[cfg(target_os = "macos")]
+use crate::pairing::render_launch_agent_plist;
 use crate::protocol::PairPollResponse;
-use crate::storage::{
-    default_backup_dir, launch_agent_plist_path, ResetOptions, StorageSummary, VaultPaths,
-};
+#[cfg(target_os = "macos")]
+use crate::storage::launch_agent_plist_path;
+use crate::storage::{default_backup_dir, ResetOptions, StorageSummary, VaultPaths};
 use crate::tunnel::{build_remote_command_handler, run_tunnel_with_shutdown, TunnelState};
 use crate::update::Release;
 use anyhow::{Context, Result};
 use chrono::{DateTime, Local, Utc};
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
+#[cfg(target_os = "macos")]
 use std::fs;
 use std::io::Write;
+#[cfg(target_os = "windows")]
+use std::os::windows::process::CommandExt;
+use std::path::Path;
 use std::process::{Command, Stdio};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tao::dpi::{LogicalSize, PhysicalPosition};
 use tao::event::{Event, StartCause, WindowEvent};
 use tao::event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy, EventLoopWindowTarget};
+#[cfg(target_os = "macos")]
 use tao::platform::macos::{
     ActivationPolicy, EventLoopExtMacOS, EventLoopWindowTargetExtMacOS,
 };
@@ -37,17 +42,30 @@ use tokio::sync::watch;
 use tokio::task::JoinHandle;
 use tray_icon::menu::{CheckMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem};
 use tray_icon::{Icon, TrayIcon, TrayIconBuilder};
+#[cfg(target_os = "windows")]
+use tray_icon::{MouseButton, MouseButtonState, TrayIconEvent};
 use url::Url;
 use wry::{NewWindowResponse, WebView, WebViewBuilder};
 use zeroize::Zeroizing;
 
+#[cfg(target_os = "macos")]
 static TRAY_TEMPLATE_PNG: &[u8] = include_bytes!("../assets/tray-icon-template.png");
+#[cfg(target_os = "windows")]
+static TRAY_COLOR_PNG: &[u8] = include_bytes!("../assets/tray-icon.png");
+#[cfg(target_os = "windows")]
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+#[cfg(target_os = "windows")]
+const WINDOWS_RUN_KEY: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
+#[cfg(target_os = "windows")]
+const WINDOWS_RUN_VALUE: &str = "HearthVault";
 static UI_HTML: &str = include_str!("../assets/ui.html");
 const MAX_LOGS: usize = 120;
 
 #[derive(Debug)]
 enum GuiEvent {
     Menu(MenuEvent),
+    #[cfg(target_os = "windows")]
+    TrayOpen,
     Ipc(String),
     Tunnel(TunnelState),
     PairStarted {
@@ -98,6 +116,7 @@ struct UpdateSnapshot {
 
 #[derive(Debug, Clone, Serialize)]
 struct UiSnapshot {
+    os: String,
     version: String,
     mode: String,
     tab: String,
@@ -234,6 +253,7 @@ impl AppController {
             TunnelState::Stopped => ("stopped".to_string(), None),
         };
         UiSnapshot {
+            os: std::env::consts::OS.to_string(),
             version: env!("CARGO_PKG_VERSION").to_string(),
             mode: self.mode.clone(),
             tab: self.tab.clone(),
@@ -304,7 +324,7 @@ impl AppController {
         proxy: &EventLoopProxy<GuiEvent>,
     ) {
         if let Some(ref ui) = self.ui_window {
-            target.set_activation_policy_at_runtime(ActivationPolicy::Regular);
+            set_activation_regular(target);
             ui.window.set_visible(true);
             ui.window.set_focus();
             self.apply_window_theme();
@@ -322,14 +342,18 @@ impl AppController {
             Theme::Dark
         };
 
-        let Ok(window) = WindowBuilder::new()
+        #[allow(unused_mut)]
+        let mut builder = WindowBuilder::new()
             .with_title("Hearth Vault")
             .with_inner_size(LogicalSize::new(width, height))
             .with_min_inner_size(LogicalSize::new(560.0, 480.0))
             .with_theme(Some(theme))
-            .with_visible(false)
-            .build(target)
-        else {
+            .with_visible(false);
+        #[cfg(target_os = "windows")]
+        if let Ok(win_icon) = load_window_icon() {
+            builder = builder.with_window_icon(Some(win_icon));
+        }
+        let Ok(window) = builder.build(target) else {
             tracing::error!("failed to create Hearth Vault window");
             return;
         };
@@ -357,7 +381,7 @@ impl AppController {
             return;
         };
 
-        target.set_activation_policy_at_runtime(ActivationPolicy::Regular);
+        set_activation_regular(target);
         window.set_visible(true);
         window.set_focus();
         self.ui_ready = false;
@@ -395,12 +419,37 @@ impl AppController {
     }
 }
 
+fn set_activation_regular(_target: &EventLoopWindowTarget<GuiEvent>) {
+    #[cfg(target_os = "macos")]
+    _target.set_activation_policy_at_runtime(ActivationPolicy::Regular);
+}
+
+fn set_activation_accessory(_target: &EventLoopWindowTarget<GuiEvent>) {
+    #[cfg(target_os = "macos")]
+    _target.set_activation_policy_at_runtime(ActivationPolicy::Accessory);
+}
+
 fn load_tray_icon() -> Result<Icon> {
-    let img = image::load_from_memory_with_format(TRAY_TEMPLATE_PNG, image::ImageFormat::Png)
-        .context("decoding embedded template tray icon")?
+    #[cfg(target_os = "macos")]
+    let raw = TRAY_TEMPLATE_PNG;
+    #[cfg(target_os = "windows")]
+    let raw = TRAY_COLOR_PNG;
+
+    let img = image::load_from_memory_with_format(raw, image::ImageFormat::Png)
+        .context("decoding embedded tray icon")?
         .into_rgba8();
     let (width, height) = img.dimensions();
     Icon::from_rgba(img.into_raw(), width, height).context("creating tray icon from RGBA")
+}
+
+#[cfg(target_os = "windows")]
+fn load_window_icon() -> Result<tao::window::Icon> {
+    let img = image::load_from_memory_with_format(TRAY_COLOR_PNG, image::ImageFormat::Png)
+        .context("decoding embedded window icon")?
+        .into_rgba8();
+    let (width, height) = img.dimensions();
+    tao::window::Icon::from_rgba(img.into_raw(), width, height)
+        .context("creating window icon from RGBA")
 }
 
 fn open_in_browser(url: &str) {
@@ -412,42 +461,124 @@ fn open_in_browser(url: &str) {
         tracing::warn!(%url, "refusing to open non-http(s) URL");
         return;
     }
-    let _ = Command::new("open").arg(parsed.as_str()).spawn();
+    #[cfg(target_os = "macos")]
+    {
+        let _ = Command::new("open").arg(parsed.as_str()).spawn();
+    }
+    #[cfg(target_os = "windows")]
+    {
+        let _ = Command::new("cmd")
+            .args(["/C", "start", "", parsed.as_str()])
+            .creation_flags(CREATE_NO_WINDOW)
+            .spawn();
+    }
+}
+
+fn open_folder(path: &Path) {
+    #[cfg(target_os = "macos")]
+    {
+        let _ = Command::new("open").arg(path).spawn();
+    }
+    #[cfg(target_os = "windows")]
+    {
+        let _ = Command::new("explorer").arg(path).spawn();
+    }
 }
 
 fn copy_to_clipboard(value: &str) -> Result<()> {
-    let mut child = Command::new("pbcopy")
+    #[cfg(target_os = "macos")]
+    let mut cmd = Command::new("pbcopy");
+    #[cfg(target_os = "windows")]
+    let mut cmd = {
+        let mut c = Command::new("clip");
+        c.creation_flags(CREATE_NO_WINDOW);
+        c
+    };
+
+    let mut child = cmd
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()
-        .context("spawning pbcopy")?;
+        .context("spawning clipboard helper")?;
     if let Some(mut stdin) = child.stdin.take() {
         stdin.write_all(value.as_bytes())?;
     }
     let status = child.wait()?;
     if !status.success() {
-        anyhow::bail!("pbcopy exited with {status}");
+        anyhow::bail!("clipboard helper exited with {status}");
     }
     Ok(())
 }
 
 fn is_launch_at_login_enabled() -> bool {
-    launch_agent_plist_path().is_some_and(|p| p.exists())
+    #[cfg(target_os = "macos")]
+    {
+        launch_agent_plist_path().is_some_and(|p| p.exists())
+    }
+    #[cfg(target_os = "windows")]
+    {
+        Command::new("reg")
+            .args(["query", WINDOWS_RUN_KEY, "/v", WINDOWS_RUN_VALUE])
+            .creation_flags(CREATE_NO_WINDOW)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .is_ok_and(|s| s.success())
+    }
 }
 
 fn set_launch_at_login(enabled: bool) -> Result<()> {
-    let plist_path = launch_agent_plist_path().context("HOME environment variable is not set")?;
-    if enabled {
-        let exe = std::env::current_exe().context("resolving current executable path")?;
-        if let Some(parent) = plist_path.parent() {
-            fs::create_dir_all(parent)?;
+    #[cfg(target_os = "macos")]
+    {
+        let plist_path =
+            launch_agent_plist_path().context("HOME environment variable is not set")?;
+        if enabled {
+            let exe = std::env::current_exe().context("resolving current executable path")?;
+            if let Some(parent) = plist_path.parent() {
+                fs::create_dir_all(parent)?;
+            }
+            fs::write(&plist_path, render_launch_agent_plist(&exe))?;
+        } else if plist_path.exists() {
+            fs::remove_file(&plist_path)?;
         }
-        fs::write(&plist_path, render_launch_agent_plist(&exe))?;
-    } else if plist_path.exists() {
-        fs::remove_file(&plist_path)?;
+        Ok(())
     }
-    Ok(())
+    #[cfg(target_os = "windows")]
+    {
+        if enabled {
+            let exe = std::env::current_exe().context("resolving current executable path")?;
+            let value = format!("\"{}\" --gui", exe.display());
+            let status = Command::new("reg")
+                .args([
+                    "add",
+                    WINDOWS_RUN_KEY,
+                    "/v",
+                    WINDOWS_RUN_VALUE,
+                    "/t",
+                    "REG_SZ",
+                    "/d",
+                    &value,
+                    "/f",
+                ])
+                .creation_flags(CREATE_NO_WINDOW)
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status()
+                .context("adding Windows Startup registry entry")?;
+            if !status.success() {
+                anyhow::bail!("reg add exited with {status}");
+            }
+        } else {
+            let _ = Command::new("reg")
+                .args(["delete", WINDOWS_RUN_KEY, "/v", WINDOWS_RUN_VALUE, "/f"])
+                .creation_flags(CREATE_NO_WINDOW)
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status();
+        }
+        Ok(())
+    }
 }
 
 fn spawn_tunnel(
@@ -688,15 +819,37 @@ pub fn run_gui(paths: VaultPaths, server_override: Option<String>) -> Result<()>
             .context("creating tokio runtime")?,
     );
 
+    #[allow(unused_mut)]
     let mut event_loop = EventLoopBuilder::<GuiEvent>::with_user_event().build();
-    event_loop.set_activation_policy(ActivationPolicy::Accessory);
-    event_loop.set_activate_ignoring_other_apps(true);
+    #[cfg(target_os = "macos")]
+    {
+        event_loop.set_activation_policy(ActivationPolicy::Accessory);
+        event_loop.set_activate_ignoring_other_apps(true);
+    }
 
     let proxy = event_loop.create_proxy();
     let menu_proxy = proxy.clone();
     MenuEvent::set_event_handler(Some(Arc::new(move |event| {
         let _ = menu_proxy.send_event(GuiEvent::Menu(event));
     })));
+    #[cfg(target_os = "windows")]
+    {
+        let tray_proxy = proxy.clone();
+        TrayIconEvent::set_event_handler(Some(move |event| match event {
+            TrayIconEvent::Click {
+                button: MouseButton::Left,
+                button_state: MouseButtonState::Up,
+                ..
+            }
+            | TrayIconEvent::DoubleClick {
+                button: MouseButton::Left,
+                ..
+            } => {
+                let _ = tray_proxy.send_event(GuiEvent::TrayOpen);
+            }
+            _ => {}
+        }));
+    }
 
     let mut app = AppController {
         paths,
@@ -814,16 +967,18 @@ pub fn run_gui(paths: VaultPaths, server_override: Option<String>) -> Result<()>
         match event {
             Event::NewEvents(StartCause::Init) => {
                 match load_tray_icon().and_then(|icon| {
-                    TrayIconBuilder::new()
+                    let builder = TrayIconBuilder::new()
                         .with_menu(Box::new(menu.clone()))
-                        .with_tooltip("Hearth Vault")
-                        .with_icon_templated(icon)
-                        .build()
-                        .context("building tray icon")
+                        .with_tooltip("Hearth Vault");
+                    #[cfg(target_os = "macos")]
+                    let builder = builder.with_icon_templated(icon);
+                    #[cfg(target_os = "windows")]
+                    let builder = builder.with_icon(icon);
+                    builder.build().context("building tray icon")
                 }) {
                     Ok(icon) => tray_icon = Some(icon),
                     Err(err) => {
-                        tracing::error!(error = %err, "failed to create menu bar icon");
+                        tracing::error!(error = %err, "failed to create system tray icon");
                         *control_flow = ControlFlow::Exit;
                         return;
                     }
@@ -858,7 +1013,16 @@ pub fn run_gui(paths: VaultPaths, server_override: Option<String>) -> Result<()>
                 if let Some(ref ui) = app.ui_window {
                     ui.window.set_visible(false);
                 }
-                target.set_activation_policy_at_runtime(ActivationPolicy::Accessory);
+                set_activation_accessory(target);
+            }
+            #[cfg(target_os = "windows")]
+            Event::UserEvent(GuiEvent::TrayOpen) => {
+                let mode = if app.is_paired && app.onboarding_completed {
+                    "control"
+                } else {
+                    "onboarding"
+                };
+                app.open_at(target, &proxy, mode, None, false, "soft");
             }
             Event::UserEvent(GuiEvent::Tunnel(state)) => {
                 match &state {
@@ -1099,7 +1263,7 @@ pub fn run_gui(paths: VaultPaths, server_override: Option<String>) -> Result<()>
                     }
                 } else if id == items.open_data.id() {
                     let _ = app.paths.ensure_dir();
-                    let _ = Command::new("open").arg(&app.paths.root).spawn();
+                    open_folder(&app.paths.root);
                 } else if id == items.login.id() {
                     let desired = items.login.is_checked();
                     if set_launch_at_login(desired).is_err() {
@@ -1256,7 +1420,8 @@ pub fn run_gui(paths: VaultPaths, server_override: Option<String>) -> Result<()>
                                 .ok()
                                 .zip(Url::parse(&app.server_url).ok())
                                 .is_some_and(|(u, s)| u.origin() == s.origin());
-                            if same_origin {
+                            let is_repo_link = url.starts_with("https://github.com/gu-xie/hearth-money/");
+                            if same_origin || is_repo_link {
                                 open_in_browser(url);
                             } else {
                                 tracing::warn!(%url, "refusing to open verification URL on mismatched origin");
@@ -1270,7 +1435,7 @@ pub fn run_gui(paths: VaultPaths, server_override: Option<String>) -> Result<()>
                     "open_web_app" => open_in_browser(&app.server_url),
                     "open_data_folder" => {
                         let _ = app.paths.ensure_dir();
-                        let _ = Command::new("open").arg(&app.paths.root).spawn();
+                        open_folder(&app.paths.root);
                     }
                     "toggle_tunnel" => {
                         toggle_tunnel(&mut app, &rt, &proxy);

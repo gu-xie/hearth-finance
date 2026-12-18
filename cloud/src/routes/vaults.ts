@@ -177,6 +177,7 @@ export function createVaultsRouter(releaseFetch?: ReleaseFetch) {
 
   router.get("/", requireSession, async (c) => {
     const session = c.get("session")!;
+    const forceRefresh = c.req.query("refresh") === "1" || c.req.query("refresh") === "true";
     const [vaults, relayStatus, latestRelease] = await Promise.all([
       c.get("store").listHouseholdVaults(session.household.id),
       (async (): Promise<{
@@ -212,7 +213,7 @@ export function createVaultsRouter(releaseFetch?: ReleaseFetch) {
         }
         return { connected: false, app_version: null, supports_remote_update: false };
       })(),
-      fetchLatestVaultRelease(c.env, releaseFetch),
+      fetchLatestVaultRelease(c.env, releaseFetch, forceRefresh),
     ]);
 
     return c.json({

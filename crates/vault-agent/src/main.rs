@@ -1,4 +1,8 @@
-//! `hearth-vault` CLI, daemon, and macOS menu-bar entrypoint.
+//! `hearth-vault` CLI, daemon, and macOS/Windows tray GUI entrypoint.
+#![cfg_attr(
+    all(target_os = "windows", feature = "gui"),
+    windows_subsystem = "windows"
+)]
 
 use anyhow::{bail, Context, Result};
 use hearth_vault::pairing::{
@@ -59,11 +63,11 @@ fn help_opts() -> CliOpts {
 }
 
 fn default_command() -> String {
-    #[cfg(all(feature = "gui", target_os = "macos"))]
+    #[cfg(all(feature = "gui", any(target_os = "macos", target_os = "windows")))]
     {
         "gui".to_string()
     }
-    #[cfg(not(all(feature = "gui", target_os = "macos")))]
+    #[cfg(not(all(feature = "gui", any(target_os = "macos", target_os = "windows"))))]
     {
         "run".to_string()
     }
@@ -292,6 +296,9 @@ fn main() -> Result<()> {
         .init();
 
     let opts = parse_args()?;
+    if opts.command != "smoke-test" {
+        update::cleanup_stale_staging();
+    }
     let paths = VaultPaths::new(opts.data_dir.unwrap_or_else(default_data_dir));
 
     match opts.command.as_str() {
@@ -300,13 +307,13 @@ fn main() -> Result<()> {
             Ok(())
         }
         "gui" => {
-            #[cfg(all(feature = "gui", target_os = "macos"))]
+            #[cfg(all(feature = "gui", any(target_os = "macos", target_os = "windows")))]
             {
                 hearth_vault::gui::run_gui(paths, opts.server)
             }
-            #[cfg(not(all(feature = "gui", target_os = "macos")))]
+            #[cfg(not(all(feature = "gui", any(target_os = "macos", target_os = "windows"))))]
             {
-                bail!("GUI mode is only available on macOS builds compiled with `--features gui`");
+                bail!("GUI mode is only available on macOS and Windows builds compiled with `--features gui`");
             }
         }
         "pair" => build_tokio_runtime()?.block_on(cmd_pair(&paths, opts.server, opts.name)),
