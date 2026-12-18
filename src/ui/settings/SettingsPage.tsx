@@ -215,8 +215,11 @@ function sortFetchedModels(
 
 function formatAiError(err: unknown, feature: string): string {
   const msg = err instanceof Error ? err.message : `Failed ${feature}`;
-  if (/\b404\b|not found/i.test(msg) && /\/ai\/(models|check)/i.test(msg)) {
-    return `${msg} — update Hearth Vault to the latest version to enable ${feature}.`;
+  if (
+    /api endpoint not found/i.test(msg) ||
+    (/\b404\b|not found/i.test(msg) && /\/ai\/(models|check|discover)/i.test(msg))
+  ) {
+    return `Your connected Privacy Vault doesn't support ${feature} yet — update Hearth Vault to the latest release and reconnect.`;
   }
   if (msg.trim() === "HTTP 404" || /^404\b/.test(msg.trim())) {
     return `HTTP 404 — endpoint not found (or update Hearth Vault if running an older server version).`;
@@ -832,7 +835,7 @@ export const SettingsPage: React.FC<{ initialTab?: SettingsTab }> = ({ initialTa
       triggerRefresh();
     } catch (err) {
       setScanResult(null);
-      setScanError(err instanceof Error ? err.message : "Network scan failed");
+      setScanError(formatAiError(err, "local network discovery"));
     } finally {
       setScanningTarget(null);
     }
@@ -1439,7 +1442,9 @@ export const SettingsPage: React.FC<{ initialTab?: SettingsTab }> = ({ initialTa
               <div>
                 <span className="section-label">Scan Local Network</span>
                 <p className="ai-provider-sub">
-                  Checks Ollama (11434), LM Studio (1234), llama.cpp (8080/8081), vLLM (8000), and Clef (8787) only when you click. Public hosts are never scanned.
+                  {edition === "saas"
+                    ? "Runs from your paired Privacy Vault (not this website) — checks Ollama (11434), LM Studio (1234), llama.cpp (8080/8081), vLLM (8000), and Clef (8787) on the vault's machine or LAN only when you click. Public hosts are never scanned."
+                    : "Checks Ollama (11434), LM Studio (1234), llama.cpp (8080/8081), vLLM (8000), and Clef (8787) only when you click. Public hosts are never scanned."}
                 </p>
               </div>
               <div className="ai-discovery-controls">
@@ -1450,7 +1455,11 @@ export const SettingsPage: React.FC<{ initialTab?: SettingsTab }> = ({ initialTa
                   onClick={() => void handleScanAi("local")}
                 >
                   <Icon name="search" size={12} />
-                  {scanningTarget === "local" ? "Scanning…" : "Scan this machine"}
+                  {scanningTarget === "local"
+                    ? "Scanning…"
+                    : edition === "saas"
+                      ? "Scan vault host"
+                      : "Scan this machine"}
                 </button>
                 <div className="ai-discovery-host-group">
                   <input
