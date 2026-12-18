@@ -417,7 +417,6 @@ jobs:
             "### Hearth Vault (macOS & Windows)",
             "",
             `- **macOS (Apple Silicon):** \`Hearth-Vault-${version}-aarch64.dmg\` (Developer ID signed & Apple notarized menu-bar app)`,
-            `- **macOS (Intel):** \`Hearth-Vault-${version}-x86_64.dmg\` (Developer ID signed & Apple notarized menu-bar app)`,
             `- **Windows (x64):** \`hearth-vault-${tag}-x86_64-pc-windows-msvc.zip\` (CLI/daemon agent)`,
           ].join("\n");
 
