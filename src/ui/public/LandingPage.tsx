@@ -134,8 +134,9 @@ export const LandingPage: React.FC<{ onNavigateLegal: (page: "privacy" | "terms"
           <p style={{ fontSize: 16, color: "var(--text-muted)", lineHeight: 1.6, margin: "0 0 24px" }}>
             Hearth Money is a privacy-first personal and household finance app. Keep your encrypted
             SQLCipher vault and bank tokens on your own Mac or Windows computer—and access Spend
-            Pulse, keyboard-first triage, and Monarch migrations from any browser over an encrypted
-            outbound relay.
+            Pulse, keyboard-first triage, and Monarch migrations from any browser through our hosted
+            Cloudflare relay over TLS. The Cloudflare relay processes financial data in transit
+            until end-to-end encryption ships.
           </p>
           <div style={{ display: "flex", justifyContent: "center", gap: 12, flexWrap: "wrap" }}>
             <a href="/api/v1/auth/google/start" className="btn btn-primary">
@@ -160,8 +161,8 @@ export const LandingPage: React.FC<{ onNavigateLegal: (page: "privacy" | "terms"
             </h2>
             <p style={{ fontSize: 13, color: "var(--text-muted)", lineHeight: 1.55, margin: 0 }}>
               Run the lightweight Rust <code>hearth-vault</code> agent on Mac or Windows with
-              AES-256 SQLCipher encryption and OS Keychain protection. Zero port-forwarding, zero
-              financial rows stored on our servers.
+              AES-256 SQLCipher encryption and OS Keychain protection. Zero port-forwarding, and
+              zero financial rows stored at rest on our servers.
             </p>
           </div>
           <div className="card" style={{ padding: 20 }}>

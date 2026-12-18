@@ -19,7 +19,7 @@ const LegalShell: React.FC<{
       </div>
       <div className="card" style={{ padding: 28, lineHeight: 1.65, fontSize: 14 }}>
         <h1 style={{ fontSize: 24, marginTop: 0 }}>{title}</h1>
-        <p style={{ color: "var(--text-muted)", fontSize: 12 }}>Last updated: 2026-12-17 · hearthmoney.app</p>
+        <p style={{ color: "var(--text-muted)", fontSize: 12 }}>Last updated: December 17, 2026 · hearthmoney.app</p>
         {children}
       </div>
     </div>
@@ -37,10 +37,12 @@ export const PrivacyPolicyPage: React.FC<{ onBack: () => void }> = ({ onBack }) 
     </p>
     <h3>2. Financial Data &amp; Privacy Vault</h3>
     <p>
-      In Privacy Vault mode, your bank connections, encrypted credentials, accounts, transactions,
-      and rules remain strictly inside the SQLCipher database on your own Mac or Windows device. Our
-      Cloudflare relay forwards authenticated requests between your browser and your paired vault
-      over TLS without storing your transaction ledger at rest.
+      In the hosted Privacy Vault beta, your bank connections, encrypted credentials, accounts,
+      transactions, and rules remain strictly inside the SQLCipher database on your own Mac or
+      Windows device. Connections between your browser, Cloudflare, and your paired vault use TLS,
+      and TLS terminates at Cloudflare. Our Cloudflare relay processes request and response
+      contents in transit, does not store your transaction ledger at rest, and end-to-end encryption
+      between your browser and vault is not yet available.
     </p>
     <h3>3. Control-Plane Records</h3>
     <p>
@@ -63,8 +65,13 @@ export const TermsOfServicePage: React.FC<{ onBack: () => void }> = ({ onBack })
     <h3>1. Invite-Only Beta Service</h3>
     <p>
       Hearth Money (<code>hearthmoney.app</code>) is provided as an invite-only personal finance
-      platform. Read-only bank connections and budgeting analytics are for informational purposes
-      only and do not constitute financial, tax, or legal advice.
+      platform. During the Phase 1 hosted beta, the service uses the Privacy Vault relay as
+      described in our{" "}
+      <a href="#/privacy" style={{ color: "inherit", textDecoration: "underline" }}>
+        Privacy Policy
+      </a>
+      . Read-only bank connections and budgeting analytics are for informational purposes only and
+      do not constitute financial, tax, or legal advice.
     </p>
     <h3>2. Read-Only Access</h3>
     <p>
