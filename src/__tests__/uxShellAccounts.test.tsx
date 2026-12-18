@@ -202,6 +202,10 @@ describe("Issue #24 UX Polish: Command Palette, Onboarding, Charts, Accounts & M
 
     // Empty vault shows Welcome onboarding hero and clean empty states (no lonely Total Inflow pill)
     await screen.findByText("Welcome to Hearth Money — Get Started");
+    const preview = screen.getByText("Preview dashboard");
+    expect(preview.closest("details")).not.toHaveAttribute("open");
+    fireEvent.click(preview);
+    expect(preview.closest("details")).toHaveAttribute("open");
     expect(screen.getByTestId("net-worth-empty")).toBeInTheDocument();
     expect(screen.getByTestId("sankey-empty")).toBeInTheDocument();
     expect(screen.queryByText("Total Inflow")).not.toBeInTheDocument();

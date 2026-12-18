@@ -3,6 +3,43 @@ import { api, ApiError } from "../../contracts/api";
 import { HearthEmblem } from "../shared/HearthEmblem";
 import { Icon } from "../shared/Icon";
 
+import { NetWorthChart, type NetWorthTimeframe } from "../shared/NetWorthChart";
+import { formatCents } from "../shared/MoneyCell";
+
+const sample = [98420, 102300, 101600, 108900, 110500, 108200, 114600, 116700, 115400, 121900, 123100, 128640]
+  .map((amount, i) => ({
+    date: `2025-${String(i + 1).padStart(2, "0")}-01`,
+    net_worth_cents: amount * 100,
+    assets_cents: (amount + 12400) * 100,
+    liabilities_cents: 1240000,
+  }));
+
+function PortfolioPreview() {
+  const [range, setRange] = useState<NetWorthTimeframe>("1Y");
+  const last = sample[sample.length - 1];
+  return (
+    <section className="portfolio" data-theme="dark" aria-label="Sample household">
+      <div className="portfolio-row">
+        <span>Household net worth</span>
+        <div className="segmented" role="group" aria-label="Sample chart period">
+          {(["3M", "6M", "1Y"] as const).map(period => (
+            <button key={period} aria-pressed={range === period}
+              className={`segmented-btn ${range === period ? "active" : ""}`}
+              onClick={() => setRange(period)}>{period}</button>
+          ))}
+        </div>
+      </div>
+      <strong className="hero-figure">{formatCents(last.net_worth_cents)}</strong>
+      <NetWorthChart points={sample} timeframe={range} height={210} />
+      <div className="portfolio-row">
+        <span>Assets <b>{formatCents(last.assets_cents)}</b></span>
+        <span>Liabilities <b>{formatCents(last.liabilities_cents)}</b></span>
+        <small>Sample data</small>
+      </div>
+    </section>
+  );
+}
+
 function readQueryParams(): { authError: string | null; email: string } {
   if (typeof window === "undefined") return { authError: null, email: "" };
   const params = new URLSearchParams(window.location.search);
@@ -73,149 +110,53 @@ export const LandingPage: React.FC<{ onNavigateLegal: (page: "privacy" | "terms"
   };
 
   return (
-    <div
-      style={{
-        minHeight: "100vh",
-        background: "var(--bg)",
-        color: "var(--text)",
-        display: "flex",
-        flexDirection: "column",
-      }}
-    >
-      <header
-        style={{
-          maxWidth: 1040,
-          width: "100%",
-          margin: "0 auto",
-          padding: "20px 24px",
-          display: "flex",
-          justifyContent: "space-between",
-          alignItems: "center",
-          gap: 16,
-        }}
-      >
-        <div className="brand-lockup" style={{ fontSize: 16 }}>
-          <HearthEmblem size={24} />
-          <span>Hearth Money</span>
-        </div>
-        <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
-          <span className="badge badge-local">
-            <Icon name="shield" size={11} />
-            Invite-Only Beta
-          </span>
-          <a href="/api/v1/auth/google/start" className="btn btn-primary btn-sm">
-            Continue with Google
-          </a>
-        </div>
+    <div className="landing" data-theme="light">
+      <header>
+        <div className="brand-lockup"><HearthEmblem size={34} /> Hearth Money</div>
+        <a className="btn" href="/api/v1/auth/google/start">Continue with Google</a>
       </header>
-
-      <main
-        style={{
-          maxWidth: 1040,
-          width: "100%",
-          margin: "0 auto",
-          padding: "36px 24px 64px",
-          flex: 1,
-          display: "flex",
-          flexDirection: "column",
-          gap: 36,
-        }}
-      >
+      <main>
         {authBanner && (
-          <div className="auth-alert" role="alert" data-testid="landing-auth-error">
-            {authBanner}
-          </div>
+          <div className="auth-alert" role="alert" data-testid="landing-auth-error">{authBanner}</div>
         )}
-
-        <section style={{ textAlign: "center", maxWidth: 720, margin: "0 auto" }}>
-          <h1 style={{ fontSize: 38, lineHeight: 1.15, letterSpacing: "-0.03em", margin: "0 0 14px" }}>
-            Your ledger stays on your machine. Your household stays in sync anywhere.
-          </h1>
-          <p style={{ fontSize: 16, color: "var(--text-muted)", lineHeight: 1.6, margin: "0 0 24px" }}>
-            Hearth Money is a privacy-first personal and household finance app. Keep your encrypted
-            SQLCipher vault and bank tokens on your own Mac or Windows computer—and access Spend
-            Pulse, keyboard-first triage, and Monarch migrations from any browser through our hosted
-            Cloudflare relay over TLS. The Cloudflare relay processes financial data in transit
-            until end-to-end encryption ships.
-          </p>
-          <div style={{ display: "flex", justifyContent: "center", gap: 12, flexWrap: "wrap" }}>
-            <a href="/api/v1/auth/google/start" className="btn btn-primary">
-              Continue with Google
-            </a>
-            <a href="#waitlist" className="btn">
-              Request Early Access
-            </a>
+        <div className="landscape">
+          <div className="landing-hero">
+            <div>
+              <span className="beta-label">Invite-only beta</span>
+              <h1>Money feels<br />better <em>at home.</em></h1>
+              <p>See what you own, what you owe, and where your money goes. Share a view with your household while your encrypted ledger stays on your computer.</p>
+              <a href="#waitlist" className="btn btn-primary">Request early access <span aria-hidden="true">↗</span></a>
+            </div>
+            <PortfolioPreview />
           </div>
+        </div>
+        <section className="benefits" aria-label="Features">
+          <article>
+            <Icon name="shield" size={26} />
+            <h2>Keep your ledger close</h2>
+            <p>Store your encrypted records on your Mac or PC. Browser access uses TLS. Our Cloudflare relay processes financial data in transit until end-to-end encryption ships. We store no financial rows at rest on our servers.</p>
+          </article>
+          <article>
+            <Icon name="pulse" size={26} />
+            <h2>Spot spending shifts</h2>
+            <p>Spend Pulse compares this month’s pace with past months. Open a category to see which purchases made the difference.</p>
+          </article>
+          <article>
+            <Icon name="accounts" size={26} />
+            <h2>Choose what to share</h2>
+            <p>Invite up to four household members. Keep individual accounts private and track shared expenses together.</p>
+          </article>
         </section>
-
-        <section
-          style={{
-            display: "grid",
-            gridTemplateColumns: "repeat(auto-fit, minmax(260px, 1fr))",
-            gap: 16,
-          }}
-        >
-          <div className="card" style={{ padding: 20 }}>
-            <h2 className="card-title" style={{ marginBottom: 8 }}>
-              Privacy Vault (BYOV)
-            </h2>
-            <p style={{ fontSize: 13, color: "var(--text-muted)", lineHeight: 1.55, margin: 0 }}>
-              Run the lightweight Rust <code>hearth-vault</code> agent on Mac or Windows with
-              AES-256 SQLCipher encryption and OS Keychain protection. Zero port-forwarding, and
-              zero financial rows stored at rest on our servers.
-            </p>
+        <section id="waitlist">
+          <div>
+            <span className="beta-label">Founding member beta</span>
+            <h2>Bring your history with you.</h2>
+            <p>Connect through SimpleFIN, move from Monarch Money, or import CSV, OFX, QFX, and QIF files.</p>
+            <p>Invited households get a 14-day trial without a credit card. You can always read your ledger and export JSON or CSV after the trial.</p>
+            <p>Early testers lock in founding member pricing when public billing opens.</p>
           </div>
-          <div className="card" style={{ padding: 20 }}>
-            <h2 className="card-title" style={{ marginBottom: 8 }}>
-              Spend Pulse, Not Guilt Budgets
-            </h2>
-            <p style={{ fontSize: 13, color: "var(--text-muted)", lineHeight: 1.55, margin: 0 }}>
-              Track pace-adjusted rolling variance (vs last month, 3-month avg, 6-month avg, or last
-              year), triage transactions at keyboard speed, and see every outbound request in an
-              audit log.
-            </p>
-          </div>
-          <div className="card" style={{ padding: 20 }}>
-            <h2 className="card-title" style={{ marginBottom: 8 }}>
-              Built for Households
-            </h2>
-            <p style={{ fontSize: 13, color: "var(--text-muted)", lineHeight: 1.55, margin: 0 }}>
-              Invite up to 4 household members with Shared and Private account visibility. Connect
-              SimpleFIN Bridge, import CSV/OFX/QFX/QIF, or migrate cleanly from Monarch Money.
-            </p>
-          </div>
-        </section>
-
-        <section
-          id="waitlist"
-          style={{
-            display: "grid",
-            gridTemplateColumns: "repeat(auto-fit, minmax(300px, 1fr))",
-            gap: 20,
-            alignItems: "start",
-          }}
-        >
-          <div className="card" style={{ padding: 24 }}>
-            <span className="badge badge-local" style={{ marginBottom: 10 }}>
-              Founding Member Beta
-            </span>
-            <h2 className="card-title" style={{ fontSize: 20, marginBottom: 8 }}>
-              Free during beta · 14-day trial
-            </h2>
-            <p style={{ fontSize: 13, color: "var(--text-muted)", lineHeight: 1.6, margin: "0 0 12px" }}>
-              Hearth Money is currently invite-only. Every invited household starts with a 14-day
-              free trial (no credit card required). If a trial ends without subscribing, your
-              ledger stays readable and full JSON/CSV exports remain unlocked forever.
-            </p>
-            <p style={{ fontSize: 12, color: "var(--text-muted)", margin: 0 }}>
-              Early testers lock in Founding Member pricing when public billing opens.
-            </p>
-          </div>
-
-          <div className="card" style={{ padding: 24 }}>
-            <h2 className="card-title" style={{ marginBottom: 12 }}>
-              Request Early Access
-            </h2>
+          <div className="card">
+            <h2 className="card-title">Request early access</h2>
             {submittedMsg && (
               <div
                 className="card"
@@ -273,20 +214,7 @@ export const LandingPage: React.FC<{ onNavigateLegal: (page: "privacy" | "terms"
         </section>
       </main>
 
-      <footer
-        style={{
-          borderTop: "1px solid var(--border)",
-          padding: "18px 24px",
-          fontSize: 12,
-          color: "var(--text-muted)",
-          display: "flex",
-          justifyContent: "space-between",
-          alignItems: "center",
-          maxWidth: 1040,
-          width: "100%",
-          margin: "0 auto",
-        }}
-      >
+      <footer>
         <span>© {new Date().getFullYear()} Hearth Money · hearthmoney.app</span>
         <div style={{ display: "flex", gap: 16 }}>
           <button
