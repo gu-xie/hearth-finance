@@ -403,6 +403,7 @@ export interface AiDiscoveryResult {
   privacy_scope: PrivacyScope;
   probed: string[];
   servers: DiscoveredAiServer[];
+  hint?: string;
 }
 
 export interface CheckAiProviderInput {

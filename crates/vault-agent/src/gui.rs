@@ -488,6 +488,35 @@ fn open_folder(path: &Path) {
     }
 }
 
+/// Triggers the native macOS Local Network privacy permission prompt and registers
+/// `Hearth Vault` under System Settings -> Privacy & Security -> Local Network by
+/// sending a minimal mDNS multicast query (`224.0.0.251:5353`).
+fn request_local_network_permission() {
+    #[cfg(target_os = "macos")]
+    {
+        if let Ok(sock) = std::net::UdpSocket::bind("0.0.0.0:0") {
+            let _ = sock.set_nonblocking(true);
+            // Minimal DNS-SD PTR query for `_services._dns-sd._udp.local.`
+            const MDNS_QUERY: &[u8] = &[
+                0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x09,
+                b'_', b's', b'e', b'r', b'v', b'i', b'c', b'e', b's', 0x07, b'_', b'd', b'n', b's',
+                b'-', b's', b'd', 0x04, b'_', b'u', b'd', b'p', 0x05, b'l', b'o', b'c', b'a', b'l',
+                0x00, 0x00, 0x0c, 0x00, 0x01,
+            ];
+            let _ = sock.send_to(MDNS_QUERY, "224.0.0.251:5353");
+        }
+    }
+}
+
+fn open_local_network_settings() {
+    #[cfg(target_os = "macos")]
+    {
+        let _ = Command::new("open")
+            .arg("x-apple.systempreferences:com.apple.preference.security?Privacy_LocalNetwork")
+            .spawn();
+    }
+}
+
 fn copy_to_clipboard(value: &str) -> Result<()> {
     #[cfg(target_os = "macos")]
     let mut cmd = Command::new("pbcopy");
@@ -1445,6 +1474,22 @@ pub fn run_gui(paths: VaultPaths, server_override: Option<String>) -> Result<()>
                     "open_data_folder" => {
                         let _ = app.paths.ensure_dir();
                         open_folder(&app.paths.root);
+                    }
+                    "request_local_network" => {
+                        request_local_network_permission();
+                        app.log(
+                            "system",
+                            "info",
+                            "Requested Local Network permission for LAN AI discovery",
+                        );
+                        app.push_event(&serde_json::json!({
+                            "type": "toast",
+                            "message": "Allow Hearth Vault in the macOS Local Network prompt (or System Settings)",
+                        }));
+                        app.push_state();
+                    }
+                    "open_local_network_settings" => {
+                        open_local_network_settings();
                     }
                     "toggle_tunnel" => {
                         toggle_tunnel(&mut app, &rt, &proxy);

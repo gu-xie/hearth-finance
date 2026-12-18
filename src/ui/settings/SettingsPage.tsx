@@ -1473,6 +1473,11 @@ export const SettingsPage: React.FC = () => {
                     ? `Found ${scanResult.servers.length} AI ${scanResult.servers.length === 1 ? "server" : "servers"} on ${scanResult.host}`
                     : `No AI servers responded on ${scanResult.host} (checked ${scanResult.probed.join(", ")})`}
                 </div>
+                {scanResult.hint && (
+                  <div className="auth-alert" role="status" style={{ marginTop: 8, marginBottom: 0 }}>
+                    {scanResult.hint}
+                  </div>
+                )}
                 {scanResult.servers.map((srv) => (
                   <div key={srv.base_url} className="ai-discovered-row">
                     <div className="ai-discovered-info">
