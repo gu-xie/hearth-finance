@@ -61,11 +61,13 @@ let forceDemoMode =
 
 export class ApiError extends Error {
   status: number;
+  code?: string;
 
-  constructor(status: number, message: string) {
+  constructor(status: number, message: string, code?: string) {
     super(message);
     this.name = "ApiError";
     this.status = status;
+    this.code = code;
   }
 }
 
@@ -77,38 +79,46 @@ export function setDemoAdapterMode(enabled: boolean): void {
   forceDemoMode = enabled;
 }
 
-async function parseErrorMessage(res: Response): Promise<string> {
+async function parseErrorBody(res: Response): Promise<{ message: string; code?: string }> {
   let message = `HTTP ${res.status}: ${res.statusText || "Request failed"}`;
   try {
     if (typeof res.text === "function") {
       const text = await res.text();
       if (text) {
         try {
-          const parsed = JSON.parse(text) as { error?: unknown; message?: unknown };
+          const parsed = JSON.parse(text) as { error?: unknown; message?: unknown; code?: unknown };
+          const code = typeof parsed?.code === "string" && parsed.code.trim() ? parsed.code : undefined;
           if (typeof parsed?.error === "string" && parsed.error.trim()) {
-            return parsed.error;
+            return { message: parsed.error, code };
           }
           if (typeof parsed?.message === "string" && parsed.message.trim()) {
-            return parsed.message;
+            return { message: parsed.message, code };
+          }
+          if (code) {
+            return { message, code };
           }
         } catch {
-          return text;
+          return { message: text };
         }
-        return text;
+        return { message: text };
       }
     } else if (typeof res.json === "function") {
-      const parsed = (await res.json()) as { error?: unknown; message?: unknown };
+      const parsed = (await res.json()) as { error?: unknown; message?: unknown; code?: unknown };
+      const code = typeof parsed?.code === "string" && parsed.code.trim() ? parsed.code : undefined;
       if (typeof parsed?.error === "string" && parsed.error.trim()) {
-        return parsed.error;
+        return { message: parsed.error, code };
       }
       if (typeof parsed?.message === "string" && parsed.message.trim()) {
-        return parsed.message;
+        return { message: parsed.message, code };
+      }
+      if (code) {
+        return { message, code };
       }
     }
   } catch {
     // Keep default status message
   }
-  return message;
+  return { message };
 }
 
 async function fetchJson<T>(path: string, init?: RequestInit): Promise<T> {
@@ -121,8 +131,8 @@ async function fetchJson<T>(path: string, init?: RequestInit): Promise<T> {
     ...init,
   });
   if (!res.ok) {
-    const message = await parseErrorMessage(res);
-    throw new ApiError(res.status, message);
+    const { message, code } = await parseErrorBody(res);
+    throw new ApiError(res.status, message, code);
   }
   if (res.status === 204) {
     return undefined as T;

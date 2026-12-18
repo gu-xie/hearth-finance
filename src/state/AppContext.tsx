@@ -277,6 +277,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode; initialRoute?: R
           setUsers([]);
           setUnreviewedCount(0);
           setSandboxStatus(null);
+        } else if (
+          err instanceof ApiError &&
+          (err.code === "vault_not_paired" || err.code === "vault_offline")
+        ) {
+          setUsers([]);
+          setUnreviewedCount(0);
+          setSandboxStatus(null);
         } else {
           pushToast(err instanceof Error ? err.message : "Failed to load household data");
         }

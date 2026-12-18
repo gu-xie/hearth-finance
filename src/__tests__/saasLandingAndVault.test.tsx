@@ -55,6 +55,12 @@ describe("SaaS Landing Page, Legal Pages & Vault Pairing", () => {
     fireEvent.click(screen.getByRole("button", { name: "3M" }));
     expect(screen.getByRole("img", { name: "Household Net Worth 3M trend chart" })).toBeInTheDocument();
 
+    // Step-by-step setup guide & platform switcher
+    expect(screen.getByText(/Up and running in five minutes/)).toBeInTheDocument();
+    expect(screen.getByText(/Hearth Vault\.app/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Windows (x64)" }));
+    expect(screen.getByText(/hearth-vault run --auto-update/)).toBeInTheDocument();
+
     fireEvent.click(screen.getByRole("button", { name: "Join Waitlist" }));
     await waitFor(() => {
       expect(screen.getByText(/You're on the waitlist!/)).toBeInTheDocument();
@@ -154,5 +160,57 @@ describe("SaaS Landing Page, Legal Pages & Vault Pairing", () => {
     await waitFor(() => {
       expect(screen.getByText("Home Mac Mini")).toBeInTheDocument();
     });
+  });
+
+  it("guides unpaired SaaS households from Dashboard to the Privacy Vault provisioning wizard", async () => {
+    setDemoAdapterMode(false);
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.endsWith("/auth/status")) {
+          return jsonResponse({
+            edition: "saas",
+            auth_mode: "google_oauth",
+            setup_required: false,
+            vault_locked: false,
+            demo_mode: false,
+            current_user: {
+              id: "u1",
+              email: "alex@example.com",
+              display_name: "Alex",
+              role: "admin",
+              platform_role: "user",
+              created_at: "2026-12-01T00:00:00Z",
+              updated_at: "2026-12-01T00:00:00Z",
+            },
+          });
+        }
+        if (url.endsWith("/vaults")) {
+          return jsonResponse({ connected: false, vaults: [] });
+        }
+        return jsonResponse(
+          { error: "No Privacy Vault is paired yet.", code: "vault_not_paired" },
+          503,
+        );
+      }),
+    );
+
+    render(<App />);
+
+    const card = await screen.findByTestId("vault-onboarding-card");
+    expect(card.textContent).toContain("Provision your Privacy Vault to get started");
+    expect(screen.queryByText(/Encrypted vault ready/)).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Set up Privacy Vault →" }));
+
+    expect(await screen.findByText(/Provision & Pair Your Privacy Vault/)).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: /Download Latest Release/ })).toHaveAttribute(
+      "href",
+      "https://github.com/gu-xie/hearth-money/releases/latest",
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "Windows (x64)" }));
+    expect(screen.getByText(/hearth-vault pair --server/)).toBeInTheDocument();
   });
 });
