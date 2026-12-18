@@ -9,7 +9,12 @@ import { createAuthRouter, requireSession } from "./routes/auth";
 import { createBillingRouter, createStripeWebhookRouter, type StripeFetch } from "./routes/billing";
 import { createCloudAiRouter, type UpstreamFetch } from "./routes/cloudAi";
 import { createHouseholdRouter } from "./routes/household";
-import { createPlaidRouter, createPlaidWebhookRouter, type PlaidFetch } from "./routes/plaid";
+import {
+  createPlaidRouter,
+  createPlaidWebhookRouter,
+  requireManagedPlaidEnabled,
+  type PlaidFetch,
+} from "./routes/plaid";
 import { createVaultProxyHandler, isVaultProxiedPath, type CloudVaultFetch } from "./routes/vaultProxy";
 import { createVaultsRouter, createVaultTunnelRouter } from "./routes/vaults";
 import { createWaitlistRouter } from "./routes/waitlist";
@@ -137,7 +142,7 @@ export function createApp(options: CreateAppOptions = {}) {
   app.use("/api/v1/cloud-ai/*", bindStore);
   app.use("/api/v1/billing/*", bindStore);
   app.use("/api/v1/webhooks/stripe", bindStore);
-  app.use("/api/v1/plaid/*", bindStore);
+  app.use("/api/v1/plaid/*", requireManagedPlaidEnabled, bindStore);
 
   app.route("/api/v1/auth", createAuthRouter(oauthClient));
   app.route("/api/v1/waitlist", createWaitlistRouter());
@@ -149,7 +154,7 @@ export function createApp(options: CreateAppOptions = {}) {
   app.route("/api/v1/billing", createBillingRouter(options.stripeFetch));
   app.route("/api/v1/webhooks/stripe", createStripeWebhookRouter());
   app.route("/api/v1/plaid", createPlaidRouter(options.plaidFetch));
-  app.route("/api/v1/webhooks/plaid", createPlaidWebhookRouter());
+  app.route("/api/v1/webhooks/plaid", createPlaidWebhookRouter(options.plaidFetch));
 
   // Proxy all financial/domain routes through Session -> Trial Gate -> VaultRelayDO.
   const onlyVaultProxied =

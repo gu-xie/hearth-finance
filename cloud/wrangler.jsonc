@@ -39,7 +39,8 @@
     "PUBLIC_URL": "https://hearthmoney.app",
     "EDITION": "saas",
     "DEFAULT_TRIAL_DAYS": "14",
-    "MAX_HOUSEHOLD_MEMBERS": "4"
+    "MAX_HOUSEHOLD_MEMBERS": "4",
+    "MANAGED_PLAID_ENABLED": "false"
   },
   "observability": {
     "enabled": true
@@ -65,7 +66,8 @@
         "PUBLIC_URL": "https://hearthmoney.app",
         "EDITION": "saas",
         "DEFAULT_TRIAL_DAYS": "14",
-        "MAX_HOUSEHOLD_MEMBERS": "4"
+        "MAX_HOUSEHOLD_MEMBERS": "4",
+        "MANAGED_PLAID_ENABLED": "false"
       }
       // "hyperdrive": [
       //   {
