@@ -1,6 +1,7 @@
 import React, { useMemo, useState } from "react";
 import { api, ApiError } from "../../contracts/api";
 import { HearthEmblem } from "../shared/HearthEmblem";
+import { ProductTour } from "./ProductTour";
 import { Icon } from "../shared/Icon";
 
 import { NetWorthChart, type NetWorthTimeframe } from "../shared/NetWorthChart";
@@ -18,7 +19,7 @@ function PortfolioPreview() {
   const [range, setRange] = useState<NetWorthTimeframe>("1Y");
   const last = sample[sample.length - 1];
   return (
-    <section className="portfolio" data-theme="dark" aria-label="Sample household">
+    <ProductTour>
       <div className="portfolio-row">
         <span>Household net worth</span>
         <div className="segmented" role="group" aria-label="Sample chart period">
@@ -30,13 +31,12 @@ function PortfolioPreview() {
         </div>
       </div>
       <strong className="hero-figure">{formatCents(last.net_worth_cents)}</strong>
-      <NetWorthChart points={sample} timeframe={range} height={210} />
+      <NetWorthChart key={range} points={sample} timeframe={range} height={178} />
       <div className="portfolio-row">
         <span>Assets <b>{formatCents(last.assets_cents)}</b></span>
         <span>Liabilities <b>{formatCents(last.liabilities_cents)}</b></span>
-        <small>Sample data</small>
       </div>
-    </section>
+    </ProductTour>
   );
 }
 
@@ -269,6 +269,12 @@ export const LandingPage: React.FC<{ onNavigateLegal: (page: "privacy" | "terms"
     <div className="landing" data-theme="light">
       <header>
         <div className="brand-lockup"><HearthEmblem size={34} /> Hearth Money</div>
+        <nav aria-label="Landing page">
+          <a href="#tour">Product tour</a>
+          <a href="#features">Features</a>
+          <a href="#how-it-works">Setup</a>
+          <a href="#waitlist">Join waitlist</a>
+        </nav>
         <a className="btn" href="/api/v1/auth/google/start">Continue with Google</a>
       </header>
       <main>
@@ -276,20 +282,36 @@ export const LandingPage: React.FC<{ onNavigateLegal: (page: "privacy" | "terms"
           <div className="auth-alert" role="alert" data-testid="landing-auth-error">{authBanner}</div>
         )}
         <div className="landscape">
+          <svg className="valley" viewBox="0 0 1440 280" preserveAspectRatio="none" aria-hidden="true">
+            <defs>
+              <path id="pine" d="M0 0l-10 24h5l-10 19h7l-12 21h40L8 43h7L5 24h5Z" />
+            </defs>
+            <circle cx="528" cy="150" r="74" fill="#ffbd66" />
+            <path fill="#f6c594" d="M0 132L170 88 340 146 435 119 582 160 825 68 1070 150 1440 15V280H0Z" />
+            <path fill="#a7bfa4" d="M0 58Q190 82 360 176T840 134T1440 104V280H0Z" />
+            <path fill="#599581" d="M0 212Q242 100 540 200T1120 153T1440 92V280H0Z" />
+            <path fill="#28675c" d="M0 124Q186 234 562 236T1110 214T1440 142V280H0Z" />
+            <g fill="#12483f">
+              {[10, 44, 73, 102, 142, 1250, 1282, 1330, 1370, 1410, 1440].map((x,i) => (
+                <use key={x} href="#pine" transform={`translate(${x} ${225 - (i % 3 + 2) * 35}) scale(${(i % 3 + 2) * .65})`} />
+              ))}
+              <path d="M0 182Q440 301 940 243T1440 166V280H0Z" />
+            </g>
+          </svg>
           <div className="landing-hero">
             <div>
               <span className="beta-label">Invite-only beta</span>
               <h1>Money feels<br />better <em>at home.</em></h1>
-              <p>See what you own, what you owe, and where your money goes. Share a view with your household while your encrypted ledger stays on your computer.</p>
+              <p>Track net worth, catch rising bills, and see where your household spends. Your encrypted ledger stays on your computer.</p>
               <div className="landing-hero-actions">
                 <a href="#waitlist" className="btn btn-primary">Request early access <span aria-hidden="true">↗</span></a>
-                <a href="#how-it-works" className="btn btn-ghost">How setup works</a>
+                <a href="#tour" className="btn btn-ghost">Explore the app ↓</a>
               </div>
             </div>
             <PortfolioPreview />
           </div>
         </div>
-        <section className="benefits" aria-label="Features">
+        <section id="features" className="benefits" aria-label="Features">
           <article>
             <Icon name="shield" size={26} />
             <h2>Keep your ledger close</h2>
