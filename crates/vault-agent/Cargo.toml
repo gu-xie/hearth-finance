@@ -9,6 +9,7 @@ description = "Hearth Money native Privacy Vault agent (SQLCipher + outbound Clo
 [features]
 default = []
 keychain = ["dep:keyring"]
+gui = ["dep:tao", "dep:tray-icon", "dep:image"]
 
 [dependencies]
 hearth-core.workspace = true
@@ -33,6 +34,11 @@ tracing.workspace = true
 tracing-subscriber.workspace = true
 url.workspace = true
 zeroize.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+tao = { version = "0.38", optional = true }
+tray-icon = { version = "0.27", optional = true }
+image = { version = "0.25", default-features = false, features = ["png"], optional = true }
 
 [dev-dependencies]
 tempfile.workspace = true

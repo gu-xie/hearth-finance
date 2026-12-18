@@ -89,6 +89,7 @@ fn write_secret_file(path: &Path, content: &str) -> Result<()> {
     Ok(())
 }
 
+#[derive(Debug, Clone)]
 pub struct VaultPaths {
     pub root: PathBuf,
     pub db_path: PathBuf,

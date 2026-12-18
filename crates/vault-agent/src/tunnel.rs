@@ -7,10 +7,27 @@ use axum::Router;
 use futures_util::{SinkExt, StreamExt};
 use hearth_server::state::SseEvent;
 use std::time::Duration;
-use tokio::sync::{broadcast, mpsc};
+use tokio::sync::{broadcast, mpsc, watch};
 use tokio_tungstenite::connect_async;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::Message;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TunnelState {
+    Stopped,
+    Connecting,
+    Connected,
+    Reconnecting {
+        retry_in_secs: u64,
+        error: Option<String>,
+    },
+}
+
+fn publish_state(tx: &Option<watch::Sender<TunnelState>>, state: TunnelState) {
+    if let Some(sender) = tx {
+        let _ = sender.send(state);
+    }
+}
 
 pub async fn run_tunnel_forever(
     tunnel_url: String,
@@ -19,33 +36,85 @@ pub async fn run_tunnel_forever(
     router: Router,
     events_tx: broadcast::Sender<SseEvent>,
 ) {
+    let (shutdown_tx, shutdown_rx) = watch::channel(false);
+    tokio::spawn(async move {
+        if tokio::signal::ctrl_c().await.is_ok() {
+            tracing::info!("received Ctrl+C, stopping Hearth Vault");
+            let _ = shutdown_tx.send(true);
+        }
+    });
+    run_tunnel_with_shutdown(
+        tunnel_url,
+        vault_token,
+        tunnel_auth_secret,
+        router,
+        events_tx,
+        None,
+        shutdown_rx,
+    )
+    .await;
+}
+
+pub async fn run_tunnel_with_shutdown(
+    tunnel_url: String,
+    vault_token: String,
+    tunnel_auth_secret: String,
+    router: Router,
+    events_tx: broadcast::Sender<SseEvent>,
+    status_tx: Option<watch::Sender<TunnelState>>,
+    mut shutdown_rx: watch::Receiver<bool>,
+) {
     let mut backoff_secs = 1u64;
     loop {
+        if *shutdown_rx.borrow() {
+            publish_state(&status_tx, TunnelState::Stopped);
+            return;
+        }
+
+        publish_state(&status_tx, TunnelState::Connecting);
         tracing::info!(url = %tunnel_url, "connecting to Hearth Money vault relay");
-        match run_single_connection(
+        let last_error = match run_single_connection(
             &tunnel_url,
             &vault_token,
             &tunnel_auth_secret,
             router.clone(),
             events_tx.subscribe(),
+            &status_tx,
+            &mut shutdown_rx,
         )
         .await
         {
             Ok(()) => {
+                if *shutdown_rx.borrow() {
+                    publish_state(&status_tx, TunnelState::Stopped);
+                    return;
+                }
                 tracing::info!("vault relay connection closed cleanly");
                 backoff_secs = 1;
+                None
             }
             Err(err) => {
-                tracing::warn!(error = %err, "vault relay disconnected");
+                let msg = err.to_string();
+                tracing::warn!(error = %msg, "vault relay disconnected");
+                Some(msg)
             }
-        }
+        };
 
+        publish_state(
+            &status_tx,
+            TunnelState::Reconnecting {
+                retry_in_secs: backoff_secs,
+                error: last_error,
+            },
+        );
         tracing::info!(retry_in_secs = backoff_secs, "reconnecting to vault relay");
         tokio::select! {
             _ = tokio::time::sleep(Duration::from_secs(backoff_secs)) => {}
-            _ = tokio::signal::ctrl_c() => {
-                tracing::info!("received Ctrl+C, stopping Hearth Vault");
-                return;
+            _ = shutdown_rx.changed() => {
+                if *shutdown_rx.borrow() {
+                    publish_state(&status_tx, TunnelState::Stopped);
+                    return;
+                }
             }
         }
         backoff_secs = (backoff_secs * 2).min(30);
@@ -58,6 +127,8 @@ async fn run_single_connection(
     tunnel_auth_secret: &str,
     router: Router,
     mut events_rx: broadcast::Receiver<SseEvent>,
+    status_tx: &Option<watch::Sender<TunnelState>>,
+    shutdown_rx: &mut watch::Receiver<bool>,
 ) -> Result<()> {
     let mut req = tunnel_url.into_client_request()?;
     req.headers_mut().insert(
@@ -65,8 +136,17 @@ async fn run_single_connection(
         http::HeaderValue::from_str(&format!("Bearer {vault_token}"))?,
     );
 
-    let (ws_stream, _resp) = connect_async(req).await?;
+    let (ws_stream, _resp) = tokio::select! {
+        res = connect_async(req) => res?,
+        _ = shutdown_rx.changed() => {
+            if *shutdown_rx.borrow() {
+                return Ok(());
+            }
+            return Ok(());
+        }
+    };
     tracing::info!("connected to Hearth Money vault relay");
+    publish_state(status_tx, TunnelState::Connected);
 
     let (mut ws_write, mut ws_read) = ws_stream.split();
     let (out_tx, mut out_rx) = mpsc::unbounded_channel::<Message>();
@@ -109,7 +189,21 @@ async fn run_single_connection(
         }
     });
 
-    while let Some(msg) = ws_read.next().await {
+    loop {
+        let next_msg = tokio::select! {
+            msg = ws_read.next() => msg,
+            _ = shutdown_rx.changed() => {
+                if *shutdown_rx.borrow() {
+                    break;
+                }
+                continue;
+            }
+        };
+
+        let Some(msg) = next_msg else {
+            break;
+        };
+
         match msg? {
             Message::Text(text) => {
                 if text.as_str() == "pong" {
