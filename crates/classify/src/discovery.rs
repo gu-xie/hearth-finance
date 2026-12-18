@@ -680,6 +680,14 @@ mod tests {
             models_url_for_endpoint("http://127.0.0.1:8787/v1/decide").unwrap(),
             "http://127.0.0.1:8787/v1/models"
         );
+        assert_eq!(
+            models_url_for_endpoint("https://api.typesafe.ai/v1/systemone").unwrap(),
+            "https://api.typesafe.ai/v1/models"
+        );
+        assert_eq!(
+            models_url_for_endpoint("https://api.us.typesafe.ai/v1/systemone").unwrap(),
+            "https://api.us.typesafe.ai/v1/models"
+        );
     }
 
     #[test]

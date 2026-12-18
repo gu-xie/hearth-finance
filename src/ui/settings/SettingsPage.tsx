@@ -59,12 +59,11 @@ const DECISION_PRESETS: DecisionPreset[] = [
     label: "Jev",
     mode: "jev",
     providerId: "jev-primary",
-    endpoint: "",
-    endpointPlaceholder: "https://api.example.com/v1/decide",
-    requiresEndpoint: true,
+    endpoint: "https://api.typesafe.ai/v1/systemone",
+    endpointPlaceholder: "https://api.typesafe.ai/v1/systemone",
     model: "jev-latest",
-    models: ["jev-latest", "jev-v1"],
-    keyHint: "Bearer API key",
+    models: ["jev-latest", "jev-preview", "jev-1.16.0"],
+    keyHint: "TypeSafe API key (Bearer)",
   },
   {
     id: "gemini-decision",
@@ -761,7 +760,7 @@ export const SettingsPage: React.FC<{ initialTab?: SettingsTab }> = ({ initialTa
   );
 
   const decisionEndpointPlaceholder =
-    decisionPresetObj?.endpointPlaceholder ?? "https://api.example.com/v1/decide";
+    decisionPresetObj?.endpointPlaceholder ?? "https://api.typesafe.ai/v1/systemone";
 
   const renderConnectivityResult = (res: AiConnectivityResult | null) => {
     if (!res) return null;
@@ -1139,11 +1138,15 @@ export const SettingsPage: React.FC<{ initialTab?: SettingsTab }> = ({ initialTa
                                 setDecisionCheck(null);
                               }}
                             />
-                            {!decisionEndpoint.trim() && (
+                            {!decisionEndpoint.trim() ? (
                               <span className="ai-model-status is-err">
                                 Paste your {decisionPresetObj?.label ?? "provider"} endpoint URL to fetch models and test connectivity.
                               </span>
-                            )}
+                            ) : decisionMode === "jev" ? (
+                              <span className="ai-model-status">
+                                US-only region: <code>https://api.us.typesafe.ai/v1/systemone</code>
+                              </span>
+                            ) : null}
                           </label>
                           <div className="grid-2">
                             <label className="ai-field">

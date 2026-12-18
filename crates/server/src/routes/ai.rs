@@ -12,7 +12,8 @@ use chrono::Utc;
 use hearth_classify::{
     build_decision_router, fetch_provider_models, parse_scan_target, probe_provider_models,
     scan_ai_servers, AiDiscoveryResult, ClassifyError, DbNetworkAuditSink, NetworkAuditSink,
-    DEFAULT_GEMINI_DECISIONS_ENDPOINT, DEFAULT_GEMINI_DECISION_MODEL,
+    DEFAULT_GEMINI_DECISIONS_ENDPOINT, DEFAULT_GEMINI_DECISION_MODEL, DEFAULT_JEV_ENDPOINT,
+    DEFAULT_JEV_MODEL,
 };
 use hearth_core::config::{DecisionConfig, DecisionEndpointConfig, DecisionRouterMode};
 use hearth_core::privacy::classify_url;
@@ -246,15 +247,15 @@ async fn update_ai_config(
                 .decision_mode
                 .or_else(|| existing.as_ref().map(|e| e.kind))
                 .unwrap_or(DecisionRouterMode::JevCompatible);
-            let default_endpoint = if resolved_kind == DecisionRouterMode::Gemini {
-                DEFAULT_GEMINI_DECISIONS_ENDPOINT
-            } else {
-                "http://127.0.0.1:8787/v1/decide"
+            let default_endpoint = match resolved_kind {
+                DecisionRouterMode::Gemini => DEFAULT_GEMINI_DECISIONS_ENDPOINT,
+                DecisionRouterMode::Jev => DEFAULT_JEV_ENDPOINT,
+                _ => "http://127.0.0.1:8787/v1/decide",
             };
-            let default_model = if resolved_kind == DecisionRouterMode::Gemini {
-                DEFAULT_GEMINI_DECISION_MODEL
-            } else {
-                "clef-finance-v1"
+            let default_model = match resolved_kind {
+                DecisionRouterMode::Gemini => DEFAULT_GEMINI_DECISION_MODEL,
+                DecisionRouterMode::Jev => DEFAULT_JEV_MODEL,
+                _ => "clef-finance-v1",
             };
             let resolved_endpoint = req
                 .decision_endpoint
@@ -265,27 +266,11 @@ async fn update_ai_config(
                 .or_else(|| {
                     existing
                         .as_ref()
+                        .filter(|e| e.kind == resolved_kind)
                         .map(|e| e.endpoint.trim().to_string())
                         .filter(|s| !s.is_empty())
                 })
                 .unwrap_or_else(|| default_endpoint.to_string());
-            if resolved_kind == DecisionRouterMode::Jev
-                && req
-                    .decision_endpoint
-                    .as_deref()
-                    .map(str::trim)
-                    .unwrap_or("")
-                    .is_empty()
-                && existing
-                    .as_ref()
-                    .filter(|e| e.kind == DecisionRouterMode::Jev)
-                    .map(|e| e.endpoint.trim().is_empty())
-                    .unwrap_or(true)
-            {
-                return Err(ApiError::bad_request(
-                    "Endpoint URL is required for the Jev decision provider",
-                ));
-            }
             cfg.ai.decision.primary = Some(DecisionEndpointConfig {
                 provider_id: req
                     .decision_provider_id

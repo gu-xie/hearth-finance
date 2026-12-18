@@ -1,25 +1,31 @@
-//! `JevProvider` supporting `jev` and `jev_compatible` endpoints
-//! (Clef, local Ollama decision proxy, llama.cpp decision server).
+//! `JevProvider` supporting TypeSafe AI's System One API (`jev`:
+//! `POST https://api.typesafe.ai/v1/systemone`) as well as generic
+//! `jev_compatible` endpoints (local Clef, custom `/v1/decide` servers).
 
 use crate::{
     build_no_redirect_client, enforce_outbound_policy, ClassifyError, DecisionProvider,
     NetworkAuditSink,
 };
 use async_trait::async_trait;
-use hearth_core::config::DecisionEndpointConfig;
+use hearth_core::config::{DecisionEndpointConfig, DecisionRouterMode};
 use hearth_core::privacy::{classify_url, RecordNetworkRequest};
-use hearth_core::types::{DecisionRequest, DecisionResponse, NetworkPurpose, PrivacyScope};
+use hearth_core::types::{
+    DecisionKind, DecisionRequest, DecisionResponse, NetworkPurpose, PrivacyScope,
+};
 use hearth_core::vault::SecretStore;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Instant;
 
+pub const DEFAULT_JEV_ENDPOINT: &str = "https://api.typesafe.ai/v1/systemone";
+pub const DEFAULT_JEV_MODEL: &str = "jev-latest";
+
 #[derive(Debug, Serialize)]
 struct JevWireRequest<'a> {
     model: &'a str,
     task: &'a str,
-    kind: hearth_core::types::DecisionKind,
+    kind: DecisionKind,
     prompt: &'a str,
     labels: &'a [String],
     context: &'a serde_json::Value,
@@ -31,6 +37,42 @@ struct JevWireResponse {
     confidence: f64,
     #[serde(default)]
     scores: BTreeMap<String, f64>,
+}
+
+#[derive(Debug, Serialize)]
+struct SystemOneRequest<'a> {
+    model: &'a str,
+    state: &'a str,
+    questions: BTreeMap<&'static str, SystemOneQuestion>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+enum SystemOneQuestion {
+    Noul {
+        instructions: String,
+    },
+    Choice {
+        instructions: String,
+        criteria: BTreeMap<String, String>,
+    },
+}
+
+#[derive(Debug, Deserialize)]
+struct SystemOneResponse {
+    answers: BTreeMap<String, SystemOneAnswer>,
+}
+
+#[derive(Debug, Deserialize)]
+struct SystemOneAnswer {
+    #[serde(default)]
+    choice: Option<String>,
+    #[serde(default)]
+    noul: Option<f64>,
+    #[serde(default)]
+    probabilities: BTreeMap<String, f64>,
+    #[serde(default)]
+    confidence: Option<f64>,
 }
 
 pub struct JevProvider {
@@ -103,16 +145,29 @@ impl DecisionProvider for JevProvider {
             self.audit.as_ref(),
         )?;
 
-        let wire_req = JevWireRequest {
-            model: &self.config.model,
-            task: &req.task,
-            kind: req.kind,
-            prompt: &req.prompt,
-            labels: &req.labels,
-            context: &req.context,
+        let use_system_one = self.config.kind == DecisionRouterMode::Jev
+            || self
+                .config
+                .endpoint
+                .trim_end_matches('/')
+                .ends_with("/systemone");
+
+        let body_bytes = if use_system_one {
+            let wire_req = build_system_one_payload(&self.config.model, req)?;
+            serde_json::to_vec(&wire_req)
+                .map_err(|e| ClassifyError::InvalidRequest(e.to_string()))?
+        } else {
+            let wire_req = JevWireRequest {
+                model: &self.config.model,
+                task: &req.task,
+                kind: req.kind,
+                prompt: &req.prompt,
+                labels: &req.labels,
+                context: &req.context,
+            };
+            serde_json::to_vec(&wire_req)
+                .map_err(|e| ClassifyError::InvalidRequest(e.to_string()))?
         };
-        let body_bytes = serde_json::to_vec(&wire_req)
-            .map_err(|e| ClassifyError::InvalidRequest(e.to_string()))?;
 
         let mut http_req = self
             .client
@@ -181,17 +236,23 @@ impl DecisionProvider for JevProvider {
             });
         }
 
-        let parsed: JevWireResponse = serde_json::from_slice(&resp_bytes)
-            .map_err(|e| ClassifyError::InvalidResponse(e.to_string()))?;
+        let (label, confidence, mut scores) = if use_system_one {
+            let parsed: SystemOneResponse = serde_json::from_slice(&resp_bytes)
+                .map_err(|e| ClassifyError::InvalidResponse(e.to_string()))?;
+            parse_system_one_answer(req, parsed)?
+        } else {
+            let parsed: JevWireResponse = serde_json::from_slice(&resp_bytes)
+                .map_err(|e| ClassifyError::InvalidResponse(e.to_string()))?;
+            (parsed.label, parsed.confidence.clamp(0.0, 1.0), parsed.scores)
+        };
 
-        let mut scores = parsed.scores;
         if scores.is_empty() {
-            scores.insert(parsed.label.clone(), parsed.confidence.clamp(0.0, 1.0));
+            scores.insert(label.clone(), confidence);
         }
 
         Ok(DecisionResponse {
-            label: parsed.label,
-            confidence: parsed.confidence.clamp(0.0, 1.0),
+            label,
+            confidence,
             scores,
             latency_ms: elapsed_ms,
             provider_id: self.config.provider_id.clone(),
@@ -243,6 +304,99 @@ impl DecisionProvider for JevProvider {
                 status: status.as_u16(),
                 body: "health check failed".to_string(),
             })
+        }
+    }
+}
+
+fn build_system_one_payload<'a>(
+    model: &'a str,
+    req: &'a DecisionRequest,
+) -> Result<SystemOneRequest<'a>, ClassifyError> {
+    let instructions = match req.task.as_str() {
+        "categorize_transaction" => {
+            "Choose the single best household finance category for this transaction.".to_string()
+        }
+        other => format!("Evaluate the state for task '{other}' and choose the best option."),
+    };
+    let mut questions = BTreeMap::new();
+    match req.kind {
+        DecisionKind::YesNo => {
+            questions.insert("result", SystemOneQuestion::Noul { instructions });
+        }
+        DecisionKind::Choice | DecisionKind::Score => {
+            if req.labels.len() < 2 {
+                return Err(ClassifyError::InvalidRequest(
+                    "Jev System One choice requires at least 2 labels".to_string(),
+                ));
+            }
+            let mut criteria = BTreeMap::new();
+            for label in &req.labels {
+                criteria.insert(label.clone(), format!("Matches category or label '{label}'."));
+            }
+            questions.insert(
+                "result",
+                SystemOneQuestion::Choice {
+                    instructions,
+                    criteria,
+                },
+            );
+        }
+    }
+    Ok(SystemOneRequest {
+        model,
+        state: &req.prompt,
+        questions,
+    })
+}
+
+fn parse_system_one_answer(
+    req: &DecisionRequest,
+    resp: SystemOneResponse,
+) -> Result<(String, f64, BTreeMap<String, f64>), ClassifyError> {
+    let answer = resp
+        .answers
+        .get("result")
+        .or_else(|| resp.answers.values().next())
+        .ok_or_else(|| ClassifyError::InvalidResponse("missing 'answers.result'".to_string()))?;
+
+    match req.kind {
+        DecisionKind::YesNo => {
+            let p_yes = answer.noul.unwrap_or(0.5).clamp(0.0, 1.0);
+            let p_no = (1.0 - p_yes).clamp(0.0, 1.0);
+            let yes_label = req.labels.first().cloned().unwrap_or_else(|| "yes".to_string());
+            let no_label = req.labels.get(1).cloned().unwrap_or_else(|| "no".to_string());
+            let mut scores = BTreeMap::new();
+            scores.insert(yes_label.clone(), p_yes);
+            scores.insert(no_label.clone(), p_no);
+            let (label, fallback_conf) = if p_yes >= 0.5 {
+                (yes_label, p_yes)
+            } else {
+                (no_label, p_no)
+            };
+            let confidence = answer.confidence.unwrap_or(fallback_conf).clamp(0.0, 1.0);
+            Ok((label, confidence, scores))
+        }
+        DecisionKind::Choice | DecisionKind::Score => {
+            let scores: BTreeMap<String, f64> = answer
+                .probabilities
+                .iter()
+                .map(|(k, v)| (k.clone(), v.clamp(0.0, 1.0)))
+                .collect();
+            let label = answer
+                .choice
+                .clone()
+                .or_else(|| {
+                    scores
+                        .iter()
+                        .max_by(|a, b| a.1.total_cmp(b.1))
+                        .map(|(k, _)| k.clone())
+                })
+                .ok_or_else(|| {
+                    ClassifyError::InvalidResponse("missing choice in Jev answer".to_string())
+                })?;
+            let top_prob = scores.get(&label).copied().unwrap_or(0.0);
+            let confidence = answer.confidence.unwrap_or(top_prob).clamp(0.0, 1.0);
+            Ok((label, confidence, scores))
         }
     }
 }
@@ -339,5 +493,84 @@ mod tests {
         let logs = NetworkLogger::list(guard.conn(), &NetworkLogFilter::default()).unwrap();
         assert_eq!(logs.len(), 2);
         assert!(logs.iter().all(|l| l.privacy_scope == PrivacyScope::OnThisHost));
+    }
+
+    #[tokio::test]
+    async fn jev_system_one_sends_real_wire_format_and_parses_choice_and_noul() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+
+        let server_task = tokio::spawn(async move {
+            // Request 1: choice
+            let (mut sock, _) = listener.accept().await.unwrap();
+            let mut buf = [0u8; 4096];
+            let n = sock.read(&mut buf).await.unwrap();
+            let req_str = String::from_utf8_lossy(&buf[..n]);
+            assert!(req_str.contains("POST /v1/systemone"), "got: {req_str}");
+            assert!(req_str.contains("\"state\""), "expected state field: {req_str}");
+            assert!(req_str.contains("\"criteria\""), "expected criteria field: {req_str}");
+            assert!(req_str.contains("\"type\":\"choice\""), "expected choice type: {req_str}");
+            let body = r#"{"model":"jev-latest","answers":{"result":{"type":"choice","choice":"Coffee & Cafes","confidence":0.91,"probabilities":{"Coffee & Cafes":0.93,"Dining":0.07}}}}"#;
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            sock.write_all(resp.as_bytes()).await.unwrap();
+
+            // Request 2: noul (yes/no)
+            let (mut sock2, _) = listener.accept().await.unwrap();
+            let n2 = sock2.read(&mut buf).await.unwrap();
+            let req_str2 = String::from_utf8_lossy(&buf[..n2]);
+            assert!(req_str2.contains("\"type\":\"noul\""), "expected noul type: {req_str2}");
+            let body2 = r#"{"model":"jev-latest","answers":{"result":{"type":"noul","noul":0.84}}}"#;
+            let resp2 = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body2.len(),
+                body2
+            );
+            sock2.write_all(resp2.as_bytes()).await.unwrap();
+        });
+
+        let secrets = Arc::new(InMemorySecretStore::new());
+        secrets.set("ai.decision.primary.api_key", "ts-key-123").unwrap();
+        let provider = JevProvider::new(
+            DecisionEndpointConfig {
+                provider_id: "jev-primary".to_string(),
+                kind: DecisionRouterMode::Jev,
+                endpoint: format!("http://{addr}/v1/systemone"),
+                model: DEFAULT_JEV_MODEL.to_string(),
+                secret_key_name: Some("ai.decision.primary.api_key".to_string()),
+            },
+            3000,
+            true,
+            Some(secrets),
+            None,
+        )
+        .unwrap();
+
+        let choice_req = DecisionRequest {
+            task: "categorize_transaction".to_string(),
+            kind: DecisionKind::Choice,
+            prompt: "Merchant: BLUE BOTTLE COFFEE".to_string(),
+            labels: vec!["Coffee & Cafes".to_string(), "Dining".to_string()],
+            context: serde_json::json!({}),
+        };
+        let choice_resp = provider.decide(&choice_req).await.unwrap();
+        assert_eq!(choice_resp.label, "Coffee & Cafes");
+        assert!((choice_resp.confidence - 0.91).abs() < 1e-6);
+
+        let noul_req = DecisionRequest {
+            task: "confirm_transfer".to_string(),
+            kind: DecisionKind::YesNo,
+            prompt: "ACH Transfer $500".to_string(),
+            labels: vec!["transfer".to_string(), "expense".to_string()],
+            context: serde_json::json!({}),
+        };
+        let noul_resp = provider.decide(&noul_req).await.unwrap();
+        assert_eq!(noul_resp.label, "transfer");
+        assert!((noul_resp.confidence - 0.84).abs() < 1e-6);
+
+        server_task.await.unwrap();
     }
 }

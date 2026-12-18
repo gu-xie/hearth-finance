@@ -346,8 +346,16 @@ describe("Issue #25 UX Polish: Triage, Spend Pulse, Rules, Recurring, Reports, I
     render(<App initialRoute="settings" />);
     await screen.findByTestId("external-cloud-policy-card");
 
-    // Picking Jev expands connection details and flags missing endpoint URL
+    // Picking Jev prefills the official TypeSafe System One endpoint and updates live privacy scope
     fireEvent.click(screen.getByRole("button", { name: "Jev" }));
+    expect(
+      screen.getAllByText(/Sends summary to api\.typesafe\.ai/i).length,
+    ).toBeGreaterThanOrEqual(1);
+    const epInput = screen.getByDisplayValue("https://api.typesafe.ai/v1/systemone");
+    expect(epInput).toBeInTheDocument();
+
+    // Clearing the endpoint auto-flags it as required
+    fireEvent.change(epInput, { target: { value: "" } });
     expect(screen.getByText("Endpoint required")).toBeInTheDocument();
     expect(screen.getByText("Endpoint URL required")).toBeInTheDocument();
 

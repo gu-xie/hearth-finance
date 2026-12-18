@@ -2437,6 +2437,9 @@ export const demoApi = {
 
   async listAiModels(input: { endpoint: string; role?: "decision" | "insights" }): Promise<string[]> {
     const ep = input.endpoint.toLowerCase();
+    if (ep.includes("typesafe.ai") || ep.endsWith("/systemone")) {
+      return ["jev-latest", "jev-preview", "jev-1.16.0"];
+    }
     if (ep.includes("generativelanguage.googleapis.com")) {
       return input.role === "decision"
         ? ["gemini-decision-2", "gemini-decision-1"]
