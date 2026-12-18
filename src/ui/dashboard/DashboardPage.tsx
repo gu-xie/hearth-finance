@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from "react";
-import { api } from "../../contracts/api";
+import { api, ApiError } from "../../contracts/api";
 import type {
   Account,
   AiStatus,
@@ -18,14 +18,18 @@ import { PrivacyBadge } from "../shared/PrivacyBadge";
 import { SankeyChart } from "../shared/SankeyChart";
 import { VariancePill } from "../shared/VariancePill";
 
+type VaultConnectionState = "ready" | "not_paired" | "offline";
+
 export const DashboardPage: React.FC = () => {
   const {
     refreshTick,
+    triggerRefresh,
     setRoute,
     simulateSync,
     unreviewedCount,
     pushToast,
     currentUser,
+    edition,
     demoMode,
     sandboxBusy,
     loadSampleData,
@@ -40,6 +44,8 @@ export const DashboardPage: React.FC = () => {
   const [cashFlow, setCashFlow] = useState<CashFlowReport | null>(null);
   const [recurring, setRecurring] = useState<RecurringSeries[]>([]);
   const [aiStatus, setAiStatus] = useState<AiStatus | null>(null);
+  const [vaultState, setVaultState] = useState<VaultConnectionState>("ready");
+  const [vaultMessage, setVaultMessage] = useState<string | null>(null);
   const [loaded, setLoaded] = useState(false);
 
   const [timeframe, setTimeframe] = useState<NetWorthTimeframe>("1Y");
@@ -67,9 +73,23 @@ export const DashboardPage: React.FC = () => {
         setCashFlow(cf);
         setRecurring(rec);
         setAiStatus(ai);
+        setVaultState("ready");
+        setVaultMessage(null);
         setLoaded(true);
       } catch (err) {
         if (!cancelled) {
+          if (err instanceof ApiError && err.code === "vault_not_paired") {
+            setVaultState("not_paired");
+            setVaultMessage(err.message);
+            setLoaded(true);
+            return;
+          }
+          if (err instanceof ApiError && (err.code === "vault_offline" || err.code === "vault_timeout")) {
+            setVaultState("offline");
+            setVaultMessage(err.message);
+            setLoaded(true);
+            return;
+          }
           setLoaded(true);
           pushToast(err instanceof Error ? err.message : "Failed to load dashboard data");
         }
@@ -104,7 +124,8 @@ export const DashboardPage: React.FC = () => {
     navigateToTransactions(query, "all");
   };
 
-  const isEmptyVault = loaded && accounts.length === 0;
+  const isVaultUnavailable = loaded && !demoMode && vaultState !== "ready";
+  const isEmptyVault = loaded && vaultState === "ready" && accounts.length === 0;
   const canSeedSample = demoMode || currentUser?.role === "admin";
 
   const needsAttention = connections.some(connection => connection.status !== "healthy");
@@ -395,13 +416,102 @@ export const DashboardPage: React.FC = () => {
 
   return (
     <div className="dashboard">
+      {/* SaaS Vault Provisioning / Reconnect Onboarding */}
+      {isVaultUnavailable && (
+        <section
+          className="onboarding-hero"
+          aria-label={vaultState === "not_paired" ? "Set up your Privacy Vault" : "Reconnect your Privacy Vault"}
+          data-testid="vault-onboarding-card"
+        >
+          <div style={{ display: "flex", alignItems: "flex-start", justifyContent: "space-between", gap: 12, flexWrap: "wrap" }}>
+            <div>
+              <span className="badge" style={{ marginBottom: 8 }}>
+                <Icon name="shield" size={11} />
+                {vaultState === "not_paired" ? "Step 2 of 4 · Provision Privacy Vault" : "Privacy Vault offline"}
+              </span>
+              <h2 className="card-title" style={{ fontSize: 18, marginTop: 4 }}>
+                {vaultState === "not_paired"
+                  ? "Provision your Privacy Vault to get started"
+                  : "Your Privacy Vault is currently offline"}
+              </h2>
+              <p style={{ margin: "6px 0 0", fontSize: 13, color: "var(--text-secondary)", maxWidth: 640, lineHeight: 1.55 }}>
+                {vaultState === "not_paired"
+                  ? "Hearth Money keeps your encrypted SQLCipher ledger on your own Mac or Windows computer. Install and pair Hearth Vault first, then connect banks or import your history."
+                  : (vaultMessage ?? "Start Hearth Vault on your computer to reconnect your encrypted ledger.")}
+              </p>
+            </div>
+            <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+              {vaultState === "offline" && (
+                <button type="button" className="btn btn-sm" onClick={triggerRefresh}>
+                  <Icon name="refresh" size={12} /> Retry Connection
+                </button>
+              )}
+              <button
+                type="button"
+                className="btn btn-sm btn-primary"
+                onClick={() => setRoute("vault")}
+              >
+                {vaultState === "not_paired" ? "Set up Privacy Vault →" : "Open Vault Setup →"}
+              </button>
+            </div>
+          </div>
+
+          <ol className="setup-checklist">
+            <li className="setup-checklist-item done">
+              <div className="setup-checklist-head">
+                <span className="vault-step-badge"><Icon name="check" size={11} /></span>
+                <span>Sign in</span>
+              </div>
+              <p className="setup-checklist-desc">
+                Signed in as {currentUser?.display_name ?? "household member"}.
+              </p>
+            </li>
+
+            <li className="setup-checklist-item active">
+              <div className="setup-checklist-head">
+                <span className="vault-step-badge">2</span>
+                <span>{vaultState === "not_paired" ? "Provision Vault" : "Start Vault"}</span>
+              </div>
+              <p className="setup-checklist-desc">
+                {vaultState === "not_paired"
+                  ? "Download Hearth Vault on macOS or Windows and confirm your 8-character pairing code."
+                  : "Open Hearth Vault from your macOS menu bar or run hearth-vault run on Windows."}
+              </p>
+            </li>
+
+            <li className="setup-checklist-item">
+              <div className="setup-checklist-head">
+                <span className="vault-step-badge">3</span>
+                <span>Add accounts</span>
+              </div>
+              <p className="setup-checklist-desc">
+                Connect SimpleFIN, Teller, or Plaid, import Monarch/CSV, or load sample data.
+              </p>
+            </li>
+
+            <li className="setup-checklist-item">
+              <div className="setup-checklist-head">
+                <span className="vault-step-badge">4</span>
+                <span>Review overview</span>
+              </div>
+              <p className="setup-checklist-desc">
+                Track net worth, cash flow, upcoming bills, and shared household spending.
+              </p>
+            </li>
+          </ol>
+        </section>
+      )}
+
       {/* Empty Vault Onboarding Hero (P0-5) */}
       {isEmptyVault && (
         <section className="onboarding-hero" aria-label="Welcome to Hearth Money">
           <div style={{ display: "flex", alignItems: "flex-start", justifyContent: "space-between", gap: 12, flexWrap: "wrap" }}>
             <div>
               <span className="badge badge-local" style={{ marginBottom: 8 }}>
-                <Icon name="shield" size={11} /> Encrypted vault ready
+                <Icon name="shield" size={11} />{" "}
+                {edition === "saas" && !demoMode
+                  ? "Step 3 of 4 · Privacy Vault online"
+                  : "Encrypted vault ready"}
               </span>
               <h2 className="card-title" style={{ fontSize: 18, marginTop: 4 }}>
                 Welcome to Hearth Money — Get Started
@@ -481,7 +591,7 @@ export const DashboardPage: React.FC = () => {
         </section>
       )}
 
-      {isEmptyVault ? (
+      {isVaultUnavailable ? null : isEmptyVault ? (
         <details className="dashboard-preview">
           <summary>Preview dashboard</summary>
           {panels}

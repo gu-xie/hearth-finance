@@ -1343,9 +1343,7 @@ button.mobile-menu-btn,
 
 /* Onboarding Hero Card */
 .onboarding-hero {
-  background:
-    radial-gradient(520px circle at 12% 0%, rgba(74, 222, 154, 0.09), transparent 58%),
-    var(--card-bg);
+  background: var(--card-bg);
   border: 1px solid var(--border-strong);
   border-radius: var(--radius-lg);
   box-shadow: var(--card-shadow);
@@ -1392,8 +1390,207 @@ button.mobile-menu-btn,
 }
 
 .onboarding-tile.featured {
-  border-color: rgba(74, 222, 154, 0.32);
-  background: linear-gradient(180deg, rgba(74, 222, 154, 0.08) 0%, var(--bg-canvas) 100%);
+  border-color: var(--border-strong);
+  background: var(--bg-surface);
+}
+
+/* Step-by-step Setup Checklist & Vault Provisioning Wizard */
+.setup-checklist {
+  list-style: none;
+  margin: 16px 0 0;
+  padding: 0;
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px;
+}
+
+@media (max-width: 1023px) {
+  .setup-checklist {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 600px) {
+  .setup-checklist {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+.setup-checklist-item {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 14px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-hairline);
+  background: var(--bg-canvas);
+}
+
+.setup-checklist-item.active {
+  border-color: var(--border-strong);
+  background: var(--bg-surface);
+}
+
+.setup-checklist-item.done {
+  opacity: 0.82;
+}
+
+.setup-checklist-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-weight: 600;
+  font-size: 13px;
+  color: var(--text-primary);
+}
+
+.setup-checklist-desc {
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--text-muted);
+  margin: 0;
+}
+
+.vault-wizard-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  flex-wrap: wrap;
+  gap: 14px;
+  margin-bottom: 18px;
+}
+
+.vault-wizard-subtitle {
+  margin: 6px 0 0;
+  font-size: 13px;
+  color: var(--text-muted);
+  max-width: 600px;
+  line-height: 1.55;
+}
+
+.vault-steps {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.vault-step {
+  display: flex;
+  align-items: flex-start;
+  gap: 14px;
+  padding: 16px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-hairline);
+  background: var(--bg-canvas);
+}
+
+.vault-step.active {
+  border-color: var(--border-strong);
+}
+
+.vault-step-badge {
+  width: 24px;
+  height: 24px;
+  border-radius: var(--radius-pill);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 600;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-strong);
+  color: var(--text-primary);
+}
+
+.vault-step.done .vault-step-badge,
+.setup-checklist-item.done .vault-step-badge {
+  background: var(--green-soft);
+  border-color: rgba(74, 222, 154, 0.4);
+  color: var(--green);
+}
+
+.vault-step.active .vault-step-badge,
+.setup-checklist-item.active .vault-step-badge {
+  background: var(--confirm-bg);
+  border-color: transparent;
+  color: var(--confirm-fg);
+}
+
+.vault-step-body {
+  flex: 1;
+  min-width: 0;
+}
+
+.vault-step-body h3 {
+  margin: 0 0 6px;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.vault-step-body p {
+  margin: 0 0 10px;
+  font-size: 13px;
+  line-height: 1.55;
+  color: var(--text-secondary);
+}
+
+.vault-step-body p:last-child {
+  margin-bottom: 0;
+}
+
+.vault-step-hint {
+  font-size: 12px !important;
+  color: var(--text-muted) !important;
+  margin-top: 8px !important;
+}
+
+.vault-step-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.vault-cmd {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 9px 12px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-surface);
+  border: 1px solid var(--border-strong);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  overflow-x: auto;
+}
+
+.vault-cmd code {
+  white-space: pre-wrap;
+  word-break: break-all;
+}
+
+.vault-offline-box {
+  padding: 14px;
+  border-radius: var(--radius-md);
+  background: var(--bg-canvas);
+  border: 1px solid rgba(240, 180, 76, 0.35);
+}
+
+.vault-replace-details {
+  padding: 16px 20px;
+}
+
+.vault-replace-details > summary {
+  cursor: pointer;
+  font-weight: 600;
+  font-size: 13px;
+  color: var(--text-secondary);
 }
 
 /* Interactive Chart Container & Frosted Tooltip */
@@ -1638,12 +1835,13 @@ button.mobile-menu-btn,
 .dashboard-row + .dashboard-row { border-top: 1px solid var(--border-hairline); padding-top: 16px; }
 .portfolio {
   color: var(--text-primary);
-  background: radial-gradient(ellipse at 100% 0, #205848, transparent 75%), #102e26;
-  --green: #9bf0bf;
-  --text-muted: #bed6cc;
-  --segmented-active-bg: #d5f6e4;
-  --segmented-active-fg: #113c2f;
-  --segmented-bg: #071e1866;
+  background: radial-gradient(ellipse at 100% 0%, rgba(74, 222, 154, 0.1), transparent 58%), #15181e;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  --green: #6ee7b7;
+  --text-muted: #9aa3b2;
+  --segmented-active-bg: #f3f4f6;
+  --segmented-active-fg: #15181e;
+  --segmented-bg: rgba(255, 255, 255, 0.08);
 }
 .portfolio .hero-figure {
   font-size: clamp(30px, 3vw, 46px);
@@ -1679,7 +1877,12 @@ button.mobile-menu-btn,
 .dashboard-preview { display: block; }
 .dashboard-preview summary { cursor: pointer; padding: 12px 0; color: var(--text-secondary); }
 .dashboard-preview .dashboard-panels { gap: 24px; }
-.auth-shell, [data-theme="light"] .auth-shell {
+.auth-shell {
+  background:
+    radial-gradient(640px circle at 50% 18%, rgba(255, 255, 255, 0.03), transparent 62%),
+    var(--bg-canvas);
+}
+[data-theme="light"] .auth-shell {
   background: url(/hills.svg) center bottom / 100% 38% no-repeat, var(--bg-canvas);
 }
 .auth-card .input, .auth-card .btn-primary { min-height: 42px; }

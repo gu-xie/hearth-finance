@@ -40,6 +40,162 @@ function PortfolioPreview() {
   );
 }
 
+const RELEASES_URL = "https://github.com/gu-xie/hearth-money/releases/latest";
+
+type VaultPlatform = "macos" | "windows";
+
+function detectPlatform(): VaultPlatform {
+  if (typeof navigator === "undefined") return "macos";
+  return /windows|win32|win64/i.test(navigator.userAgent) ? "windows" : "macos";
+}
+
+function SetupGuide() {
+  const [platform, setPlatform] = useState<VaultPlatform>(() => detectPlatform());
+  const [copied, setCopied] = useState(false);
+
+  const windowsCommands =
+    "hearth-vault pair --server https://hearthmoney.app\nhearth-vault run --auto-update";
+
+  const copyCommands = async () => {
+    try {
+      await navigator.clipboard.writeText(windowsCommands);
+      setCopied(true);
+      window.setTimeout(() => setCopied(false), 2000);
+    } catch {
+      // Clipboard may be unavailable in restricted contexts
+    }
+  };
+
+  return (
+    <section id="how-it-works" className="setup-guide" aria-label="How setup works">
+      <div className="setup-guide-header">
+        <div>
+          <span className="beta-label">Step-by-step setup</span>
+          <h2>Up and running in five minutes.</h2>
+          <p>
+            Your browser is the interface; Hearth Vault on your computer holds your encrypted
+            SQLCipher ledger. Follow these four steps to provision your household.
+          </p>
+        </div>
+        <div className="setup-platform-toggle" role="group" aria-label="Choose computer platform">
+          <button
+            type="button"
+            className={`segmented-btn ${platform === "macos" ? "active" : ""}`}
+            aria-pressed={platform === "macos"}
+            onClick={() => setPlatform("macos")}
+          >
+            macOS (Apple Silicon)
+          </button>
+          <button
+            type="button"
+            className={`segmented-btn ${platform === "windows" ? "active" : ""}`}
+            aria-pressed={platform === "windows"}
+            onClick={() => setPlatform("windows")}
+          >
+            Windows (x64)
+          </button>
+        </div>
+      </div>
+
+      <ol className="setup-steps">
+        <li className="setup-step">
+          <span className="setup-step-num" aria-hidden="true">01</span>
+          <h3>Sign in to your household</h3>
+          <p>
+            Once invited, click <strong>Continue with Google</strong> to create your household
+            space and start your 14-day beta trial.
+          </p>
+          <div className="setup-step-footer">
+            <a className="setup-link" href="/api/v1/auth/google/start">
+              Continue with Google →
+            </a>
+          </div>
+        </li>
+
+        <li className="setup-step setup-step-featured">
+          <span className="setup-step-num" aria-hidden="true">02</span>
+          <h3>Provision Hearth Vault</h3>
+          {platform === "macos" ? (
+            <>
+              <p>
+                Download the signed macOS disk image, drag <strong>Hearth Vault.app</strong> to
+                Applications, and open it from your menu bar.
+              </p>
+              <p className="setup-step-note">
+                Hearth Vault creates an encrypted local database and checks for signed updates
+                automatically.
+              </p>
+            </>
+          ) : (
+            <>
+              <p>
+                Download the Windows ZIP, extract it to a writable folder, and run these commands in
+                PowerShell or Terminal:
+              </p>
+              <div className="setup-code-block">
+                <pre>{windowsCommands}</pre>
+                <button
+                  type="button"
+                  className="btn btn-sm setup-copy-btn"
+                  onClick={() => void copyCommands()}
+                >
+                  {copied ? "Copied" : "Copy"}
+                </button>
+              </div>
+            </>
+          )}
+          <div className="setup-step-footer">
+            <a
+              className="setup-link"
+              href={RELEASES_URL}
+              target="_blank"
+              rel="noreferrer"
+            >
+              Download Hearth Vault ({platform === "macos" ? "macOS DMG" : "Windows ZIP"}) ↗
+            </a>
+          </div>
+        </li>
+
+        <li className="setup-step">
+          <span className="setup-step-num" aria-hidden="true">03</span>
+          <h3>Pair with a one-time code</h3>
+          {platform === "macos" ? (
+            <p>
+              Click the Hearth icon in your menu bar and choose <strong>Pair Vault…</strong>. It
+              copies your 8-character code and opens hearthmoney.app to confirm in one click.
+            </p>
+          ) : (
+            <p>
+              <code>hearth-vault pair</code> displays an 8-character code like{" "}
+              <code>ABCD-2345</code>. Confirm it on the Privacy Vault page to link your PC.
+            </p>
+          )}
+          <div className="setup-step-footer">
+            <span className="setup-step-meta">
+              Enable <strong>Launch at Login</strong> (macOS) or <code>--auto-update</code>{" "}
+              (Windows) to stay connected.
+            </span>
+          </div>
+        </li>
+
+        <li className="setup-step">
+          <span className="setup-step-num" aria-hidden="true">04</span>
+          <h3>Bring in your accounts</h3>
+          <p>
+            Connect read-only bank feeds (SimpleFIN, Teller, or Plaid), import Monarch Money or
+            CSV/OFX history, or explore with reversible 12-month sample data.
+          </p>
+          <div className="setup-step-footer">
+            <span className="setup-step-meta">
+              Invite up to 4 household members with per-account privacy controls.
+            </span>
+          </div>
+        </li>
+      </ol>
+    </section>
+  );
+}
+
 function readQueryParams(): { authError: string | null; email: string } {
   if (typeof window === "undefined") return { authError: null, email: "" };
   const params = new URLSearchParams(window.location.search);
@@ -125,7 +281,10 @@ export const LandingPage: React.FC<{ onNavigateLegal: (page: "privacy" | "terms"
               <span className="beta-label">Invite-only beta</span>
               <h1>Money feels<br />better <em>at home.</em></h1>
               <p>See what you own, what you owe, and where your money goes. Share a view with your household while your encrypted ledger stays on your computer.</p>
-              <a href="#waitlist" className="btn btn-primary">Request early access <span aria-hidden="true">↗</span></a>
+              <div className="landing-hero-actions">
+                <a href="#waitlist" className="btn btn-primary">Request early access <span aria-hidden="true">↗</span></a>
+                <a href="#how-it-works" className="btn btn-ghost">How setup works</a>
+              </div>
             </div>
             <PortfolioPreview />
           </div>
@@ -147,6 +306,7 @@ export const LandingPage: React.FC<{ onNavigateLegal: (page: "privacy" | "terms"
             <p>Invite up to four household members. Keep individual accounts private and track shared expenses together.</p>
           </article>
         </section>
+        <SetupGuide />
         <section id="waitlist">
           <div>
             <span className="beta-label">Founding member beta</span>
