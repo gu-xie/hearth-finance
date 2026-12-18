@@ -199,9 +199,10 @@ function sortFetchedModels(
   const ep = endpoint.toLowerCase();
   if (!ep.includes("generativelanguage.googleapis.com")) return models;
   if (role === "decision") {
-    const decisionFirst = models.filter((m) => m.includes("decision"));
+    const pinned = ["gemini-decision-2", "gemini-decision-1"];
+    const decisionFetched = models.filter((m) => m.includes("decision") && !pinned.includes(m));
     const rest = models.filter((m) => !m.includes("decision"));
-    return [...decisionFirst, ...rest];
+    return [...pinned, ...decisionFetched, ...rest];
   }
   const rank = (m: string) => {
     if (m.startsWith("gemini-3")) return 0;
