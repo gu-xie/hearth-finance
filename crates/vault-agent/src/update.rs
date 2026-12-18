@@ -10,6 +10,27 @@ const API: &str = "https://api.github.com/repos/gu-xie/hearth-money/releases/lat
 const BASE: &str = "https://github.com/gu-xie/hearth-money/releases/download";
 const LIMIT: usize = 128 * 1024 * 1024;
 
+pub fn current_version() -> &'static str {
+    CURRENT
+}
+
+/// Checks whether the current process is installed in a self-updatable layout
+/// (macOS `Hearth Vault.app` bundle or Windows `hearth-vault.exe`).
+pub fn can_self_update() -> Result<()> {
+    match (std::env::consts::OS, std::env::consts::ARCH) {
+        ("macos", "aarch64") | ("windows", "x86_64") => {}
+        _ => anyhow::bail!("automatic updates are not supported on this platform"),
+    }
+    if cfg!(target_os = "macos") {
+        let exe = std::env::current_exe()?;
+        ensure!(
+            exe.ends_with("Hearth Vault.app/Contents/MacOS/hearth-vault"),
+            "install Hearth Vault.app in Applications first"
+        );
+    }
+    Ok(())
+}
+
 #[derive(Debug, Deserialize)]
 pub struct Release {
     tag_name: String,

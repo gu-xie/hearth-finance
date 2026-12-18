@@ -7,10 +7,25 @@ import type {
   RouteId,
   SandboxStatus,
   User,
+  VaultListResponse,
 } from "../contracts/types";
 import { readPendingPairCode } from "../utils/pairing";
 
 export type VaultConnectionPhase = "idle" | "connecting" | "online" | "offline";
+
+export interface VaultUpdateProgress {
+  phase: "idle" | "requesting" | "updating" | "completed" | "error";
+  targetVersion: string | null;
+  message: string | null;
+  error: string | null;
+}
+
+const IDLE_VAULT_UPDATE: VaultUpdateProgress = {
+  phase: "idle",
+  targetVersion: null,
+  message: null,
+  error: null,
+};
 
 export interface ToastItem {
   id: string;
@@ -116,6 +131,10 @@ interface AppContextValue {
   vaultConnectionPhase: VaultConnectionPhase;
   connectingVaultName: string | null;
   beginVaultConnectionWatch: (deviceName?: string) => void;
+  vaultOverview: VaultListResponse | null;
+  refreshVaultOverview: () => Promise<VaultListResponse | null>;
+  vaultUpdateProgress: VaultUpdateProgress;
+  triggerVaultUpdate: (vaultId: string) => Promise<void>;
 }
 
 const AppContext = createContext<AppContextValue | null>(null);
@@ -156,8 +175,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode; initialRoute?: R
   const [transactionSearchSeed, setTransactionSearchSeed] = useState<TransactionSearchSeed | null>(null);
   const [vaultConnectionPhase, setVaultConnectionPhase] = useState<VaultConnectionPhase>("idle");
   const [connectingVaultName, setConnectingVaultName] = useState<string | null>(null);
+  const [vaultOverview, setVaultOverview] = useState<VaultListResponse | null>(null);
+  const [vaultUpdateProgress, setVaultUpdateProgress] =
+    useState<VaultUpdateProgress>(IDLE_VAULT_UPDATE);
   const seedNonceRef = useRef(0);
   const vaultWatchSeqRef = useRef(0);
+  const vaultUpdateWatchSeqRef = useRef(0);
 
   const setRoute = useCallback((next: RouteId) => {
     setRouteState(next);
@@ -273,6 +296,26 @@ export const AppProvider: React.FC<{ children: React.ReactNode; initialRoute?: R
         setRouteState("vault");
       }
 
+      if (
+        auth.edition === "saas" &&
+        !auth.demo_mode &&
+        auth.current_user &&
+        (auth.household?.storage_mode ?? "privacy_vault") === "privacy_vault"
+      ) {
+        api
+          .getVaults()
+          .then((res) => {
+            if (!cancelled && res && Array.isArray(res.vaults)) {
+              setVaultOverview(res);
+            }
+          })
+          .catch(() => {
+            // Silent background check; VaultPage handles explicit errors.
+          });
+      } else {
+        setVaultOverview(null);
+      }
+
       try {
         const [household, unreviewed, sbStatus] = await Promise.all([
           api.getHouseholdUsers(),
@@ -323,6 +366,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode; initialRoute?: R
         try {
           const res = await api.getVaults();
           if (vaultWatchSeqRef.current !== watchSeq) return;
+          if (res && Array.isArray(res.vaults)) {
+            setVaultOverview(res);
+          }
           const primary = res.vaults.find((v) => v.is_primary && !v.revoked_at);
           if (primary?.device_name) {
             setConnectingVaultName(primary.device_name);
@@ -358,9 +404,162 @@ export const AppProvider: React.FC<{ children: React.ReactNode; initialRoute?: R
     [pushToast, triggerRefresh],
   );
 
+  const refreshVaultOverview = useCallback(async (): Promise<VaultListResponse | null> => {
+    try {
+      const res = await api.getVaults();
+      if (res && Array.isArray(res.vaults)) {
+        setVaultOverview(res);
+        return res;
+      }
+      return null;
+    } catch {
+      return null;
+    }
+  }, []);
+
+  const triggerVaultUpdate = useCallback(
+    async (vaultId: string) => {
+      vaultUpdateWatchSeqRef.current += 1;
+      const seq = vaultUpdateWatchSeqRef.current;
+      setVaultUpdateProgress({
+        phase: "requesting",
+        targetVersion: vaultOverview?.latest_release?.version ?? null,
+        message: "Sending signed update request to Privacy Vault…",
+        error: null,
+      });
+
+      try {
+        const res = await api.triggerVaultUpdate(vaultId);
+        if (vaultUpdateWatchSeqRef.current !== seq) return;
+
+        if (!res.ok) {
+          const errMsg = res.error || "Failed to start remote vault update";
+          setVaultUpdateProgress({
+            phase: "error",
+            targetVersion: res.target_version ?? null,
+            message: null,
+            error: errMsg,
+          });
+          pushToast(errMsg);
+          return;
+        }
+
+        if (res.status === "up_to_date") {
+          setVaultUpdateProgress({
+            phase: "completed",
+            targetVersion: res.target_version ?? res.current_version ?? null,
+            message: res.message ?? "Hearth Vault is already up to date.",
+            error: null,
+          });
+          pushToast("Hearth Vault is already up to date");
+          await refreshVaultOverview();
+          return;
+        }
+
+        const targetVersion =
+          res.target_version ?? vaultOverview?.latest_release?.version ?? null;
+        setVaultUpdateProgress({
+          phase: "updating",
+          targetVersion,
+          message:
+            res.message ??
+            (targetVersion
+              ? `Updating Hearth Vault to v${targetVersion} — verifying signature and restarting…`
+              : "Updating Hearth Vault — verifying signature and restarting…"),
+          error: null,
+        });
+
+        let attempts = 0;
+        const maxAttempts = 45;
+        const pollUntilUpdated = async () => {
+          if (vaultUpdateWatchSeqRef.current !== seq) return;
+          attempts += 1;
+          try {
+            const latest = await api.getVaults();
+            if (vaultUpdateWatchSeqRef.current !== seq) return;
+            if (latest && Array.isArray(latest.vaults)) {
+              setVaultOverview(latest);
+              const primary = latest.vaults.find((v) => v.is_primary && !v.revoked_at);
+              const reachedTarget =
+                latest.connected &&
+                primary &&
+                ((targetVersion && primary.app_version === targetVersion) ||
+                  primary.is_outdated === false);
+              if (reachedTarget && primary) {
+                setVaultUpdateProgress({
+                  phase: "completed",
+                  targetVersion: primary.app_version || targetVersion,
+                  message: primary.app_version
+                    ? `Hearth Vault updated to v${primary.app_version} and reconnected.`
+                    : "Hearth Vault updated and reconnected.",
+                  error: null,
+                });
+                pushToast(
+                  primary.app_version
+                    ? `Hearth Vault updated to v${primary.app_version}`
+                    : "Hearth Vault updated",
+                );
+                triggerRefresh();
+                return;
+              }
+            }
+          } catch {
+            // Vault may briefly be offline during restart; keep polling.
+          }
+
+          if (vaultUpdateWatchSeqRef.current !== seq) return;
+          if (attempts >= maxAttempts) {
+            setVaultUpdateProgress({
+              phase: "error",
+              targetVersion,
+              message: null,
+              error:
+                "Timed out waiting for Hearth Vault to restart. Click Refresh to check its status.",
+            });
+            return;
+          }
+          window.setTimeout(() => {
+            void pollUntilUpdated();
+          }, 2000);
+        };
+
+        window.setTimeout(() => {
+          void pollUntilUpdated();
+        }, 2000);
+      } catch (err) {
+        if (vaultUpdateWatchSeqRef.current !== seq) return;
+        const errMsg = err instanceof Error ? err.message : "Failed to trigger vault update";
+        setVaultUpdateProgress({
+          phase: "error",
+          targetVersion: vaultOverview?.latest_release?.version ?? null,
+          message: null,
+          error: errMsg,
+        });
+        pushToast(errMsg);
+      }
+    },
+    [pushToast, refreshVaultOverview, triggerRefresh, vaultOverview?.latest_release?.version],
+  );
+
+  useEffect(() => {
+    if (
+      edition !== "saas" ||
+      demoMode ||
+      !currentUser ||
+      (cloudHousehold?.storage_mode ?? "privacy_vault") !== "privacy_vault"
+    ) {
+      return;
+    }
+    const timer = window.setInterval(() => {
+      void refreshVaultOverview();
+    }, 5 * 60 * 1000);
+    return () => window.clearInterval(timer);
+  }, [edition, demoMode, currentUser, cloudHousehold?.storage_mode, refreshVaultOverview]);
+
   useEffect(() => {
     return () => {
       vaultWatchSeqRef.current += 1;
+      vaultUpdateWatchSeqRef.current += 1;
     };
   }, []);
 
@@ -644,6 +843,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode; initialRoute?: R
         vaultConnectionPhase,
         connectingVaultName,
         beginVaultConnectionWatch,
+        vaultOverview,
+        refreshVaultOverview,
+        vaultUpdateProgress,
+        triggerVaultUpdate,
       }}
     >
       {children}

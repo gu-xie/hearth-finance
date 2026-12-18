@@ -48,9 +48,8 @@ const ActiveView: React.FC = () => {
     case "import":
       return <ImportPage />;
     case "settings":
-      return <SettingsPage />;
     case "vault":
-      return <SettingsPage initialTab="vault" />;
+      return <SettingsPage />;
     case "admin":
       return <AdminPage />;
   }

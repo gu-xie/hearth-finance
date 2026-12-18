@@ -2,6 +2,11 @@ import { Hono } from "hono";
 import { randomHex, sha256Hex } from "../crypto";
 import { generatePairingCode, normalizePairingCode } from "../tunnelProtocol";
 import type { VaultAuthContext, VaultOs } from "../types";
+import {
+  evaluateVaultUpdateStatus,
+  fetchLatestVaultRelease,
+  type ReleaseFetch,
+} from "../vaultRelease";
 import type { AppEnv } from "./auth";
 import { requireSession } from "./auth";
 
@@ -30,7 +35,7 @@ function parseVaultOs(raw: unknown): VaultOs {
   return "macos";
 }
 
-export function createVaultsRouter() {
+export function createVaultsRouter(releaseFetch?: ReleaseFetch) {
   const router = new Hono<AppEnv>();
 
   // Called by the unauthenticated Mac/Windows `hearth-vault` app to start browser pairing.
@@ -172,26 +177,137 @@ export function createVaultsRouter() {
 
   router.get("/", requireSession, async (c) => {
     const session = c.get("session")!;
-    const vaults = await c.get("store").listHouseholdVaults(session.household.id);
-    let connected = false;
-    if (c.env?.VAULT_RELAY) {
-      try {
-        const stub = c.env.VAULT_RELAY.get(c.env.VAULT_RELAY.idFromName(session.household.id));
-        const resp = await stub.fetch("https://vault-relay.internal/status");
-        if (resp.ok) {
-          const data = (await resp.json()) as { connected?: boolean };
-          connected = Boolean(data.connected);
+    const [vaults, relayStatus, latestRelease] = await Promise.all([
+      c.get("store").listHouseholdVaults(session.household.id),
+      (async (): Promise<{
+        connected: boolean;
+        app_version: string | null;
+        supports_remote_update: boolean;
+      }> => {
+        if (!c.env?.VAULT_RELAY) {
+          return { connected: false, app_version: null, supports_remote_update: false };
         }
-      } catch {
-        connected = false;
-      }
-    }
+        try {
+          const stub = c.env.VAULT_RELAY.get(
+            c.env.VAULT_RELAY.idFromName(session.household.id),
+          );
+          const resp = await stub.fetch("https://vault-relay.internal/status");
+          if (resp.ok) {
+            const data = (await resp.json()) as {
+              connected?: boolean;
+              app_version?: string | null;
+              supports_remote_update?: boolean;
+            };
+            return {
+              connected: Boolean(data.connected),
+              app_version:
+                typeof data.app_version === "string" && data.app_version.trim()
+                  ? data.app_version.trim()
+                  : null,
+              supports_remote_update: Boolean(data.supports_remote_update),
+            };
+          }
+        } catch {
+          // Ignore relay probe errors.
+        }
+        return { connected: false, app_version: null, supports_remote_update: false };
+      })(),
+      fetchLatestVaultRelease(c.env, releaseFetch),
+    ]);
+
     return c.json({
-      connected,
-      vaults: vaults.map((v) => ({
-        ...v,
-        connected: v.is_primary && !v.revoked_at ? connected : false,
-      })),
+      connected: relayStatus.connected,
+      latest_release: latestRelease,
+      vaults: vaults.map((v) => {
+        const isActivePrimary = v.is_primary && !v.revoked_at;
+        const isVaultConnected = isActivePrimary ? relayStatus.connected : false;
+        const effectiveVersion =
+          isVaultConnected && relayStatus.app_version ? relayStatus.app_version : v.app_version;
+        const { update_status, is_outdated } = evaluateVaultUpdateStatus(
+          effectiveVersion,
+          latestRelease?.version,
+        );
+        return {
+          ...v,
+          app_version: effectiveVersion,
+          connected: isVaultConnected,
+          update_status,
+          is_outdated,
+          supports_remote_update: isVaultConnected ? relayStatus.supports_remote_update : false,
+        };
+      }),
+    });
+  });
+
+  // Trigger a remote self-update on the household's currently connected primary vault.
+  // Security: the vault still verifies Ed25519 signature, codesign/Gatekeeper, and smoke test locally.
+  router.post("/:id/update", requireSession, async (c) => {
+    const session = c.get("session")!;
+    if (session.household_role !== "admin") {
+      return c.json({ error: "household admin privileges required to update a vault" }, 403);
+    }
+    const vaultId = c.req.param("id");
+    const primaryVault = await c.get("store").findPrimaryVault(session.household.id);
+    if (!primaryVault || primaryVault.id !== vaultId) {
+      return c.json({ error: "active primary vault not found" }, 404);
+    }
+    if (!c.env?.VAULT_RELAY) {
+      return c.json(
+        {
+          error: "Your Privacy Vault relay is temporarily unavailable.",
+          code: "vault_offline",
+        },
+        503,
+      );
+    }
+
+    const stub = c.env.VAULT_RELAY.get(c.env.VAULT_RELAY.idFromName(session.household.id));
+    let statusData: {
+      connected?: boolean;
+      app_version?: string | null;
+      supports_remote_update?: boolean;
+    } = {};
+    try {
+      const statusResp = await stub.fetch("https://vault-relay.internal/status");
+      if (statusResp.ok) {
+        statusData = (await statusResp.json()) as typeof statusData;
+      }
+    } catch {
+      statusData = { connected: false };
+    }
+
+    if (!statusData.connected) {
+      return c.json(
+        {
+          error: `Your Privacy Vault (${primaryVault.device_name}) is currently offline. Bring it online before triggering a remote update.`,
+          code: "vault_offline",
+        },
+        503,
+      );
+    }
+
+    if (!statusData.supports_remote_update) {
+      return c.json(
+        {
+          error:
+            "This Privacy Vault version does not support remote updates yet. Update it once from the Hearth Vault app or download the latest release.",
+          code: "remote_update_unsupported",
+        },
+        409,
+      );
+    }
+
+    const cmdResp = await stub.fetch(
+      new Request("https://vault-relay.internal/command", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ command: "trigger_update" }),
+      }),
+    );
+    const bodyText = await cmdResp.text();
+    return new Response(bodyText, {
+      status: cmdResp.status,
+      headers: { "content-type": "application/json; charset=utf-8" },
     });
   });
 
@@ -240,7 +356,9 @@ export function createVaultTunnelRouter() {
     if (!c.env?.VAULT_RELAY) {
       return c.json({ error: "VAULT_RELAY Durable Object is not bound" }, 503);
     }
-    await c.get("store").touchVaultLastSeen(auth.vault.id);
+    const vaultVersion =
+      c.req.header("x-hearth-vault-version")?.trim().slice(0, 32) || undefined;
+    await c.get("store").touchVaultLastSeen(auth.vault.id, vaultVersion);
     const stub = c.env.VAULT_RELAY.get(c.env.VAULT_RELAY.idFromName(auth.household.id));
     return stub.fetch(
       new Request("https://vault-relay.internal/tunnel/connect", {

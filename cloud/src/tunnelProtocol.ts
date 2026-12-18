@@ -33,8 +33,28 @@ export interface TunnelSseEventFrame {
   timestamp: string;
 }
 
-export type TunnelInboundFromVault = TunnelHttpResponseFrame | TunnelSseEventFrame;
-export type TunnelOutboundToVault = TunnelHttpRequestFrame;
+export interface TunnelVaultCommandFrame {
+  type: "vault_command";
+  request_id: string;
+  command: "trigger_update";
+}
+
+export interface TunnelVaultCommandResponseFrame {
+  type: "vault_command_response";
+  request_id: string;
+  ok: boolean;
+  status: string;
+  current_version: string;
+  target_version?: string;
+  message?: string;
+  error?: string;
+}
+
+export type TunnelInboundFromVault =
+  | TunnelHttpResponseFrame
+  | TunnelSseEventFrame
+  | TunnelVaultCommandResponseFrame;
+export type TunnelOutboundToVault = TunnelHttpRequestFrame | TunnelVaultCommandFrame;
 
 export function bytesToBase64(bytes: Uint8Array): string {
   if (bytes.byteLength === 0) return "";

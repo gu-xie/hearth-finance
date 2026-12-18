@@ -634,6 +634,16 @@ export interface DraftRuleResponse {
   host?: string;
 }
 
+export type VaultUpdateStatus = "up_to_date" | "outdated" | "unknown";
+
+export interface LatestVaultRelease {
+  version: string;
+  tag: string;
+  url: string;
+  notes: string;
+  published_at: string | null;
+}
+
 export interface CloudVaultInfo {
   id: string;
   household_id: string;
@@ -645,6 +655,25 @@ export interface CloudVaultInfo {
   revoked_at: string | null;
   created_at: string;
   connected?: boolean;
+  update_status?: VaultUpdateStatus;
+  is_outdated?: boolean;
+  supports_remote_update?: boolean;
+}
+
+export interface VaultListResponse {
+  connected: boolean;
+  latest_release?: LatestVaultRelease | null;
+  vaults: CloudVaultInfo[];
+}
+
+export interface TriggerVaultUpdateResponse {
+  ok: boolean;
+  status: string;
+  current_version?: string;
+  target_version?: string;
+  message?: string;
+  error?: string;
+  code?: string;
 }
 
 export type RouteId =

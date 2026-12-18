@@ -40,9 +40,11 @@ import type {
   Tag,
   Transaction,
   TransactionSplitInput,
+  TriggerVaultUpdateResponse,
   UpdateAiConfig,
   User,
   UserRole,
+  VaultListResponse,
 } from "./types";
 
 const API_BASE = "/api/v1";
@@ -616,8 +618,7 @@ export const api = {
       body: JSON.stringify({ comped }),
     }),
 
-  getVaults: (): Promise<{ connected: boolean; vaults: CloudVaultInfo[] }> =>
-    fetchJson<{ connected: boolean; vaults: CloudVaultInfo[] }>("/vaults"),
+  getVaults: (): Promise<VaultListResponse> => fetchJson<VaultListResponse>("/vaults"),
 
   confirmVaultPair: (input: { code: string; device_name?: string }) =>
     fetchJson<{ ok: boolean; vault: CloudVaultInfo }>("/vaults/pair/confirm", {
@@ -628,6 +629,11 @@ export const api = {
   revokeVault: (id: string): Promise<{ ok: boolean }> =>
     fetchJson<{ ok: boolean }>(`/vaults/${encodeURIComponent(id)}`, {
       method: "DELETE",
+    }),
+
+  triggerVaultUpdate: (id: string): Promise<TriggerVaultUpdateResponse> =>
+    fetchJson<TriggerVaultUpdateResponse>(`/vaults/${encodeURIComponent(id)}/update`, {
+      method: "POST",
     }),
 
   subscribeEvents: (

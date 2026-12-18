@@ -348,4 +348,211 @@ describe("Vault Pairing, Relay Proxy & Managed AI Proxy", () => {
     expect(over.status).toBe(429);
     expect(await over.json()).toMatchObject({ code: "ai_quota_exceeded" });
   });
+
+  it("tracks live vault version, flags outdated vaults, and dispatches admin remote updates", async () => {
+    const store = new InMemoryControlPlaneStore();
+    const { user: admin, household } = await store.createUserWithNewHousehold({
+      googleSub: "sub-ver-admin",
+      email: "admin@example.com",
+      displayName: "Admin",
+      avatarUrl: null,
+      platformRole: "user",
+      householdName: "Version Household",
+      maxMembers: 4,
+      trialDays: 14,
+      comped: false,
+    });
+    const { user: member } = await store.createUserInExistingHousehold({
+      googleSub: "sub-ver-member",
+      email: "member@example.com",
+      displayName: "Member",
+      avatarUrl: null,
+      householdId: household.id,
+      role: "member",
+    });
+    await store.createSession({
+      userId: admin.id,
+      activeHouseholdId: household.id,
+      tokenHash: await sha256Hex("sess-ver-admin"),
+      expiresAt: new Date(Date.now() + 86_400_000).toISOString(),
+    });
+    await store.createSession({
+      userId: member.id,
+      activeHouseholdId: household.id,
+      tokenHash: await sha256Hex("sess-ver-member"),
+      expiresAt: new Date(Date.now() + 86_400_000).toISOString(),
+    });
+
+    const codeHash = await sha256Hex("UPDT-2345");
+    const pollHash = await sha256Hex("poll-updt");
+    await store.createPairingCode({
+      codeHash,
+      tempSecretHash: pollHash,
+      deviceName: "Studio Mac",
+      os: "macos",
+      appVersion: "0.2.0",
+      expiresAt: new Date(Date.now() + 60_000).toISOString(),
+    });
+    const pairedVault = await store.confirmPairingCode({
+      codeHash,
+      householdId: household.id,
+      userId: admin.id,
+      nowIso: new Date().toISOString(),
+    });
+    const rawVaultToken = "vault-token-version-test";
+    await store.pollAndConsumePairingCode({
+      tempSecretHash: pollHash,
+      newTokenHash: await sha256Hex(rawVaultToken),
+      nowIso: new Date().toISOString(),
+    });
+
+    let relayConnected = true;
+    let relayVersion: string | null = "0.3.1";
+    let relaySupportsRemoteUpdate = true;
+    let lastCommandBody: unknown = null;
+
+    const relay = makeFakeRelayNamespace(async (req) => {
+      const url = new URL(req.url);
+      if (url.pathname === "/tunnel/connect") {
+        return new Response("ok", { status: 200 });
+      }
+      if (url.pathname === "/status") {
+        return Response.json({
+          connected: relayConnected,
+          vault_sockets: relayConnected ? 1 : 0,
+          sse_clients: 0,
+          service: "VaultRelayDO",
+          app_version: relayVersion,
+          supports_remote_update: relaySupportsRemoteUpdate,
+        });
+      }
+      if (url.pathname === "/command") {
+        lastCommandBody = await req.json();
+        return Response.json({
+          type: "vault_command_response",
+          request_id: "cmd-1",
+          ok: true,
+          status: "updating",
+          current_version: "0.3.1",
+          target_version: "0.4.0",
+          message: "Downloading and installing update...",
+        });
+      }
+      return Response.json({ error: "not found" }, { status: 404 });
+    });
+
+    const app = createApp({
+      store,
+      releaseFetch: async () =>
+        Response.json({
+          tag_name: "v0.4.0",
+          html_url: "https://github.com/gu-xie/hearth-money/releases/tag/v0.4.0",
+          body: "Improved remote updates",
+          draft: false,
+          prerelease: false,
+          published_at: "2026-12-18T00:00:00Z",
+        }),
+    });
+    const env = makeEnv({ VAULT_RELAY: relay });
+
+    // 1. Tunnel connect updates persisted app_version in store from 0.2.0 -> 0.3.1
+    const tunnelRes = await app.request(
+      "https://hearthmoney.app/api/v1/vault-tunnel",
+      {
+        method: "GET",
+        headers: {
+          authorization: `Bearer ${rawVaultToken}`,
+          "x-hearth-vault-version": "0.3.1",
+          "x-hearth-vault-capabilities": "remote_update",
+        },
+      },
+      env,
+    );
+    expect(tunnelRes.status).toBe(200);
+    const updatedPrimary = await store.findPrimaryVault(household.id);
+    expect(updatedPrimary?.app_version).toBe("0.3.1");
+
+    const adminHeaders = {
+      host: "hearthmoney.app",
+      origin: "https://hearthmoney.app",
+      cookie: `${SESSION_COOKIE_NAME}=sess-ver-admin`,
+    };
+
+    // 2. GET /api/v1/vaults reports live version, latest_release, is_outdated, and supports_remote_update
+    const listRes = await app.request(
+      "https://hearthmoney.app/api/v1/vaults",
+      { method: "GET", headers: adminHeaders },
+      env,
+    );
+    expect(listRes.status).toBe(200);
+    const listBody = (await listRes.json()) as {
+      connected: boolean;
+      latest_release: { version: string; tag: string };
+      vaults: Array<{
+        id: string;
+        app_version: string;
+        is_outdated: boolean;
+        update_status: string;
+        supports_remote_update: boolean;
+      }>;
+    };
+    expect(listBody.connected).toBe(true);
+    expect(listBody.latest_release).toMatchObject({ version: "0.4.0", tag: "v0.4.0" });
+    expect(listBody.vaults[0]).toMatchObject({
+      id: pairedVault!.id,
+      app_version: "0.3.1",
+      is_outdated: true,
+      update_status: "outdated",
+      supports_remote_update: true,
+    });
+
+    // 3. Non-admin cannot trigger remote update (403)
+    const memberRes = await app.request(
+      `https://hearthmoney.app/api/v1/vaults/${pairedVault!.id}/update`,
+      {
+        method: "POST",
+        headers: {
+          host: "hearthmoney.app",
+          origin: "https://hearthmoney.app",
+          cookie: `${SESSION_COOKIE_NAME}=sess-ver-member`,
+        },
+      },
+      env,
+    );
+    expect(memberRes.status).toBe(403);
+
+    // 4. Admin triggers remote update -> relayed to VaultRelayDO /command
+    const updateRes = await app.request(
+      `https://hearthmoney.app/api/v1/vaults/${pairedVault!.id}/update`,
+      { method: "POST", headers: adminHeaders },
+      env,
+    );
+    expect(updateRes.status).toBe(200);
+    expect(lastCommandBody).toEqual({ command: "trigger_update" });
+    expect(await updateRes.json()).toMatchObject({
+      ok: true,
+      status: "updating",
+      target_version: "0.4.0",
+    });
+
+    // 5. Vault without remote_update capability returns 409 remote_update_unsupported
+    relaySupportsRemoteUpdate = false;
+    const unsupportedRes = await app.request(
+      `https://hearthmoney.app/api/v1/vaults/${pairedVault!.id}/update`,
+      { method: "POST", headers: adminHeaders },
+      env,
+    );
+    expect(unsupportedRes.status).toBe(409);
+    expect(await unsupportedRes.json()).toMatchObject({ code: "remote_update_unsupported" });
+
+    // 6. Offline vault returns 503 vault_offline
+    relayConnected = false;
+    const offlineRes = await app.request(
+      `https://hearthmoney.app/api/v1/vaults/${pairedVault!.id}/update`,
+      { method: "POST", headers: adminHeaders },
+      env,
+    );
+    expect(offlineRes.status).toBe(503);
+    expect(await offlineRes.json()).toMatchObject({ code: "vault_offline" });
+  });
 });

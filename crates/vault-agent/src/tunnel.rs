@@ -1,16 +1,199 @@
 //! Persistent outbound TLS WebSocket tunnel client connecting to `VaultRelayDO`.
 
 use crate::dispatch::dispatch_tunnel_request;
-use crate::protocol::{TunnelHttpRequestFrame, TunnelSseEventFrame};
+use crate::protocol::{
+    TunnelHttpRequestFrame, TunnelSseEventFrame, TunnelVaultCommandFrame,
+    TunnelVaultCommandResponseFrame,
+};
 use anyhow::Result;
 use axum::Router;
+use chrono::Utc;
 use futures_util::{SinkExt, StreamExt};
 use hearth_server::state::SseEvent;
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::{broadcast, mpsc, watch};
 use tokio_tungstenite::connect_async;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::Message;
+
+pub type RemoteCommandHandler = Arc<
+    dyn Fn(
+            TunnelVaultCommandFrame,
+        ) -> Pin<Box<dyn Future<Output = TunnelVaultCommandResponseFrame> + Send>>
+        + Send
+        + Sync,
+>;
+
+fn emit_update_sse(
+    events_tx: &broadcast::Sender<SseEvent>,
+    status: &str,
+    target_version: Option<&str>,
+    error: Option<&str>,
+) {
+    let _ = events_tx.send(SseEvent {
+        event: "vault_update_status".to_string(),
+        data: serde_json::json!({
+            "status": status,
+            "current_version": crate::update::current_version(),
+            "target_version": target_version,
+            "error": error,
+        }),
+        timestamp: Utc::now().to_rfc3339(),
+    });
+}
+
+pub type UpdateStartedCallback = Arc<dyn Fn(String) + Send + Sync>;
+pub type UpdateFinishedCallback = Arc<dyn Fn(std::result::Result<(), String>) + Send + Sync>;
+
+/// Builds the default handler for cloud-initiated `vault_command` frames (such as `trigger_update`).
+/// Always verifies and installs updates using the agent's own pinned Ed25519 key and GitHub release check.
+pub fn build_remote_command_handler(
+    events_tx: broadcast::Sender<SseEvent>,
+    on_update_started: Option<UpdateStartedCallback>,
+    on_update_finished: Option<UpdateFinishedCallback>,
+) -> RemoteCommandHandler {
+    let updating = Arc::new(AtomicBool::new(false));
+    Arc::new(move |frame: TunnelVaultCommandFrame| {
+        let events_tx = events_tx.clone();
+        let updating = updating.clone();
+        let on_started = on_update_started.clone();
+        let on_finished = on_update_finished.clone();
+        Box::pin(async move {
+            let current_version = crate::update::current_version().to_string();
+            if frame.command != "trigger_update" {
+                return TunnelVaultCommandResponseFrame {
+                    kind: "vault_command_response".to_string(),
+                    request_id: frame.request_id,
+                    ok: false,
+                    status: "unknown_command".to_string(),
+                    current_version,
+                    target_version: None,
+                    message: None,
+                    error: Some(format!("Unknown vault command: {}", frame.command)),
+                };
+            }
+
+            if updating.load(Ordering::SeqCst) {
+                return TunnelVaultCommandResponseFrame {
+                    kind: "vault_command_response".to_string(),
+                    request_id: frame.request_id,
+                    ok: true,
+                    status: "already_updating".to_string(),
+                    current_version,
+                    target_version: None,
+                    message: Some("An update is already in progress.".to_string()),
+                    error: None,
+                };
+            }
+
+            if let Err(err) = crate::update::can_self_update() {
+                return TunnelVaultCommandResponseFrame {
+                    kind: "vault_command_response".to_string(),
+                    request_id: frame.request_id,
+                    ok: false,
+                    status: "unsupported".to_string(),
+                    current_version,
+                    target_version: None,
+                    message: None,
+                    error: Some(err.to_string()),
+                };
+            }
+
+            let release = match crate::update::check().await {
+                Ok(r) => r,
+                Err(err) => {
+                    return TunnelVaultCommandResponseFrame {
+                        kind: "vault_command_response".to_string(),
+                        request_id: frame.request_id,
+                        ok: false,
+                        status: "error".to_string(),
+                        current_version,
+                        target_version: None,
+                        message: None,
+                        error: Some(format!("Failed to check for updates: {err}")),
+                    };
+                }
+            };
+
+            let target_version = release.tag().trim_start_matches('v').to_string();
+            if !release.newer().unwrap_or(false) {
+                return TunnelVaultCommandResponseFrame {
+                    kind: "vault_command_response".to_string(),
+                    request_id: frame.request_id,
+                    ok: true,
+                    status: "up_to_date".to_string(),
+                    current_version,
+                    target_version: Some(target_version),
+                    message: Some("Hearth Vault is already up to date.".to_string()),
+                    error: None,
+                };
+            }
+
+            if updating
+                .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+                .is_err()
+            {
+                return TunnelVaultCommandResponseFrame {
+                    kind: "vault_command_response".to_string(),
+                    request_id: frame.request_id,
+                    ok: true,
+                    status: "already_updating".to_string(),
+                    current_version,
+                    target_version: Some(target_version),
+                    message: Some("An update is already in progress.".to_string()),
+                    error: None,
+                };
+            }
+
+            emit_update_sse(&events_tx, "installing", Some(&target_version), None);
+            if let Some(cb) = &on_started {
+                cb(release.tag().to_string());
+            }
+
+            let target_for_task = target_version.clone();
+            tokio::spawn(async move {
+                tracing::info!(target = %release.tag(), "starting remote-triggered vault update");
+                match release.install(true).await {
+                    Ok(()) => {
+                        tracing::info!(target = %release.tag(), "remote update installed; restarting vault");
+                        emit_update_sse(&events_tx, "restarting", Some(&target_for_task), None);
+                        tokio::time::sleep(Duration::from_millis(250)).await;
+                        if let Some(cb) = on_finished {
+                            cb(Ok(()));
+                        }
+                    }
+                    Err(err) => {
+                        let msg = err.to_string();
+                        tracing::warn!(error = %msg, "remote-triggered vault update failed");
+                        updating.store(false, Ordering::SeqCst);
+                        emit_update_sse(&events_tx, "failed", Some(&target_for_task), Some(&msg));
+                        if let Some(cb) = on_finished {
+                            cb(Err(msg));
+                        }
+                    }
+                }
+            });
+
+            TunnelVaultCommandResponseFrame {
+                kind: "vault_command_response".to_string(),
+                request_id: frame.request_id,
+                ok: true,
+                status: "updating".to_string(),
+                current_version,
+                target_version: Some(target_version),
+                message: Some(
+                    "Downloading, verifying signature, and installing Hearth Vault update…"
+                        .to_string(),
+                ),
+                error: None,
+            }
+        })
+    })
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TunnelState {
@@ -37,12 +220,23 @@ pub async fn run_tunnel_forever(
     events_tx: broadcast::Sender<SseEvent>,
 ) {
     let (shutdown_tx, shutdown_rx) = watch::channel(false);
+    let ctrl_c_shutdown = shutdown_tx.clone();
     tokio::spawn(async move {
         if tokio::signal::ctrl_c().await.is_ok() {
             tracing::info!("received Ctrl+C, stopping Hearth Vault");
-            let _ = shutdown_tx.send(true);
+            let _ = ctrl_c_shutdown.send(true);
         }
     });
+    let update_shutdown = shutdown_tx.clone();
+    let cmd_handler = build_remote_command_handler(
+        events_tx.clone(),
+        None,
+        Some(Arc::new(move |res| {
+            if res.is_ok() {
+                let _ = update_shutdown.send(true);
+            }
+        })),
+    );
     run_tunnel_with_shutdown(
         tunnel_url,
         vault_token,
@@ -51,10 +245,12 @@ pub async fn run_tunnel_forever(
         events_tx,
         None,
         shutdown_rx,
+        Some(cmd_handler),
     )
     .await;
 }
 
+#[allow(clippy::too_many_arguments)]
 pub async fn run_tunnel_with_shutdown(
     tunnel_url: String,
     vault_token: String,
@@ -63,6 +259,7 @@ pub async fn run_tunnel_with_shutdown(
     events_tx: broadcast::Sender<SseEvent>,
     status_tx: Option<watch::Sender<TunnelState>>,
     mut shutdown_rx: watch::Receiver<bool>,
+    remote_cmd_handler: Option<RemoteCommandHandler>,
 ) {
     let mut backoff_secs = 1u64;
     loop {
@@ -81,6 +278,7 @@ pub async fn run_tunnel_with_shutdown(
             events_tx.subscribe(),
             &status_tx,
             &mut shutdown_rx,
+            remote_cmd_handler.clone(),
         )
         .await
         {
@@ -121,6 +319,7 @@ pub async fn run_tunnel_with_shutdown(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn run_single_connection(
     tunnel_url: &str,
     vault_token: &str,
@@ -129,12 +328,31 @@ async fn run_single_connection(
     mut events_rx: broadcast::Receiver<SseEvent>,
     status_tx: &Option<watch::Sender<TunnelState>>,
     shutdown_rx: &mut watch::Receiver<bool>,
+    remote_cmd_handler: Option<RemoteCommandHandler>,
 ) -> Result<()> {
     let mut req = tunnel_url.into_client_request()?;
     req.headers_mut().insert(
         http::header::AUTHORIZATION,
         http::HeaderValue::from_str(&format!("Bearer {vault_token}"))?,
     );
+    req.headers_mut().insert(
+        http::header::HeaderName::from_static("x-hearth-vault-version"),
+        http::HeaderValue::from_str(crate::update::current_version())?,
+    );
+    req.headers_mut().insert(
+        http::header::HeaderName::from_static("x-hearth-vault-os"),
+        http::HeaderValue::from_static(std::env::consts::OS),
+    );
+    req.headers_mut().insert(
+        http::header::HeaderName::from_static("x-hearth-vault-arch"),
+        http::HeaderValue::from_static(std::env::consts::ARCH),
+    );
+    if remote_cmd_handler.is_some() {
+        req.headers_mut().insert(
+            http::header::HeaderName::from_static("x-hearth-vault-capabilities"),
+            http::HeaderValue::from_static("remote_update"),
+        );
+    }
 
     let (ws_stream, _resp) = tokio::select! {
         res = connect_async(req) => res?,
@@ -209,21 +427,55 @@ async fn run_single_connection(
                 if text.as_str() == "pong" {
                     continue;
                 }
-                match serde_json::from_str::<TunnelHttpRequestFrame>(&text) {
-                    Ok(frame) if frame.kind == "http_request" => {
-                        let r = router.clone();
-                        let secret = tunnel_auth_secret.to_string();
-                        let tx = out_tx.clone();
-                        tokio::spawn(async move {
-                            let resp = dispatch_tunnel_request(r, &secret, frame).await;
-                            if let Ok(encoded) = serde_json::to_string(&resp) {
-                                let _ = tx.send(Message::Text(encoded.into()));
-                            }
-                        });
+                let frame_type = serde_json::from_str::<serde_json::Value>(&text)
+                    .ok()
+                    .and_then(|v| v.get("type").and_then(|t| t.as_str()).map(str::to_string));
+                match frame_type.as_deref() {
+                    Some("http_request") => {
+                        if let Ok(frame) = serde_json::from_str::<TunnelHttpRequestFrame>(&text) {
+                            let r = router.clone();
+                            let secret = tunnel_auth_secret.to_string();
+                            let tx = out_tx.clone();
+                            tokio::spawn(async move {
+                                let resp = dispatch_tunnel_request(r, &secret, frame).await;
+                                if let Ok(encoded) = serde_json::to_string(&resp) {
+                                    let _ = tx.send(Message::Text(encoded.into()));
+                                }
+                            });
+                        }
                     }
-                    Ok(_) => {}
-                    Err(err) => {
-                        tracing::debug!(error = %err, "ignored unknown frame from relay");
+                    Some("vault_command") => {
+                        if let Ok(frame) = serde_json::from_str::<TunnelVaultCommandFrame>(&text) {
+                            let tx = out_tx.clone();
+                            if let Some(handler) = remote_cmd_handler.clone() {
+                                tokio::spawn(async move {
+                                    let resp = handler(frame).await;
+                                    if let Ok(encoded) = serde_json::to_string(&resp) {
+                                        let _ = tx.send(Message::Text(encoded.into()));
+                                    }
+                                });
+                            } else {
+                                let resp = TunnelVaultCommandResponseFrame {
+                                    kind: "vault_command_response".to_string(),
+                                    request_id: frame.request_id,
+                                    ok: false,
+                                    status: "unsupported".to_string(),
+                                    current_version: crate::update::current_version().to_string(),
+                                    target_version: None,
+                                    message: None,
+                                    error: Some(
+                                        "Remote vault commands are not enabled on this agent"
+                                            .to_string(),
+                                    ),
+                                };
+                                if let Ok(encoded) = serde_json::to_string(&resp) {
+                                    let _ = tx.send(Message::Text(encoded.into()));
+                                }
+                            }
+                        }
+                    }
+                    _ => {
+                        tracing::debug!("ignored unknown frame from relay");
                     }
                 }
             }

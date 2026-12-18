@@ -184,6 +184,8 @@ export interface Env {
   PLAID_CLIENT_ID?: string;
   PLAID_SECRET?: string;
   PLAID_ENV?: string;
+  LATEST_VAULT_VERSION?: string;
+  GITHUB_TOKEN?: string;
 }
 
 export interface VaultAuthContext {

@@ -14,7 +14,7 @@ use crate::protocol::PairPollResponse;
 use crate::storage::{
     default_backup_dir, launch_agent_plist_path, ResetOptions, StorageSummary, VaultPaths,
 };
-use crate::tunnel::{run_tunnel_with_shutdown, TunnelState};
+use crate::tunnel::{build_remote_command_handler, run_tunnel_with_shutdown, TunnelState};
 use crate::update::Release;
 use anyhow::{Context, Result};
 use chrono::{DateTime, Local, Utc};
@@ -60,6 +60,7 @@ enum GuiEvent {
         device_name: String,
     },
     UpdateChecked(Result<Option<Release>, String>),
+    RemoteUpdateStarted(String),
     UpdateFinished(Result<bool, String>),
     LatencyMeasured(Result<u64, String>),
     ResetFinished {
@@ -467,6 +468,19 @@ fn spawn_tunnel(
         }
     });
 
+    let start_proxy = proxy.clone();
+    let finish_proxy = proxy.clone();
+    let cmd_handler = build_remote_command_handler(
+        runtime.events_tx.clone(),
+        Some(Arc::new(move |tag: String| {
+            let _ = start_proxy.send_event(GuiEvent::RemoteUpdateStarted(tag));
+        })),
+        Some(Arc::new(move |res: std::result::Result<(), String>| {
+            let mapped = res.map(|()| true);
+            let _ = finish_proxy.send_event(GuiEvent::UpdateFinished(mapped));
+        })),
+    );
+
     let handle = rt.spawn(async move {
         run_tunnel_with_shutdown(
             runtime.tunnel_url,
@@ -476,6 +490,7 @@ fn spawn_tunnel(
             runtime.events_tx,
             Some(status_tx),
             shutdown_rx,
+            Some(cmd_handler),
         )
         .await;
     });
@@ -980,6 +995,22 @@ pub fn run_gui(paths: VaultPaths, server_override: Option<String>) -> Result<()>
                         app.log("update", "warn", format!("Update check failed: {err}"));
                     }
                 }
+                items.sync(&app, &tray_icon);
+                app.push_state();
+            }
+            Event::UserEvent(GuiEvent::RemoteUpdateStarted(tag)) => {
+                app.update = UpdateSnapshot {
+                    status: "installing".to_string(),
+                    tag: Some(tag.clone()),
+                    notes: app.update.notes.clone(),
+                    error: None,
+                };
+                items.quit.set_enabled(false);
+                app.log(
+                    "update",
+                    "info",
+                    format!("Remote update to {tag} triggered from Hearth Money web"),
+                );
                 items.sync(&app, &tray_icon);
                 app.push_state();
             }
