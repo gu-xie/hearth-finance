@@ -231,9 +231,15 @@ jobs:
           $exePath = "$targetRoot/${{ matrix.target }}/release/hearth-vault.exe"
           Copy-Item $exePath dist-vault-stage/hearth-vault.exe
 
-          $smoke = & dist-vault-stage/hearth-vault.exe --smoke-test
-          if ($LASTEXITCODE -ne 0 -or $smoke.Trim() -ne "hearth-vault $version ok") {
-            throw "Unexpected Windows smoke-test output: '$smoke' (exit $LASTEXITCODE)"
+          $smokeOut = Join-Path $env:RUNNER_TEMP "hearth-vault-smoke.txt"
+          Remove-Item -Force $smokeOut -ErrorAction SilentlyContinue
+          $proc = Start-Process -FilePath (Resolve-Path "dist-vault-stage/hearth-vault.exe") `
+            -ArgumentList "--smoke-test" `
+            -Wait -PassThru -NoNewWindow `
+            -RedirectStandardOutput $smokeOut
+          $smoke = if (Test-Path $smokeOut) { (Get-Content -Raw $smokeOut).Trim() } else { "" }
+          if ($proc.ExitCode -ne 0 -or $smoke -ne "hearth-vault $version ok") {
+            throw "Unexpected Windows smoke-test output: '$smoke' (exit $($proc.ExitCode))"
           }
           Write-Host "Windows smoke test passed: $smoke"
 
