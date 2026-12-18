@@ -2,10 +2,11 @@
 
 use anyhow::{bail, Context, Result};
 use hearth_vault::pairing::{
-    build_http_client, init_pairing, open_vault_runtime, poll_pairing_once, save_paired_vault,
+    build_http_client, init_pairing, open_vault_runtime, poll_pairing_once, revoke_self_vault,
+    save_paired_vault,
 };
 use hearth_vault::protocol::PairPollResponse;
-use hearth_vault::storage::{default_data_dir, VaultPaths};
+use hearth_vault::storage::{default_backup_dir, default_data_dir, ResetOptions, VaultPaths};
 use hearth_vault::tunnel::run_tunnel_forever;
 use hearth_vault::update;
 use std::path::PathBuf;
@@ -22,6 +23,7 @@ USAGE:
   hearth-vault update
   hearth-vault status [--data-dir PATH]
   hearth-vault export-recovery-key [--data-dir PATH]
+  hearth-vault reset [--full] [--backup [PATH]] [--revoke] [--keep-launch-agent] [--yes] [--data-dir PATH]
   hearth-vault --gui [--server https://hearthmoney.app] [--data-dir PATH]
   hearth-vault --smoke-test",
         env!("CARGO_PKG_VERSION")
@@ -30,10 +32,30 @@ USAGE:
 
 struct CliOpts {
     auto_update: bool,
+    full: bool,
+    revoke: bool,
+    keep_launch_agent: bool,
+    yes: bool,
+    backup: Option<Option<PathBuf>>,
     command: String,
     server: Option<String>,
     name: Option<String>,
     data_dir: Option<PathBuf>,
+}
+
+fn help_opts() -> CliOpts {
+    CliOpts {
+        auto_update: false,
+        full: false,
+        revoke: false,
+        keep_launch_agent: false,
+        yes: false,
+        backup: None,
+        command: "help".to_string(),
+        server: None,
+        name: None,
+        data_dir: None,
+    }
 }
 
 fn default_command() -> String {
@@ -81,19 +103,16 @@ fn parse_args() -> Result<CliOpts> {
             args.next();
             "smoke-test".to_string()
         }
-        Some("-h" | "--help") => {
-            return Ok(CliOpts {
-                auto_update: false,
-                command: "help".to_string(),
-                server: None,
-                name: None,
-                data_dir: None,
-            });
-        }
+        Some("-h" | "--help") => return Ok(help_opts()),
         Some(_) => args.next().unwrap_or_else(default_command),
     };
 
     let mut auto_update = false;
+    let mut full = false;
+    let mut revoke = false;
+    let mut keep_launch_agent = false;
+    let mut yes = false;
+    let mut backup: Option<Option<PathBuf>> = None;
     let mut server = None;
     let mut name = None;
     let mut data_dir = None;
@@ -107,23 +126,35 @@ fn parse_args() -> Result<CliOpts> {
                     args.next().context("missing value for --data-dir")?,
                 ))
             }
+            "--backup" => {
+                if let Some(next) = args.peek() {
+                    if !next.starts_with('-') {
+                        backup = Some(Some(PathBuf::from(args.next().unwrap())));
+                    } else {
+                        backup = Some(None);
+                    }
+                } else {
+                    backup = Some(None);
+                }
+            }
+            "--full" => full = true,
+            "--revoke" => revoke = true,
+            "--keep-launch-agent" => keep_launch_agent = true,
+            "--yes" | "-y" => yes = true,
             "--headless" => {}
             "--auto-update" => auto_update = true,
-            "-h" | "--help" => {
-                return Ok(CliOpts {
-                    auto_update: false,
-                    command: "help".to_string(),
-                    server: None,
-                    name: None,
-                    data_dir: None,
-                });
-            }
+            "-h" | "--help" => return Ok(help_opts()),
             other => bail!("unknown argument: {other}"),
         }
     }
 
     Ok(CliOpts {
         auto_update,
+        full,
+        revoke,
+        keep_launch_agent,
+        yes,
+        backup,
         command,
         server,
         name,
@@ -310,6 +341,59 @@ fn main() -> Result<()> {
             let (_key, hex_key) = paths.load_or_create_master_key()?;
             println!("Store this 64-character recovery key offline (e.g. password manager):");
             println!("{}", hex_key.as_str());
+            Ok(())
+        }
+        "reset" => {
+            if opts.full && !opts.yes {
+                bail!(
+                    "refusing to wipe encrypted ledger and master key without `--yes` (pass `--backup` to save an encrypted copy of hearth.db first)"
+                );
+            }
+            if opts.revoke {
+                if let (Ok(cfg), Ok(Some(token))) = (paths.load_config(), paths.load_vault_token())
+                {
+                    let server = opts.server.as_deref().unwrap_or(&cfg.server_url);
+                    let _ = build_tokio_runtime()?.block_on(async {
+                        let client = build_http_client()?;
+                        if let Err(err) = revoke_self_vault(&client, server, token.as_str()).await {
+                            tracing::warn!(%err, "could not revoke vault remotely; continuing local reset");
+                        }
+                        Ok::<_, anyhow::Error>(())
+                    });
+                }
+            }
+            let backup_dir = match opts.backup {
+                Some(Some(p)) => Some(p),
+                Some(None) => default_backup_dir(),
+                None => None,
+            };
+            let report = paths.reset(&ResetOptions {
+                full: opts.full,
+                backup_dir,
+                remove_launch_agent: !opts.keep_launch_agent,
+                clear_keychain: true,
+            })?;
+            println!(
+                "{} reset complete.",
+                if report.full { "Full" } else { "Soft" }
+            );
+            if let Some(ref b) = report.backup_path {
+                println!("  Encrypted backup: {b}");
+            }
+            println!(
+                "  Removed files:    {}",
+                if report.removed_files.is_empty() {
+                    "(none)".to_string()
+                } else {
+                    report.removed_files.join(", ")
+                }
+            );
+            if !report.removed_keychain_items.is_empty() {
+                println!(
+                    "  Keychain cleared: {}",
+                    report.removed_keychain_items.join(", ")
+                );
+            }
             Ok(())
         }
         _ => {

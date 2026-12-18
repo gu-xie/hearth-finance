@@ -1,0 +1,1389 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Hearth Vault</title>
+<style>
+  :root, [data-theme="dark"] {
+    color-scheme: dark;
+    --v-canvas: #0f1115;
+    --v-sidebar: #14171c;
+    --v-surface: #191d24;
+    --v-card-bg: linear-gradient(180deg, rgba(255, 255, 255, 0.026) 0%, transparent 45%), #191d24;
+    --v-elevated: #232833;
+    --v-hover: rgba(44, 50, 61, 0.78);
+    --v-active: rgba(216, 224, 236, 0.12);
+    --v-input: rgba(11, 13, 17, 0.88);
+    --v-hairline: rgba(235, 240, 248, 0.085);
+    --v-strong: rgba(235, 240, 248, 0.16);
+    --v-specular: inset 0 1px 0 rgba(255, 255, 255, 0.085);
+    --v-text: #f3f4f6;
+    --v-text-2: #c5cbd6;
+    --v-muted: #9aa3b2;
+    --v-faint: #737c8c;
+    --v-confirm: #1e6b52;
+    --v-confirm-hover: #185843;
+    --v-confirm-fg: #f7fffb;
+    --v-green: #4ade9a;
+    --v-green-soft: rgba(74, 222, 154, 0.13);
+    --v-blue: #6cc0f5;
+    --v-blue-soft: rgba(108, 192, 245, 0.14);
+    --v-amber: #f0b44c;
+    --v-amber-soft: rgba(240, 180, 76, 0.14);
+    --v-red: #f98a98;
+    --v-red-soft: rgba(249, 138, 152, 0.14);
+    --v-red-solid: #b92b43;
+    --v-red-solid-hover: #9e2237;
+    --v-seg-bg: rgba(11, 13, 17, 0.8);
+    --v-seg-active: #272c35;
+    --v-toggle-off: #2c323e;
+  }
+
+  [data-theme="light"] {
+    color-scheme: light;
+    --v-canvas: #f8f8f6;
+    --v-sidebar: #ffffff;
+    --v-surface: #ffffff;
+    --v-card-bg: #ffffff;
+    --v-elevated: #f1f3f6;
+    --v-hover: rgba(232, 236, 242, 0.85);
+    --v-active: rgba(45, 51, 61, 0.08);
+    --v-input: #ffffff;
+    --v-hairline: rgba(22, 26, 34, 0.09);
+    --v-strong: rgba(22, 26, 34, 0.17);
+    --v-specular: 0 1px 2px rgba(15, 23, 42, 0.05);
+    --v-text: #15181e;
+    --v-text-2: #434956;
+    --v-muted: #5c6473;
+    --v-faint: #7b8494;
+    --v-confirm: #1b644c;
+    --v-confirm-hover: #14513d;
+    --v-confirm-fg: #ffffff;
+    --v-green: #0d6949;
+    --v-green-soft: rgba(13, 105, 73, 0.11);
+    --v-blue: #125c8c;
+    --v-blue-soft: rgba(18, 92, 140, 0.11);
+    --v-amber: #854803;
+    --v-amber-soft: rgba(133, 72, 3, 0.12);
+    --v-red: #b01c37;
+    --v-red-soft: rgba(176, 28, 55, 0.1);
+    --v-red-solid: #b01c37;
+    --v-red-solid-hover: #91162c;
+    --v-seg-bg: #eceef2;
+    --v-seg-active: #ffffff;
+    --v-toggle-off: #cfd5df;
+  }
+
+  *, *::before, *::after { box-sizing: border-box; }
+  html, body {
+    margin: 0; padding: 0; width: 100%; height: 100%;
+    background: var(--v-canvas);
+    color: var(--v-text);
+    font-family: "SF Pro Text", -apple-system, BlinkMacSystemFont, sans-serif;
+    font-size: 13px; line-height: 1.45;
+    -webkit-font-smoothing: antialiased;
+    user-select: none; -webkit-user-select: none;
+    overflow: hidden;
+  }
+  input, textarea, .selectable { user-select: text; -webkit-user-select: text; }
+  button, input, textarea { font-family: inherit; font-size: inherit; color: inherit; }
+  .v-mono { font-family: "SF Mono", ui-monospace, Menlo, monospace; font-variant-numeric: tabular-nums; }
+  .v-tabular { font-variant-numeric: tabular-nums; }
+  .hidden { display: none !important; }
+
+  .v-btn {
+    appearance: none; display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+    height: 31px; padding: 0 12px; border-radius: 8px;
+    border: 1px solid var(--v-strong); background: var(--v-surface); color: var(--v-text);
+    font-size: 12px; font-weight: 500; cursor: pointer; white-space: nowrap;
+    transition: background 90ms ease, opacity 90ms ease, transform 80ms ease;
+  }
+  .v-btn:hover:not(:disabled) { background: var(--v-hover); }
+  .v-btn:active:not(:disabled) { transform: scale(0.985); }
+  .v-btn:disabled { opacity: 0.45; cursor: not-allowed; }
+  .v-btn-sm { height: 26px; padding: 0 9px; font-size: 11.5px; border-radius: 7px; }
+  .v-btn-primary {
+    background: var(--v-confirm); border-color: transparent; color: var(--v-confirm-fg);
+    box-shadow: inset 0 1px 0 rgba(255,255,255,0.16);
+  }
+  .v-btn-primary:hover:not(:disabled) { background: var(--v-confirm-hover); }
+  .v-btn-ghost { background: transparent; border-color: transparent; color: var(--v-muted); }
+  .v-btn-ghost:hover:not(:disabled) { background: var(--v-hover); color: var(--v-text); }
+  .v-btn-danger { background: var(--v-red-soft); border-color: rgba(249,138,152,0.28); color: var(--v-red); }
+  .v-btn-danger:hover:not(:disabled) { background: rgba(249,138,152,0.22); }
+  .v-btn-danger-solid { background: var(--v-red-solid); border-color: transparent; color: #fff; }
+  .v-btn-danger-solid:hover:not(:disabled) { background: var(--v-red-solid-hover); }
+
+  .v-badge {
+    display: inline-flex; align-items: center; gap: 5px; padding: 2px 8px;
+    border-radius: 999px; font-size: 11px; font-weight: 500; line-height: 1.4; white-space: nowrap;
+  }
+  .v-badge-green { background: var(--v-green-soft); color: var(--v-green); }
+  .v-badge-amber { background: var(--v-amber-soft); color: var(--v-amber); }
+  .v-badge-red { background: var(--v-red-soft); color: var(--v-red); }
+  .v-badge-blue { background: var(--v-blue-soft); color: var(--v-blue); }
+  .v-badge-neutral { background: var(--v-active); color: var(--v-text-2); }
+
+  .dot { width: 7px; height: 7px; border-radius: 999px; display: inline-block; flex-shrink: 0; }
+  .dot-green { background: var(--v-green); box-shadow: 0 0 0 3px var(--v-green-soft); }
+  .dot-amber { background: var(--v-amber); box-shadow: 0 0 0 3px var(--v-amber-soft); }
+  .dot-red { background: var(--v-red); box-shadow: 0 0 0 3px var(--v-red-soft); }
+  .dot-blue { background: var(--v-blue); }
+  .dot-muted { background: var(--v-faint); }
+  @keyframes pulse { 0%,100% { opacity: 1; transform: scale(1); } 50% { opacity: 0.45; transform: scale(0.86); } }
+  .pulse { animation: pulse 1.6s ease-in-out infinite; }
+
+  .v-card {
+    background: var(--v-card-bg); border: 1px solid var(--v-hairline);
+    border-radius: 11px; box-shadow: var(--v-specular); padding: 14px 16px;
+  }
+  .v-label {
+    font-size: 10.5px; font-weight: 600; text-transform: uppercase;
+    letter-spacing: 0.06em; color: var(--v-faint); margin-bottom: 6px;
+  }
+  .v-input {
+    width: 100%; height: 32px; padding: 0 10px; border-radius: 8px;
+    border: 1px solid var(--v-strong); background: var(--v-input); color: var(--v-text);
+    font-size: 12.5px; outline: none;
+  }
+  .v-input:focus { border-color: var(--v-green); box-shadow: 0 0 0 2px var(--v-green-soft); }
+  textarea.v-input { height: 74px; padding: 8px 10px; resize: none; }
+
+  .v-switch {
+    position: relative; width: 34px; height: 20px; border-radius: 999px; border: none;
+    background: var(--v-toggle-off); cursor: pointer; flex-shrink: 0; padding: 0;
+    transition: background 140ms ease;
+  }
+  .v-switch::after {
+    content: ""; position: absolute; top: 2px; left: 2px; width: 16px; height: 16px;
+    border-radius: 999px; background: #fff; box-shadow: 0 1px 2px rgba(0,0,0,0.3);
+    transition: transform 140ms cubic-bezier(0.2, 0.8, 0.2, 1);
+  }
+  .v-switch.on { background: var(--v-confirm); }
+  .v-switch.on::after { transform: translateX(14px); }
+
+  .v-row {
+    display: flex; align-items: center; justify-content: space-between; gap: 12px;
+    padding: 9px 0; border-bottom: 1px solid var(--v-hairline);
+  }
+  .v-row:first-child { padding-top: 0; }
+  .v-row:last-child { padding-bottom: 0; border-bottom: none; }
+  .v-row-title { font-size: 12.5px; font-weight: 500; color: var(--v-text); }
+  .v-row-sub { font-size: 11.5px; color: var(--v-muted); margin-top: 1px; }
+
+  .v-seg {
+    display: inline-flex; padding: 2px; background: var(--v-seg-bg);
+    border: 1px solid var(--v-hairline); border-radius: 8px; gap: 2px;
+  }
+  .v-seg button {
+    appearance: none; border: 1px solid transparent; background: transparent;
+    color: var(--v-muted); font-size: 11.5px; font-weight: 500; padding: 3px 9px;
+    border-radius: 6px; cursor: pointer;
+  }
+  .v-seg button.active {
+    background: var(--v-seg-active); color: var(--v-text);
+    border-color: var(--v-hairline); box-shadow: 0 1px 2px rgba(0,0,0,0.12);
+  }
+
+  .v-callout {
+    display: flex; gap: 9px; align-items: flex-start; padding: 10px 12px;
+    border-radius: 9px; font-size: 11.5px; line-height: 1.45;
+  }
+  .v-callout-amber { background: var(--v-amber-soft); color: var(--v-amber); border: 1px solid rgba(240,180,76,0.22); }
+  .v-callout-red { background: var(--v-red-soft); color: var(--v-red); border: 1px solid rgba(249,138,152,0.22); }
+
+  .v-check-row {
+    display: flex; align-items: center; gap: 8px; font-size: 12px;
+    color: var(--v-text-2); cursor: pointer;
+  }
+  .v-check-row input[type="checkbox"] { width: 15px; height: 15px; accent-color: var(--v-confirm); margin: 0; }
+
+  /* Onboarding */
+  #view-onboarding {
+    width: 100%; height: 100%; display: flex; flex-direction: column;
+  }
+  .ob-topbar {
+    display: flex; align-items: center; justify-content: space-between;
+    height: 44px; padding: 0 20px; border-bottom: 1px solid var(--v-hairline);
+    background: var(--v-sidebar); flex-shrink: 0;
+  }
+  .ob-steps { display: flex; align-items: center; gap: 6px; }
+  .ob-step-pill {
+    appearance: none; border: none; padding: 0; height: 5px; width: 22px;
+    border-radius: 999px; background: var(--v-strong); transition: width 160ms ease, background 160ms ease;
+  }
+  .ob-step-pill.done { background: var(--v-confirm); }
+  .ob-step-pill.active { width: 34px; background: var(--v-green); }
+  .ob-body {
+    flex: 1; overflow-y: auto; padding: 24px 36px 20px;
+    display: flex; flex-direction: column; justify-content: center;
+  }
+  .ob-inner { width: 100%; max-width: 520px; margin: 0 auto; }
+  .ob-footer {
+    display: flex; align-items: center; justify-content: space-between;
+    padding: 12px 24px; border-top: 1px solid var(--v-hairline);
+    background: var(--v-sidebar); flex-shrink: 0;
+  }
+  .ob-hero { text-align: center; }
+  .ob-hero h1 {
+    margin: 14px 0 6px; font-family: "SF Pro Display", -apple-system, sans-serif;
+    font-size: 21px; font-weight: 600; letter-spacing: -0.025em;
+  }
+  .ob-hero p { margin: 0 auto 20px; max-width: 400px; font-size: 12.5px; color: var(--v-muted); line-height: 1.5; }
+  .ob-pillars { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; text-align: left; }
+  .ob-pillar {
+    padding: 12px; border-radius: 10px; border: 1px solid var(--v-hairline);
+    background: var(--v-card-bg); box-shadow: var(--v-specular);
+  }
+  .ob-pillar-icon {
+    width: 26px; height: 26px; border-radius: 7px; display: flex; align-items: center;
+    justify-content: center; margin-bottom: 8px; background: var(--v-active); color: var(--v-text-2);
+  }
+  .ob-pillar-icon.green { background: var(--v-green-soft); color: var(--v-green); }
+  .ob-pillar-icon.blue { background: var(--v-blue-soft); color: var(--v-blue); }
+  .ob-pillar h3 { margin: 0 0 2px; font-size: 12px; font-weight: 600; }
+  .ob-pillar p { margin: 0; font-size: 11px; color: var(--v-muted); line-height: 1.4; }
+  .ob-head h2 {
+    margin: 0 0 4px; font-family: "SF Pro Display", -apple-system, sans-serif;
+    font-size: 17px; font-weight: 600; letter-spacing: -0.02em;
+  }
+  .ob-head p { margin: 0 0 14px; font-size: 12.5px; color: var(--v-muted); }
+
+  .key-box {
+    display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; padding: 12px;
+    border-radius: 10px; background: var(--v-input); border: 1px solid var(--v-strong); margin-bottom: 10px;
+  }
+  .key-chunk {
+    text-align: center; padding: 5px 4px; border-radius: 6px; background: var(--v-surface);
+    border: 1px solid var(--v-hairline); font-size: 11.5px; letter-spacing: 0.06em;
+  }
+  .key-chunk.masked { filter: blur(4px); user-select: none; -webkit-user-select: none; }
+
+  .pair-code-card {
+    text-align: center; padding: 20px 16px; border-radius: 12px;
+    background: var(--v-card-bg); border: 1px solid var(--v-strong);
+    box-shadow: var(--v-specular); margin-bottom: 14px;
+  }
+  .pair-code { font-size: 32px; font-weight: 700; letter-spacing: 0.14em; margin: 4px 0 8px; }
+
+  /* Control Panel */
+  #view-control {
+    width: 100%; height: 100%; display: grid; grid-template-columns: 178px 1fr; position: relative;
+  }
+  .cp-sidebar {
+    background: var(--v-sidebar); border-right: 1px solid var(--v-hairline);
+    display: flex; flex-direction: column; padding: 14px 10px 12px;
+  }
+  .cp-brand { display: flex; align-items: center; gap: 9px; padding: 2px 6px 14px; }
+  .cp-brand-name { font-family: "SF Pro Display", -apple-system, sans-serif; font-size: 13.5px; font-weight: 600; letter-spacing: -0.02em; line-height: 1.15; }
+  .cp-brand-ver { font-size: 10.5px; color: var(--v-faint); }
+  .cp-nav { display: flex; flex-direction: column; gap: 2px; flex: 1; }
+  .cp-nav-item {
+    appearance: none; display: flex; align-items: center; justify-content: space-between;
+    width: 100%; padding: 7px 9px; border: none; border-radius: 7px;
+    background: transparent; color: var(--v-muted); font-size: 12.5px; font-weight: 500;
+    cursor: pointer; text-align: left;
+  }
+  .cp-nav-item:hover { background: var(--v-hover); color: var(--v-text); }
+  .cp-nav-item.active { background: var(--v-active); color: var(--v-text); }
+  .cp-nav-left { display: flex; align-items: center; gap: 8px; }
+  .cp-count {
+    font-size: 10px; font-weight: 600; padding: 1px 6px; border-radius: 999px;
+    background: var(--v-green-soft); color: var(--v-green);
+  }
+  .cp-sidebar-foot {
+    padding-top: 10px; border-top: 1px solid var(--v-hairline);
+    display: flex; flex-direction: column; gap: 7px;
+  }
+  .cp-main { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+  .cp-header {
+    height: 44px; padding: 0 20px; border-bottom: 1px solid var(--v-hairline);
+    display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-shrink: 0;
+  }
+  .cp-header h2 { margin: 0; font-size: 13.5px; font-weight: 600; letter-spacing: -0.01em; }
+  .cp-content {
+    flex: 1; padding: 16px 20px 20px; display: flex; flex-direction: column;
+    gap: 12px; overflow-y: auto;
+  }
+  .kpi-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; }
+  .kpi-card {
+    background: var(--v-card-bg); border: 1px solid var(--v-hairline);
+    border-radius: 10px; box-shadow: var(--v-specular); padding: 11px 13px;
+  }
+  .kpi-val {
+    font-family: "SF Pro Display", -apple-system, sans-serif; font-size: 18px;
+    font-weight: 600; letter-spacing: -0.02em; margin: 2px 0 1px;
+  }
+  .kpi-sub { font-size: 11px; color: var(--v-muted); }
+
+  .log-box {
+    background: var(--v-input); border: 1px solid var(--v-hairline); border-radius: 10px; overflow: hidden;
+  }
+  .log-line {
+    display: grid; grid-template-columns: 62px 10px 1fr; gap: 8px; align-items: baseline;
+    padding: 7px 11px; border-bottom: 1px solid var(--v-hairline); font-size: 11px; line-height: 1.4;
+  }
+  .log-line:last-child { border-bottom: none; }
+  .log-ts { color: var(--v-faint); }
+  .log-msg { color: var(--v-text-2); word-break: break-word; }
+
+  .danger-card {
+    border: 1px solid rgba(249,138,152,0.28);
+    background: linear-gradient(180deg, rgba(249,138,152,0.06) 0%, transparent 55%), var(--v-surface);
+    border-radius: 11px; padding: 14px 16px;
+  }
+
+  .sheet-backdrop {
+    position: fixed; inset: 0; background: rgba(8,10,14,0.62); backdrop-filter: blur(5px);
+    -webkit-backdrop-filter: blur(5px); display: flex; align-items: center; justify-content: center;
+    padding: 16px; z-index: 40;
+  }
+  .sheet-modal {
+    width: 100%; max-width: 470px; max-height: calc(100vh - 32px); overflow-y: auto;
+    background: var(--v-surface); border: 1px solid var(--v-strong);
+    border-radius: 13px; box-shadow: 0 24px 60px rgba(0,0,0,0.6);
+  }
+  .sheet-head {
+    padding: 13px 16px 10px; border-bottom: 1px solid var(--v-hairline);
+    display: flex; align-items: flex-start; justify-content: space-between; gap: 10px;
+  }
+  .sheet-body { padding: 12px 16px; display: flex; flex-direction: column; gap: 10px; }
+  .sheet-foot {
+    padding: 10px 16px; border-top: 1px solid var(--v-hairline);
+    background: var(--v-sidebar); display: flex; align-items: center; justify-content: flex-end; gap: 8px;
+  }
+  .reset-opt {
+    appearance: none; width: 100%; text-align: left; padding: 10px 12px;
+    border-radius: 9px; border: 1px solid var(--v-hairline); background: var(--v-canvas);
+    cursor: pointer; display: flex; align-items: flex-start; gap: 10px;
+  }
+  .reset-opt.selected { border-color: var(--v-amber); background: var(--v-amber-soft); }
+  .reset-opt.selected.full { border-color: var(--v-red); background: var(--v-red-soft); }
+  .radio-dot {
+    width: 15px; height: 15px; border-radius: 999px; border: 1.5px solid var(--v-strong);
+    margin-top: 2px; flex-shrink: 0; display: flex; align-items: center; justify-content: center;
+  }
+  .reset-opt.selected .radio-dot { border-color: var(--v-amber); }
+  .reset-opt.selected .radio-dot::after { content: ""; width: 7px; height: 7px; border-radius: 999px; background: var(--v-amber); }
+  .reset-opt.selected.full .radio-dot { border-color: var(--v-red); }
+  .reset-opt.selected.full .radio-dot::after { background: var(--v-red); }
+
+  .artifact-list {
+    display: grid; grid-template-columns: 1fr 1fr; gap: 6px 22px; padding: 9px 12px;
+    border-radius: 8px; background: var(--v-input); border: 1px solid var(--v-hairline); font-size: 11px;
+  }
+  .artifact-item { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+
+  .prog-track { height: 5px; width: 100%; border-radius: 999px; background: var(--v-hairline); overflow: hidden; }
+  .prog-fill { height: 100%; background: var(--v-green); border-radius: 999px; transition: width 260ms ease; }
+
+  #toast {
+    position: fixed; bottom: 16px; left: 50%; transform: translateX(-50%) translateY(10px);
+    opacity: 0; pointer-events: none; background: #191d24; color: #f3f4f6;
+    border: 1px solid rgba(255,255,255,0.16); padding: 7px 14px; border-radius: 999px;
+    font-size: 12px; box-shadow: 0 10px 28px rgba(0,0,0,0.4);
+    transition: opacity 140ms ease, transform 140ms ease; z-index: 60; white-space: nowrap;
+  }
+  pre.notes {
+    margin: 0; white-space: pre-wrap; font-family: inherit; font-size: 12px;
+    color: var(--v-text-2); line-height: 1.55; max-height: 190px; overflow-y: auto;
+  }
+</style>
+</head>
+<body>
+  <!-- ==================== ONBOARDING ==================== -->
+  <section id="view-onboarding" class="hidden">
+    <div class="ob-topbar">
+      <div style="display:flex;align-items:center;gap:8px;">
+        <div id="emblem-ob-bar"></div>
+        <span style="font-size:12.5px;font-weight:600;letter-spacing:-0.01em;">Hearth Vault Setup</span>
+      </div>
+      <div class="ob-steps">
+        <div class="ob-step-pill active" data-step="0"></div>
+        <div class="ob-step-pill" data-step="1"></div>
+        <div class="ob-step-pill" data-step="2"></div>
+        <div class="ob-step-pill" data-step="3"></div>
+        <div class="ob-step-pill" data-step="4"></div>
+      </div>
+      <span class="v-mono" style="font-size:11px;color:var(--v-faint);" id="obStepCounter">1 / 5</span>
+    </div>
+
+    <div class="ob-body">
+      <div class="ob-inner">
+        <!-- Step 0: Welcome -->
+        <div class="ob-pane ob-hero" data-ob="0">
+          <div style="display:flex;justify-content:center;" id="emblem-welcome"></div>
+          <h1>Welcome to Hearth Vault</h1>
+          <p>Your household’s financial ledger lives encrypted on this Mac — never stored in the cloud. Setup takes about a minute.</p>
+          <div class="ob-pillars">
+            <div class="ob-pillar">
+              <div class="ob-pillar-icon green">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
+              </div>
+              <h3>Encrypted Locally</h3>
+              <p>SQLCipher AES-256 database protected by your own 256-bit key.</p>
+            </div>
+            <div class="ob-pillar">
+              <div class="ob-pillar-icon blue">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
+              </div>
+              <h3>Outbound Tunnel</h3>
+              <p>No port forwarding or inbound firewall rules required.</p>
+            </div>
+            <div class="ob-pillar">
+              <div class="ob-pillar-icon">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="M12 6v6l4 2"/></svg>
+              </div>
+              <h3>Quiet Menu Bar</h3>
+              <p>Runs silently in your Mac menu bar with signed updates.</p>
+            </div>
+          </div>
+        </div>
+
+        <!-- Step 1: Device & Storage -->
+        <div class="ob-pane hidden" data-ob="1">
+          <div class="ob-head">
+            <h2>Name &amp; storage</h2>
+            <p>Choose how this vault appears to your household and confirm its local preferences.</p>
+          </div>
+          <div class="v-card" style="display:flex;flex-direction:column;gap:12px;">
+            <div>
+              <div class="v-label">Device Name</div>
+              <input class="v-input" id="obDeviceName" />
+            </div>
+            <div>
+              <div class="v-label">Data Folder</div>
+              <div style="display:flex;gap:8px;align-items:center;">
+                <div class="v-input v-mono selectable" id="obDataDir" style="display:flex;align-items:center;font-size:11px;color:var(--v-muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;"></div>
+                <button class="v-btn" type="button" onclick="send('open_data_folder')">Reveal</button>
+              </div>
+            </div>
+            <div style="border-top:1px solid var(--v-hairline);padding-top:10px;display:flex;flex-direction:column;gap:10px;">
+              <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;">
+                <div>
+                  <div class="v-row-title">Key protection</div>
+                  <div class="v-row-sub" id="obKeyBackendNote"></div>
+                </div>
+                <span class="v-badge v-badge-neutral" id="obKeyBackendBadge"></span>
+              </div>
+              <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;">
+                <div>
+                  <div class="v-row-title">Launch at Login</div>
+                  <div class="v-row-sub">Installs LaunchAgent so your household stays connected.</div>
+                </div>
+                <button class="v-switch" id="obLaunchSwitch" type="button" onclick="this.classList.toggle('on')" aria-label="Launch at Login"></button>
+              </div>
+            </div>
+            <details style="font-size:11.5px;color:var(--v-muted);border-top:1px solid var(--v-hairline);padding-top:8px;">
+              <summary style="cursor:pointer;font-weight:500;color:var(--v-text-2);">Custom relay server (advanced)</summary>
+              <div style="margin-top:8px;">
+                <input class="v-input v-mono" id="obServerUrl" style="font-size:11.5px;" />
+              </div>
+            </details>
+          </div>
+        </div>
+
+        <!-- Step 2: Recovery Key -->
+        <div class="ob-pane hidden" data-ob="2">
+          <div class="ob-head">
+            <h2>Save your recovery key</h2>
+            <p>This 256-bit key decrypts <span class="v-mono" style="font-size:11.5px;">hearth.db</span>. Keep a copy in your password manager before continuing.</p>
+          </div>
+          <div class="key-box" id="obKeyBox"></div>
+          <div style="display:flex;gap:8px;margin-bottom:12px;flex-wrap:wrap;">
+            <button class="v-btn v-btn-sm" type="button" id="obCopyKeyBtn" onclick="copyObKey()">Copy Key</button>
+            <button class="v-btn v-btn-sm" type="button" onclick="toggleObKeyMask()">Hide / Reveal</button>
+          </div>
+          <div class="v-callout v-callout-amber" style="margin-bottom:12px;">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="flex-shrink:0;margin-top:1px;"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>
+            <span><strong>Zero-knowledge vault:</strong> Hearth Money never sees this key. If this Mac is lost and you don’t have a copy, your ledger cannot be decrypted.</span>
+          </div>
+          <label class="v-check-row">
+            <input type="checkbox" id="obKeySaved" onchange="updateObNav()" />
+            <span>I’ve saved this recovery key in a safe place.</span>
+          </label>
+        </div>
+
+        <!-- Step 3: Pair Vault -->
+        <div class="ob-pane hidden" data-ob="3">
+          <div class="ob-head">
+            <h2>Pair with Hearth Money</h2>
+            <p>Confirm this one-time code in your browser as a household admin to link <strong id="obPairDeviceLabel"></strong>.</p>
+          </div>
+          <div class="pair-code-card">
+            <div class="v-label" style="margin-bottom:2px;">One-Time Pairing Code</div>
+            <div class="pair-code v-mono selectable" id="obPairCode">····-····</div>
+            <div style="display:flex;align-items:center;justify-content:center;gap:10px;margin-bottom:14px;font-size:11.5px;color:var(--v-muted);">
+              <span class="v-tabular" id="obCountdown">Requesting code…</span>
+              <span>·</span>
+              <button class="v-btn v-btn-sm v-btn-ghost" type="button" onclick="copyPairCode()" style="height:22px;padding:0 6px;">Copy Code</button>
+              <span>·</span>
+              <button class="v-btn v-btn-sm v-btn-ghost" type="button" onclick="send('start_pairing')" style="height:22px;padding:0 6px;">New Code</button>
+            </div>
+            <button class="v-btn v-btn-primary" type="button" id="obOpenPairBtn" onclick="openVerificationUrl()">Open hearthmoney.app ↗</button>
+          </div>
+          <div id="obPairError" class="v-callout v-callout-red hidden" style="margin-bottom:10px;"></div>
+          <div id="obPairStatusRow" style="display:flex;align-items:center;justify-content:center;gap:8px;font-size:12px;color:var(--v-muted);">
+            <span class="dot dot-amber pulse" id="obPairDot"></span>
+            <span id="obPairStatusText">Waiting for confirmation in browser…</span>
+          </div>
+        </div>
+
+        <!-- Step 4: Ready -->
+        <div class="ob-pane ob-hero hidden" data-ob="4">
+          <div style="width:48px;height:48px;border-radius:14px;background:var(--v-green-soft);color:var(--v-green);display:flex;align-items:center;justify-content:center;margin:0 auto;border:1px solid rgba(74,222,154,0.28);">
+            <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>
+          </div>
+          <h1>Your vault is paired</h1>
+          <p><strong id="obDoneDevice"></strong> is encrypted and connected via an outbound TLS tunnel. Close this window anytime — Hearth Vault stays in your menu bar.</p>
+          <div class="v-card" style="text-align:left;max-width:380px;margin:0 auto 18px;padding:10px 14px;">
+            <div class="v-row" style="padding:6px 0;"><span class="v-row-sub">Encryption</span><span class="v-badge v-badge-green">SQLCipher AES-256</span></div>
+            <div class="v-row" style="padding:6px 0;"><span class="v-row-sub">Relay Tunnel</span><span class="v-badge v-badge-green" id="obDoneTunnel">Connecting…</span></div>
+            <div class="v-row" style="padding:6px 0;"><span class="v-row-sub">Key Storage</span><span style="font-size:12px;color:var(--v-text-2);" id="obDoneKey"></span></div>
+            <div class="v-row" style="padding:6px 0;"><span class="v-row-sub">Launch at Login</span><span style="font-size:12px;color:var(--v-text-2);" id="obDoneLogin"></span></div>
+          </div>
+          <div style="display:flex;justify-content:center;gap:8px;">
+            <button class="v-btn" type="button" onclick="send('complete_onboarding')">Open Control Panel</button>
+            <button class="v-btn v-btn-primary" type="button" onclick="send('complete_onboarding'); send('open_web_app');">Open Hearth Money ↗</button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div class="ob-footer" id="obFooter">
+      <button class="v-btn v-btn-ghost" id="obBackBtn" type="button" onclick="stepOb(-1)">Restore Key…</button>
+      <div style="display:flex;align-items:center;gap:8px;">
+        <span id="obGateHint" style="font-size:11px;color:var(--v-faint);" class="hidden">Confirm checkbox to continue</span>
+        <button class="v-btn v-btn-primary" id="obNextBtn" type="button" onclick="stepOb(1)">Set Up This Vault →</button>
+      </div>
+    </div>
+  </section>
+
+  <!-- ==================== CONTROL PANEL ==================== -->
+  <section id="view-control" class="hidden">
+    <aside class="cp-sidebar">
+      <div class="cp-brand">
+        <div id="emblem-sidebar"></div>
+        <div>
+          <div class="cp-brand-name">Hearth Vault</div>
+          <div class="cp-brand-ver v-mono" id="sbVersion">v0.3.1</div>
+        </div>
+      </div>
+
+      <nav class="cp-nav">
+        <button class="cp-nav-item active" data-cp="overview">
+          <span class="cp-nav-left"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>Overview</span>
+        </button>
+        <button class="cp-nav-item" data-cp="security">
+          <span class="cp-nav-left"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>Security</span>
+        </button>
+        <button class="cp-nav-item" data-cp="activity">
+          <span class="cp-nav-left"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>Activity</span>
+        </button>
+        <button class="cp-nav-item" data-cp="settings">
+          <span class="cp-nav-left"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.604.852.997 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>Settings</span>
+        </button>
+        <button class="cp-nav-item" data-cp="updates">
+          <span class="cp-nav-left"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>Updates</span>
+          <span class="cp-count hidden" id="navUpdateBadge">1</span>
+        </button>
+      </nav>
+
+      <div class="cp-sidebar-foot">
+        <div style="display:flex;align-items:center;gap:7px;padding:4px 6px;font-size:11.5px;color:var(--v-muted);">
+          <span class="dot dot-muted" id="sbStatusDot"></span>
+          <span id="sbStatusText">Starting…</span>
+        </div>
+        <button class="v-btn v-btn-sm" style="width:100%;" type="button" onclick="openResetSheet('soft')">Reset Vault…</button>
+      </div>
+    </aside>
+
+    <main class="cp-main">
+      <header class="cp-header">
+        <h2 id="cpTitle">Overview</h2>
+        <button class="v-btn v-btn-sm" type="button" onclick="send('open_web_app')">Open Web App ↗</button>
+      </header>
+
+      <!-- Overview -->
+      <div class="cp-content" data-cp-pane="overview">
+        <div class="v-card" style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;">
+          <div style="display:flex;align-items:center;gap:12px;">
+            <span class="dot dot-muted" id="heroDot" style="width:9px;height:9px;"></span>
+            <div>
+              <div style="font-size:14px;font-weight:600;" id="heroTitle">Starting…</div>
+              <div class="v-mono" style="font-size:11px;color:var(--v-muted);margin-top:1px;" id="heroSub"></div>
+            </div>
+          </div>
+          <button class="v-btn v-btn-sm" type="button" id="tunnelToggleBtn" onclick="send('toggle_tunnel')">Pause Vault</button>
+        </div>
+
+        <div class="kpi-grid">
+          <div class="kpi-card">
+            <div class="v-label" style="margin:0;">Relay Latency</div>
+            <div class="kpi-val v-tabular" id="kpiLatency">—</div>
+            <div class="kpi-sub">Outbound TLS tunnel</div>
+          </div>
+          <div class="kpi-card">
+            <div class="v-label" style="margin:0;">Session Uptime</div>
+            <div class="kpi-val v-tabular" id="kpiUptime">—</div>
+            <div class="kpi-sub" id="kpiUptimeSub">Current connection</div>
+          </div>
+          <div class="kpi-card">
+            <div class="v-label" style="margin:0;">Ledger Size</div>
+            <div class="kpi-val v-tabular" id="kpiSize">0 KB</div>
+            <div class="kpi-sub">SQLCipher AES-256</div>
+          </div>
+        </div>
+
+        <div class="v-card">
+          <div class="v-label">Paired Device</div>
+          <div class="v-row">
+            <div>
+              <div style="display:flex;align-items:center;gap:7px;">
+                <span class="v-row-title" style="font-size:13px;" id="cpDeviceName"></span>
+                <span class="v-badge v-badge-green" id="cpPairedBadge">Paired</span>
+              </div>
+              <div class="v-row-sub" id="cpDeviceSub"></div>
+            </div>
+            <button class="v-btn v-btn-sm" type="button" onclick="openResetSheet('soft')">Re-pair…</button>
+          </div>
+        </div>
+
+        <div class="v-card">
+          <div class="v-label">Health &amp; Readiness</div>
+          <div class="v-row">
+            <div><div class="v-row-title">Encryption key</div><div class="v-row-sub" id="ovKeySub"></div></div>
+            <span class="v-badge v-badge-green" id="ovKeyBadge">Active</span>
+          </div>
+          <div class="v-row">
+            <div><div class="v-row-title">Credential storage</div><div class="v-row-sub" id="ovStoreSub"></div></div>
+            <span class="v-badge v-badge-neutral" id="ovStoreBadge"></span>
+          </div>
+          <div class="v-row">
+            <div><div class="v-row-title">Software update</div><div class="v-row-sub" id="ovUpdateSub"></div></div>
+            <button class="v-btn v-btn-sm" id="ovUpdateBtn" type="button" onclick="switchCpTab('updates')">Check</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- Security -->
+      <div class="cp-content hidden" data-cp-pane="security">
+        <div class="v-card">
+          <div class="v-label">Recovery Key (256-bit)</div>
+          <div class="v-row">
+            <div style="min-width:0;flex:1;">
+              <div class="v-row-title v-mono selectable" id="secKeyPreview" style="letter-spacing:0.06em;word-break:break-all;">•••• •••• •••• •••• •••• ••••</div>
+              <div class="v-row-sub">Decrypts <span class="v-mono">hearth.db</span>. Required when migrating to a new Mac.</div>
+            </div>
+            <div style="display:flex;gap:6px;flex-shrink:0;">
+              <button class="v-btn v-btn-sm" type="button" onclick="send('copy_recovery_key')">Copy</button>
+              <button class="v-btn v-btn-sm" type="button" id="secRevealBtn" onclick="toggleSecKey()">Reveal</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="v-card">
+          <div class="v-label">Encryption &amp; Key Storage</div>
+          <div class="v-row">
+            <div><div class="v-row-title">Database cipher</div><div class="v-row-sub">Bundled SQLCipher (AES-256-CBC + HMAC-SHA512)</div></div>
+            <span class="v-badge v-badge-green">Active</span>
+          </div>
+          <div class="v-row">
+            <div><div class="v-row-title">Master key backend</div><div class="v-row-sub" id="secMasterSub"></div></div>
+            <span class="v-badge v-badge-neutral" id="secMasterBadge"></span>
+          </div>
+          <div class="v-row">
+            <div><div class="v-row-title">Device token backend</div><div class="v-row-sub" id="secTokenSub"></div></div>
+            <span class="v-badge v-badge-neutral" id="secTokenBadge"></span>
+          </div>
+          <div class="v-row">
+            <div><div class="v-row-title">Network posture</div><div class="v-row-sub">Outbound-only TLS WebSocket; zero listening ports</div></div>
+            <span class="v-badge v-badge-blue">Stays local</span>
+          </div>
+        </div>
+
+        <div class="v-card">
+          <div class="v-label">Device Identity</div>
+          <div class="v-row">
+            <div><div class="v-row-title">Unpair this Mac</div><div class="v-row-sub">Disconnects tunnel and returns to setup. Keeps encrypted ledger.</div></div>
+            <button class="v-btn v-btn-sm v-btn-danger" type="button" onclick="openResetSheet('soft')">Unpair…</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- Activity -->
+      <div class="cp-content hidden" data-cp-pane="activity">
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+          <div class="v-seg" id="logFilter">
+            <button class="active" data-lf="all">All</button>
+            <button data-lf="tunnel">Tunnel</button>
+            <button data-lf="pairing">Pairing</button>
+            <button data-lf="update">Updates</button>
+            <button data-lf="system">System</button>
+          </div>
+          <div style="display:flex;gap:6px;">
+            <button class="v-btn v-btn-sm" type="button" onclick="copyLogs()">Copy Logs</button>
+            <button class="v-btn v-btn-sm" type="button" onclick="send('open_data_folder')">Data Folder</button>
+          </div>
+        </div>
+        <div class="log-box v-mono selectable" id="logList"></div>
+        <div style="font-size:11px;color:var(--v-faint);">Activity logs stay in memory and never include transaction amounts, merchants, or keys.</div>
+      </div>
+
+      <!-- Settings -->
+      <div class="cp-content hidden" data-cp-pane="settings">
+        <div class="v-card">
+          <div class="v-label">General</div>
+          <div class="v-row" style="flex-wrap:wrap;">
+            <div style="flex:1;min-width:160px;">
+              <div class="v-row-title">Device name</div>
+              <div class="v-row-sub">Saved to <span class="v-mono">agent.json</span></div>
+            </div>
+            <div style="display:flex;gap:6px;width:220px;max-width:100%;">
+              <input class="v-input" id="setDeviceName" style="height:28px;font-size:12px;" />
+              <button class="v-btn v-btn-sm" type="button" onclick="saveDeviceName()">Save</button>
+            </div>
+          </div>
+          <div class="v-row">
+            <div><div class="v-row-title">Launch at Login</div><div class="v-row-sub v-mono">app.hearthmoney.vault.plist</div></div>
+            <button class="v-switch" id="setLaunchSwitch" type="button" onclick="toggleLaunchAtLogin()"></button>
+          </div>
+          <div class="v-row">
+            <div><div class="v-row-title">Appearance</div><div class="v-row-sub">Window theme (menu bar follows macOS)</div></div>
+            <div class="v-seg" id="settingsThemeSeg">
+              <button data-st="dark">Dark</button>
+              <button data-st="light">Light</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="v-card">
+          <div class="v-label">Connection &amp; Storage</div>
+          <div class="v-row">
+            <div><div class="v-row-title">Relay server</div><div class="v-row-sub v-mono selectable" id="setServerUrl"></div></div>
+            <button class="v-btn v-btn-sm" type="button" onclick="send('test_connection')">Test</button>
+          </div>
+          <div class="v-row">
+            <div style="min-width:0;flex:1;"><div class="v-row-title">Data directory</div><div class="v-row-sub v-mono selectable" id="setDataDir" style="font-size:11px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;"></div></div>
+            <button class="v-btn v-btn-sm" type="button" onclick="send('open_data_folder')">Reveal</button>
+          </div>
+        </div>
+
+        <div class="danger-card">
+          <div class="v-label" style="color:var(--v-red);">Danger Zone</div>
+          <div class="v-row">
+            <div>
+              <div class="v-row-title">Reset &amp; re-run onboarding</div>
+              <div class="v-row-sub">Unpair while keeping data, or wipe everything to test a fresh setup.</div>
+            </div>
+            <button class="v-btn v-btn-sm v-btn-danger" type="button" onclick="openResetSheet('full')">Reset Vault…</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- Updates -->
+      <div class="cp-content hidden" data-cp-pane="updates">
+        <div class="v-card">
+          <div style="display:flex;align-items:flex-start;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-bottom:10px;">
+            <div>
+              <div style="display:flex;align-items:center;gap:8px;">
+                <span style="font-size:15px;font-weight:600;" id="updTitle">Hearth Vault</span>
+                <span class="v-badge v-badge-green hidden" id="updBadge">Ed25519 verified</span>
+              </div>
+              <div class="v-row-sub" id="updSub"></div>
+            </div>
+            <div style="display:flex;gap:6px;">
+              <button class="v-btn v-btn-sm" type="button" id="updCheckBtn" onclick="send('check_updates')">Check Again</button>
+              <button class="v-btn v-btn-sm v-btn-primary hidden" type="button" id="updInstallBtn" onclick="send('install_update')">Install &amp; Restart</button>
+            </div>
+          </div>
+          <div id="updNotesWrap" class="hidden" style="padding:10px 12px;border-radius:8px;background:var(--v-input);border:1px solid var(--v-hairline);">
+            <div class="v-label" style="margin-bottom:4px;">Release Notes</div>
+            <pre class="notes selectable" id="updNotes"></pre>
+          </div>
+        </div>
+        <div class="v-card">
+          <div class="v-row">
+            <div><div class="v-row-title">Background update checks</div><div class="v-row-sub">Checks GitHub releases every 24 hours; verifies Ed25519 signature before install.</div></div>
+            <span class="v-badge v-badge-neutral">Every 24h</span>
+          </div>
+        </div>
+      </div>
+    </main>
+  </section>
+
+  <!-- ==================== RESET MODAL ==================== -->
+  <div class="sheet-backdrop hidden" id="resetSheet" role="dialog" aria-modal="true">
+    <div class="sheet-modal">
+      <div class="sheet-head">
+        <div>
+          <h3 style="margin:0;font-size:14.5px;font-weight:600;">Reset Hearth Vault</h3>
+          <div style="font-size:11.5px;color:var(--v-muted);margin-top:2px;">Stop the tunnel and restart the first-run onboarding wizard.</div>
+        </div>
+        <button class="v-btn v-btn-sm v-btn-ghost" type="button" onclick="closeResetSheet()" style="padding:0 6px;">✕</button>
+      </div>
+      <div class="sheet-body" id="resetFormPane">
+        <div style="display:flex;flex-direction:column;gap:8px;">
+          <button class="reset-opt selected" id="optSoft" type="button" onclick="setResetMode('soft')">
+            <span class="radio-dot"></span>
+            <div>
+              <div style="font-size:12.5px;font-weight:600;">Unpair &amp; Re-onboard (Keep Ledger)</div>
+              <div style="font-size:11.5px;color:var(--v-muted);margin-top:1px;">Clears pairing token, config, and LaunchAgent. Preserves <span class="v-mono">hearth.db</span> and your master key.</div>
+            </div>
+          </button>
+          <button class="reset-opt" id="optFull" type="button" onclick="setResetMode('full')">
+            <span class="radio-dot"></span>
+            <div>
+              <div style="font-size:12.5px;font-weight:600;color:var(--v-red);">Full Factory Reset (Wipe Everything)</div>
+              <div style="font-size:11.5px;color:var(--v-muted);margin-top:1px;">Deletes the encrypted database, master key, Keychain entries, config, and LaunchAgent.</div>
+            </div>
+          </button>
+        </div>
+        <div>
+          <div class="v-label">What Changes</div>
+          <div class="artifact-list v-mono" id="resetArtifacts"></div>
+        </div>
+        <div style="display:flex;flex-direction:column;gap:7px;">
+          <label class="v-check-row" style="font-size:11.5px;">
+            <input type="checkbox" id="resetRevokeCheck" checked />
+            <span>Also revoke this device on <span class="v-mono" id="resetServerHost">hearthmoney.app</span></span>
+          </label>
+          <label class="v-check-row hidden" id="backupCheckRow" style="font-size:11.5px;">
+            <input type="checkbox" id="resetBackupCheck" checked />
+            <span>Copy encrypted <span class="v-mono">hearth.db</span> to <span class="v-mono">~/Desktop/</span> first (keys excluded)</span>
+          </label>
+        </div>
+        <div id="resetConfirmWrap" class="hidden">
+          <div class="v-label" style="color:var(--v-red);">Type RESET to confirm</div>
+          <input class="v-input v-mono" id="resetConfirmInput" placeholder="RESET" oninput="updateResetBtn()" style="height:30px;font-size:12px;" />
+        </div>
+      </div>
+      <div class="sheet-body hidden" id="resetProgressPane" style="padding:24px 20px;text-align:center;">
+        <div style="font-size:13.5px;font-weight:600;" id="resetProgLabel">Resetting vault…</div>
+        <div class="prog-track" style="margin:6px 0;"><div class="prog-fill" id="resetProgFill" style="width:45%;"></div></div>
+        <div style="font-size:11.5px;color:var(--v-muted);">Onboarding will open automatically when complete.</div>
+      </div>
+      <div class="sheet-foot" id="resetFoot">
+        <button class="v-btn v-btn-sm" type="button" onclick="closeResetSheet()">Cancel</button>
+        <button class="v-btn v-btn-sm v-btn-danger-solid" id="resetRunBtn" type="button" onclick="runReset()">Unpair &amp; Restart Onboarding</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ==================== IMPORT RECOVERY KEY MODAL ==================== -->
+  <div class="sheet-backdrop hidden" id="importSheet" role="dialog" aria-modal="true">
+    <div class="sheet-modal" style="max-width:420px;">
+      <div class="sheet-head">
+        <div>
+          <h3 style="margin:0;font-size:14px;font-weight:600;">Restore Recovery Key</h3>
+          <div style="font-size:11.5px;color:var(--v-muted);margin-top:2px;">Paste your 64-character hex key (spaces and hyphens are ignored).</div>
+        </div>
+        <button class="v-btn v-btn-sm v-btn-ghost" type="button" onclick="closeImportSheet()" style="padding:0 6px;">✕</button>
+      </div>
+      <div class="sheet-body">
+        <textarea class="v-input v-mono" id="importKeyInput" placeholder="9F4C 2B8A E10D 7743 …"></textarea>
+        <div id="importKeyErr" class="v-callout v-callout-red hidden"></div>
+      </div>
+      <div class="sheet-foot">
+        <button class="v-btn v-btn-sm" type="button" onclick="closeImportSheet()">Cancel</button>
+        <button class="v-btn v-btn-sm v-btn-primary" type="button" onclick="submitImportKey()">Import Key</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="toast"></div>
+
+<script>
+  function hearthMarkSvg(size, uid) {
+    return `<svg width="${size}" height="${size}" viewBox="0 0 64 64" fill="none" aria-hidden="true">
+      <defs>
+        <radialGradient id="bg-${uid}" cx="32" cy="28" r="36" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stop-color="#142126"/><stop offset="48%" stop-color="#0e1218"/><stop offset="100%" stop-color="#080a0f"/>
+        </radialGradient>
+        <linearGradient id="rim-${uid}" x1="32" y1="2" x2="32" y2="62" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stop-color="#8b97ad" stop-opacity="0.3"/><stop offset="100%" stop-color="#697589" stop-opacity="0.18"/>
+        </linearGradient>
+        <linearGradient id="rl-${uid}" x1="25" y1="46" x2="39" y2="27" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stop-color="#0f5c44"/><stop offset="35%" stop-color="#219b70"/><stop offset="65%" stop-color="#6ef2be"/><stop offset="100%" stop-color="#12664b"/>
+        </linearGradient>
+        <linearGradient id="ru-${uid}" x1="24" y1="26" x2="35" y2="10" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stop-color="#136a4e"/><stop offset="45%" stop-color="#62efba"/><stop offset="100%" stop-color="#19835e"/>
+        </linearGradient>
+        <linearGradient id="gr-${uid}" x1="26" y1="47" x2="38" y2="12" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stop-color="#d4aa5a"/><stop offset="50%" stop-color="#fce9b8"/><stop offset="100%" stop-color="#e5c176"/>
+        </linearGradient>
+      </defs>
+      <rect x="2" y="2" width="60" height="60" rx="14.5" fill="url(#bg-${uid})" stroke="url(#rim-${uid})" stroke-width="1"/>
+      <path d="M14.5 27.6L22.5 20.4L21.4 31.4Z" fill="#5e687a" stroke="rgba(255,255,255,0.2)" stroke-width="0.5"/>
+      <path d="M14.5 27.6L24.2 36.8L22.2 43.2L18 43.6Z" fill="#3a4250" stroke="rgba(255,255,255,0.14)" stroke-width="0.5"/>
+      <path d="M24.2 36.8L32 43.4L32 54.4L22.2 43.2Z" fill="#2c3c40" stroke="rgba(164,235,204,0.18)" stroke-width="0.5"/>
+      <path d="M49.5 27.6L41.5 20.4L42.6 31.4Z" fill="#4a5364" stroke="rgba(255,255,255,0.16)" stroke-width="0.5"/>
+      <path d="M49.5 27.6L39.8 36.8L41.8 43.2L46 43.6Z" fill="#2c3340" stroke="rgba(255,255,255,0.12)" stroke-width="0.5"/>
+      <path d="M39.8 36.8L32 43.4L32 54.4L41.8 43.2Z" fill="#314447" stroke="rgba(164,235,204,0.22)" stroke-width="0.5"/>
+      <path d="M32 53.6C30.2 48.2 29 43 29.6 39C30.2 35 34 32.8 35.8 29.8C37.2 27.2 36.2 24.4 33.4 22C30.6 19.6 26.8 21.4 26.8 25C26.8 28 29.8 30.2 32.2 32.2L32 53.6Z" fill="#0d523d"/>
+      <path d="M31.7 52.8C28 46 26 40.4 27.5 35.8C28.8 31.8 33.4 29.4 35.4 26.6C36.2 25.4 36 24 35.2 23C38 25.2 39.2 28.4 37.8 32C36.2 35.4 31.4 38.2 30.2 42.2C29.2 45.4 30 48.8 31.7 52.8Z" fill="url(#rl-${uid})"/>
+      <path d="M28.6 28.6C25 25.8 24.6 21.4 27.6 18C30 15.2 32.4 13 31.8 8.8C34.8 11.4 35.6 15.2 33.8 18.6C32 21.8 28.8 23.4 28.6 26C28.5 27 28.6 27.9 28.6 28.6Z" fill="url(#ru-${uid})"/>
+      <path d="M30.4 48.2C29.4 44.2 30.2 40.8 33.4 37.6C36.2 34.8 38.2 32 37.8 28.6" stroke="url(#gr-${uid})" stroke-width="1.05" stroke-linecap="round"/>
+      <path d="M27.2 25.6C25.8 23 26.6 19.8 29.4 17C31.4 15 32.8 13.2 32.4 10.6" stroke="url(#gr-${uid})" stroke-width="0.95" stroke-linecap="round"/>
+    </svg>`;
+  }
+  document.getElementById("emblem-welcome").innerHTML = hearthMarkSvg(52, "w");
+  document.getElementById("emblem-ob-bar").innerHTML = hearthMarkSvg(20, "ob");
+  document.getElementById("emblem-sidebar").innerHTML = hearthMarkSvg(26, "s");
+
+  function send(cmd, payload) {
+    if (window.ipc && typeof window.ipc.postMessage === "function") {
+      window.ipc.postMessage(JSON.stringify({ cmd, payload: payload || {} }));
+    }
+  }
+
+  function esc(s) {
+    return String(s ?? "").replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;").replace(/"/g,"&quot;");
+  }
+
+  function fmtBytes(b) {
+    if (!b) return "0 KB";
+    if (b < 1024) return `${b} B`;
+    if (b < 1048576) return `${(b/1024).toFixed(1)} KB`;
+    if (b < 1073741824) return `${(b/1048576).toFixed(1)} MB`;
+    return `${(b/1073741824).toFixed(2)} GB`;
+  }
+
+  function fmtUptime(sinceEpoch) {
+    if (!sinceEpoch) return "—";
+    const diff = Math.max(0, Math.floor(Date.now()/1000) - sinceEpoch);
+    if (diff < 60) return `${diff}s`;
+    const m = Math.floor(diff / 60);
+    if (m < 60) return `${m}m`;
+    const h = Math.floor(m / 60);
+    if (h < 24) return `${h}h ${m % 60}m`;
+    return `${Math.floor(h / 24)}d ${h % 24}h`;
+  }
+
+  function hostOf(url) {
+    try { return new URL(url).host; } catch { return url || "hearthmoney.app"; }
+  }
+
+  let toastTimer;
+  function showToast(msg) {
+    const el = document.getElementById("toast");
+    el.textContent = msg;
+    el.style.opacity = "1";
+    el.style.transform = "translateX(-50%) translateY(0)";
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => {
+      el.style.opacity = "0";
+      el.style.transform = "translateX(-50%) translateY(10px)";
+    }, 2400);
+  }
+
+  let state = null;
+  let currentMode = null;
+  let currentTab = "overview";
+  let obStep = 0;
+  let obKeyHex = null;
+  let obKeyMasked = false;
+  let secKeyHex = null;
+  let logFilter = "all";
+  let resetMode = "soft";
+  let initializedInputs = false;
+
+  const CP_TITLES = { overview: "Overview", security: "Security & Keys", activity: "Activity Log", settings: "Settings", updates: "Software Updates" };
+
+  function renderMode() {
+    document.getElementById("view-onboarding").classList.toggle("hidden", currentMode !== "onboarding");
+    document.getElementById("view-control").classList.toggle("hidden", currentMode !== "control");
+  }
+
+  function renderObKey() {
+    const box = document.getElementById("obKeyBox");
+    if (!obKeyHex) {
+      box.innerHTML = Array.from({length:16}, () => `<div class="key-chunk v-mono masked">••••</div>`).join("");
+      return;
+    }
+    const upper = obKeyHex.toUpperCase();
+    const chunks = [];
+    for (let i = 0; i < upper.length; i += 4) chunks.push(upper.slice(i, i + 4));
+    box.innerHTML = chunks.map(c => `<div class="key-chunk v-mono ${obKeyMasked ? 'masked' : 'selectable'}">${esc(c)}</div>`).join("");
+  }
+
+  function toggleObKeyMask() { obKeyMasked = !obKeyMasked; renderObKey(); }
+  function copyObKey() { send("copy_recovery_key"); }
+
+  function goObStep(n) {
+    obStep = Math.max(0, Math.min(4, n));
+    if (obStep !== 2) { obKeyHex = null; }
+    document.querySelectorAll(".ob-pane").forEach(p => p.classList.toggle("hidden", Number(p.dataset.ob) !== obStep));
+    document.querySelectorAll(".ob-step-pill").forEach(p => {
+      const s = Number(p.dataset.step);
+      p.classList.toggle("active", s === obStep);
+      p.classList.toggle("done", s < obStep);
+    });
+    document.getElementById("obStepCounter").textContent = `${obStep + 1} / 5`;
+    document.getElementById("obFooter").classList.toggle("hidden", obStep === 4);
+    if (obStep === 2) {
+      obKeyMasked = false;
+      renderObKey();
+      send("prepare_recovery_key", { target: "onboarding" });
+    }
+    if (obStep === 3 && state && state.pairing.status !== "waiting" && state.pairing.status !== "starting") {
+      send("start_pairing");
+    }
+    updateObNav();
+  }
+
+  function updateObNav() {
+    const back = document.getElementById("obBackBtn");
+    const next = document.getElementById("obNextBtn");
+    const hint = document.getElementById("obGateHint");
+    back.textContent = obStep === 0 ? "Restore Key…" : "← Back";
+    const labels = ["Set Up This Vault →", "Continue →", "Continue to Pairing →", "Check Status"];
+    next.textContent = labels[obStep] || "Continue →";
+    const gated = obStep === 2 && !document.getElementById("obKeySaved").checked;
+    next.disabled = gated || obStep === 3;
+    next.classList.toggle("hidden", obStep === 3);
+    hint.classList.toggle("hidden", !gated);
+  }
+
+  function stepOb(dir) {
+    if (obStep === 0 && dir === -1) { openImportSheet(); return; }
+    if (obStep === 1 && dir === 1) {
+      send("save_setup", {
+        device_name: document.getElementById("obDeviceName").value.trim(),
+        server_url: document.getElementById("obServerUrl").value.trim(),
+        launch_at_login: document.getElementById("obLaunchSwitch").classList.contains("on"),
+      });
+    }
+    if (obStep === 3 && dir === -1) {
+      send("cancel_pairing");
+    }
+    goObStep(obStep + dir);
+  }
+
+  function copyPairCode() {
+    if (state && state.pairing.code) {
+      send("copy_text", { text: state.pairing.code, label: `Pairing code ${state.pairing.code}` });
+    }
+  }
+  function openVerificationUrl() {
+    if (state && state.pairing.verification_url) {
+      send("open_url", { url: state.pairing.verification_url });
+    }
+  }
+
+  function switchCpTab(tab) {
+    currentTab = tab;
+    if (tab !== "security") {
+      secKeyHex = null;
+      document.getElementById("secKeyPreview").textContent = "•••• •••• •••• •••• •••• ••••";
+      document.getElementById("secRevealBtn").textContent = "Reveal";
+    }
+    document.querySelectorAll(".cp-nav-item").forEach(b => b.classList.toggle("active", b.dataset.cp === tab));
+    document.querySelectorAll("[data-cp-pane]").forEach(p => p.classList.toggle("hidden", p.dataset.cpPane !== tab));
+    document.getElementById("cpTitle").textContent = CP_TITLES[tab] || tab;
+  }
+  document.querySelectorAll(".cp-nav-item").forEach(b => b.addEventListener("click", () => switchCpTab(b.dataset.cp)));
+
+  function toggleSecKey() {
+    if (secKeyHex) {
+      secKeyHex = null;
+      document.getElementById("secKeyPreview").textContent = "•••• •••• •••• •••• •••• ••••";
+      document.getElementById("secRevealBtn").textContent = "Reveal";
+    } else {
+      send("prepare_recovery_key", { target: "security" });
+    }
+  }
+
+  document.querySelectorAll("#logFilter button").forEach(btn => {
+    btn.addEventListener("click", () => {
+      document.querySelectorAll("#logFilter button").forEach(b => b.classList.remove("active"));
+      btn.classList.add("active");
+      logFilter = btn.dataset.lf;
+      renderLogs();
+    });
+  });
+
+  function renderLogs() {
+    const box = document.getElementById("logList");
+    const items = (state?.logs || []).filter(l => logFilter === "all" || l.kind === logFilter);
+    if (!items.length) {
+      box.innerHTML = `<div style="padding:18px;text-align:center;color:var(--v-faint);font-size:11.5px;">No activity events yet.</div>`;
+      return;
+    }
+    const dotMap = { ok: "dot-green", warn: "dot-amber", err: "dot-red", info: "dot-blue" };
+    box.innerHTML = items.slice().reverse().map(l =>
+      `<div class="log-line"><span class="log-ts">${esc(l.ts)}</span><span class="dot ${dotMap[l.level] || 'dot-muted'}" style="width:6px;height:6px;box-shadow:none;"></span><span class="log-msg">${esc(l.msg)}</span></div>`
+    ).join("");
+  }
+
+  function copyLogs() {
+    const txt = (state?.logs || []).map(l => `[${l.ts}] [${l.kind}] ${l.msg}`).join("\n");
+    send("copy_text", { text: txt, label: "Activity logs" });
+  }
+
+  function saveDeviceName() {
+    const name = document.getElementById("setDeviceName").value.trim();
+    if (!name) return;
+    send("save_settings", { device_name: name });
+  }
+  function toggleLaunchAtLogin() {
+    const sw = document.getElementById("setLaunchSwitch");
+    send("save_settings", { launch_at_login: !sw.classList.contains("on") });
+  }
+  document.querySelectorAll("#settingsThemeSeg button").forEach(b =>
+    b.addEventListener("click", () => send("save_settings", { theme: b.dataset.st }))
+  );
+
+  function openResetSheet(mode) {
+    document.getElementById("resetFormPane").classList.remove("hidden");
+    document.getElementById("resetProgressPane").classList.add("hidden");
+    document.getElementById("resetFoot").classList.remove("hidden");
+    document.getElementById("resetConfirmInput").value = "";
+    document.getElementById("resetRevokeCheck").checked = Boolean(state?.is_paired);
+    document.getElementById("resetServerHost").textContent = hostOf(state?.server_url);
+    setResetMode(mode || "soft");
+    document.getElementById("resetSheet").classList.remove("hidden");
+  }
+  function closeResetSheet() { document.getElementById("resetSheet").classList.add("hidden"); }
+  function setResetMode(mode) {
+    resetMode = mode;
+    const isFull = mode === "full";
+    document.getElementById("optSoft").className = `reset-opt ${!isFull ? "selected" : ""}`;
+    document.getElementById("optFull").className = `reset-opt ${isFull ? "selected full" : ""}`;
+    document.getElementById("backupCheckRow").classList.toggle("hidden", !isFull);
+    document.getElementById("resetConfirmWrap").classList.toggle("hidden", !isFull);
+    const sz = fmtBytes(state?.storage?.db_size_bytes || 0);
+    const items = [
+      ["vault.token", true],
+      ["agent.json", true],
+      ["LaunchAgent plist", true],
+      ["Keychain token", true],
+      [`hearth.db (${sz})`, isFull],
+      ["master.key / Keychain", isFull],
+    ];
+    document.getElementById("resetArtifacts").innerHTML = items.map(([name, del]) =>
+      `<div class="artifact-item"><span style="color:var(--v-text-2);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(name)}</span><span style="color:${del ? 'var(--v-red)' : 'var(--v-green)'};font-weight:600;">${del ? 'Delete' : 'Keep'}</span></div>`
+    ).join("");
+    updateResetBtn();
+  }
+  function updateResetBtn() {
+    const btn = document.getElementById("resetRunBtn");
+    if (resetMode === "full") {
+      btn.textContent = "Wipe Vault & Restart Onboarding";
+      btn.disabled = document.getElementById("resetConfirmInput").value.trim() !== "RESET";
+    } else {
+      btn.textContent = "Unpair & Restart Onboarding";
+      btn.disabled = false;
+    }
+  }
+  function runReset() {
+    document.getElementById("resetFormPane").classList.add("hidden");
+    document.getElementById("resetFoot").classList.add("hidden");
+    document.getElementById("resetProgressPane").classList.remove("hidden");
+    document.getElementById("resetProgLabel").textContent = "Stopping tunnel & resetting vault…";
+    document.getElementById("resetProgFill").style.width = "60%";
+    send("reset_vault", {
+      full: resetMode === "full",
+      backup: resetMode === "full" && document.getElementById("resetBackupCheck").checked,
+      revoke: document.getElementById("resetRevokeCheck").checked,
+    });
+  }
+
+  function openImportSheet() {
+    document.getElementById("importKeyInput").value = "";
+    document.getElementById("importKeyErr").classList.add("hidden");
+    document.getElementById("importSheet").classList.remove("hidden");
+  }
+  function closeImportSheet() { document.getElementById("importSheet").classList.add("hidden"); }
+  function submitImportKey() {
+    send("import_recovery_key", { hex: document.getElementById("importKeyInput").value });
+  }
+
+  function backendLabel(b) {
+    if (b === "keychain") return ["macOS Keychain", "v-badge-green"];
+    if (b === "file") return ["mode-0600 file", "v-badge-amber"];
+    return ["Not created", "v-badge-neutral"];
+  }
+
+  function renderCountdown() {
+    if (!state) return;
+    if (currentMode === "onboarding" && obStep === 3 && state.pairing.status === "waiting" && state.pairing.expires_at_epoch) {
+      const rem = Math.max(0, state.pairing.expires_at_epoch - Math.floor(Date.now()/1000));
+      const m = Math.floor(rem / 60), s = String(rem % 60).padStart(2, "0");
+      document.getElementById("obCountdown").textContent = rem > 0 ? `Expires in ${m}:${s}` : "Code expired";
+    }
+    if (currentMode === "control" && state.tunnel_state === "connected") {
+      document.getElementById("kpiUptime").textContent = fmtUptime(state.connected_since_epoch);
+    }
+  }
+  setInterval(renderCountdown, 1000);
+
+  window.__HEARTH_STATE__ = function(s) {
+    const prevPairing = state?.pairing?.status;
+    state = s;
+    document.documentElement.setAttribute("data-theme", s.theme === "light" ? "light" : "dark");
+    document.querySelectorAll("#settingsThemeSeg button").forEach(b => b.classList.toggle("active", b.dataset.st === s.theme));
+
+    if (!currentMode) {
+      currentMode = s.mode;
+      currentTab = s.tab || "overview";
+      renderMode();
+      if (currentMode === "onboarding") goObStep(0);
+      else switchCpTab(currentTab);
+      if (s.open_reset) openResetSheet(s.reset_mode || "soft");
+    }
+
+    if (!initializedInputs) {
+      document.getElementById("obDeviceName").value = s.device_name || "";
+      document.getElementById("obServerUrl").value = s.server_url || "";
+      document.getElementById("obLaunchSwitch").classList.toggle("on", Boolean(s.launch_at_login));
+      document.getElementById("setDeviceName").value = s.device_name || "";
+      initializedInputs = true;
+    }
+
+    // Onboarding details
+    document.getElementById("obDataDir").textContent = s.storage.root;
+    document.getElementById("obKeyBackendNote").textContent = s.storage.keychain_compiled
+      ? "Keys are saved in macOS Keychain (app.hearthmoney.vault)."
+      : "Built without Keychain; keys are saved as mode-0600 files.";
+    document.getElementById("obKeyBackendBadge").textContent = s.storage.keychain_compiled ? "Keychain" : "File (0600)";
+    document.getElementById("obPairDeviceLabel").textContent = s.device_name;
+    document.getElementById("obDoneDevice").textContent = s.device_name;
+    document.getElementById("obOpenPairBtn").textContent = `Open ${hostOf(s.server_url)} ↗`;
+    document.getElementById("obDoneKey").textContent = s.storage.master_key_backend === "keychain" ? "macOS Keychain" : "mode-0600 file";
+    document.getElementById("obDoneLogin").textContent = s.launch_at_login ? "Enabled" : "Disabled";
+    document.getElementById("obDoneTunnel").textContent = s.tunnel_state === "connected" ? "Connected" : "Connecting…";
+
+    // Pairing card
+    const p = s.pairing;
+    const errEl = document.getElementById("obPairError");
+    document.getElementById("obPairCode").textContent = p.code || "····-····";
+    document.getElementById("obOpenPairBtn").disabled = !p.verification_url;
+    if (p.status === "starting") {
+      document.getElementById("obCountdown").textContent = "Requesting code…";
+      document.getElementById("obPairStatusText").textContent = "Contacting relay server…";
+      errEl.classList.add("hidden");
+    } else if (p.status === "waiting") {
+      renderCountdown();
+      document.getElementById("obPairStatusText").textContent = `Waiting for confirmation at ${hostOf(s.server_url)}…`;
+      errEl.classList.add("hidden");
+    } else if (p.status === "error") {
+      document.getElementById("obCountdown").textContent = "Pairing failed";
+      document.getElementById("obPairStatusText").textContent = "Click New Code to retry.";
+      errEl.textContent = p.error || "Pairing could not be completed.";
+      errEl.classList.remove("hidden");
+    } else if (p.status === "paired" && prevPairing !== "paired" && currentMode === "onboarding" && obStep === 3) {
+      goObStep(4);
+    }
+
+    // Sidebar & overview
+    document.getElementById("sbVersion").textContent = `v${s.version}`;
+    const host = hostOf(s.server_url);
+    const ts = s.tunnel_state;
+    const dotCls = ts === "connected" ? "dot-green" : (ts === "connecting" || ts === "reconnecting") ? "dot-amber pulse" : "dot-muted";
+    const statusText = ts === "connected" ? "Connected" : ts === "connecting" ? "Connecting…" : ts === "reconnecting" ? (s.tunnel_detail || "Reconnecting…") : s.is_paired ? "Paused" : "Not paired";
+    document.getElementById("sbStatusDot").className = `dot ${dotCls}`;
+    document.getElementById("sbStatusText").textContent = statusText;
+    document.getElementById("heroDot").className = `dot ${dotCls}`;
+    document.getElementById("heroTitle").textContent = ts === "connected" ? `Connected to ${host}` : ts === "reconnecting" ? (s.tunnel_detail || "Reconnecting…") : ts === "connecting" ? `Connecting to ${host}…` : s.is_paired ? "Vault tunnel paused" : "Vault not paired";
+    document.getElementById("heroSub").textContent = s.is_paired ? (s.tunnel_url || s.server_url) : "Run Reset Vault to launch onboarding.";
+    const tbtn = document.getElementById("tunnelToggleBtn");
+    tbtn.textContent = (ts === "connected" || ts === "connecting" || ts === "reconnecting") ? "Pause Vault" : "Start Vault";
+    tbtn.disabled = !s.is_paired;
+
+    document.getElementById("kpiLatency").textContent = s.latency_ms != null ? `${s.latency_ms} ms` : "—";
+    document.getElementById("kpiUptime").textContent = ts === "connected" ? fmtUptime(s.connected_since_epoch) : (s.is_paired ? "Paused" : "—");
+    document.getElementById("kpiSize").textContent = fmtBytes(s.storage.db_size_bytes);
+
+    document.getElementById("cpDeviceName").textContent = s.device_name;
+    document.getElementById("cpPairedBadge").textContent = s.is_paired ? "Primary" : "Unpaired";
+    document.getElementById("cpPairedBadge").className = `v-badge ${s.is_paired ? "v-badge-green" : "v-badge-amber"}`;
+    document.getElementById("cpDeviceSub").textContent = `macOS · v${s.version} · ${host}`;
+
+    const [mbText, mbCls] = backendLabel(s.storage.master_key_backend);
+    const [tbText, tbCls] = backendLabel(s.storage.vault_token_backend);
+    document.getElementById("ovKeySub").textContent = s.storage.has_master_key ? "256-bit key present (SQLCipher)" : "Will be generated on first pair";
+    document.getElementById("ovKeyBadge").textContent = s.storage.has_master_key ? "Ready" : "Pending";
+    document.getElementById("ovStoreSub").textContent = s.storage.master_key_backend === "keychain" ? "macOS Keychain (app.hearthmoney.vault)" : "Local mode-0600 file in data folder";
+    document.getElementById("ovStoreBadge").textContent = mbText;
+    document.getElementById("ovStoreBadge").className = `v-badge ${mbCls}`;
+
+    document.getElementById("secMasterSub").textContent = s.storage.master_key_backend === "keychain" ? "Stored in macOS Keychain (app.hearthmoney.vault)" : "Stored as master.key (0600)";
+    document.getElementById("secMasterBadge").textContent = mbText;
+    document.getElementById("secMasterBadge").className = `v-badge ${mbCls}`;
+    document.getElementById("secTokenSub").textContent = s.storage.vault_token_backend === "keychain" ? "Stored in macOS Keychain (app.hearthmoney.vault)" : "Stored as vault.token (0600)";
+    document.getElementById("secTokenBadge").textContent = tbText;
+    document.getElementById("secTokenBadge").className = `v-badge ${tbCls}`;
+
+    // Settings
+    document.getElementById("setLaunchSwitch").classList.toggle("on", Boolean(s.launch_at_login));
+    document.getElementById("setServerUrl").textContent = s.server_url;
+    document.getElementById("setDataDir").textContent = s.storage.root;
+
+    // Updates
+    const u = s.update;
+    document.getElementById("navUpdateBadge").classList.toggle("hidden", u.status !== "available");
+    document.getElementById("ovUpdateSub").textContent = u.status === "available" ? `${u.tag} available · Ed25519 verified` : u.status === "up_to_date" ? `Up to date (v${s.version})` : `Installed v${s.version}`;
+    document.getElementById("ovUpdateBtn").textContent = u.status === "available" ? "Review" : "Check";
+    document.getElementById("ovUpdateBtn").className = `v-btn v-btn-sm ${u.status === "available" ? "v-btn-primary" : ""}`;
+    document.getElementById("updTitle").textContent = u.status === "available" ? `Hearth Vault ${u.tag}` : `Hearth Vault v${s.version}`;
+    document.getElementById("updBadge").classList.toggle("hidden", u.status !== "available");
+    document.getElementById("updSub").textContent = u.status === "checking" ? "Checking GitHub releases…" : u.status === "installing" ? "Downloading, verifying signature, and restarting…" : u.status === "available" ? `Installed: v${s.version} · Signed macOS arm64 update` : u.status === "up_to_date" ? "You’re on the latest signed release." : u.status === "error" ? (u.error || "Update check failed.") : "Signed releases from github.com/gu-xie/hearth-money.";
+    document.getElementById("updCheckBtn").disabled = u.status === "checking" || u.status === "installing";
+    document.getElementById("updInstallBtn").classList.toggle("hidden", u.status !== "available");
+    document.getElementById("updNotesWrap").classList.toggle("hidden", !u.notes || u.status !== "available");
+    document.getElementById("updNotes").textContent = u.notes || "";
+
+    renderLogs();
+  };
+
+  window.__HEARTH_EVENT__ = function(evt) {
+    if (evt.type === "toast") { showToast(evt.message); }
+    else if (evt.type === "recovery_key") {
+      if (evt.target === "onboarding") { obKeyHex = evt.hex; renderObKey(); }
+      else {
+        secKeyHex = evt.hex;
+        document.getElementById("secKeyPreview").textContent = evt.hex.match(/.{1,4}/g).join(" ").toUpperCase();
+        document.getElementById("secRevealBtn").textContent = "Hide";
+      }
+    } else if (evt.type === "import_result") {
+      if (evt.ok) {
+        closeImportSheet();
+        showToast("Recovery key imported");
+      } else {
+        const el = document.getElementById("importKeyErr");
+        el.textContent = evt.error || "Invalid recovery key.";
+        el.classList.remove("hidden");
+      }
+    } else if (evt.type === "reset_done") {
+      document.getElementById("resetProgFill").style.width = "100%";
+      setTimeout(() => {
+        closeResetSheet();
+        if (evt.ok) {
+          initializedInputs = false;
+          document.getElementById("obKeySaved").checked = false;
+          currentMode = "onboarding";
+          renderMode();
+          goObStep(0);
+          showToast(evt.warning ? evt.warning : (evt.full ? "Full reset complete" : "Vault unpaired — ledger preserved"));
+        } else {
+          showToast(evt.error || "Reset failed");
+        }
+      }, 280);
+    } else if (evt.type === "navigate") {
+      if (evt.mode) { currentMode = evt.mode; renderMode(); }
+      if (currentMode === "onboarding") {
+        goObStep(evt.ob_step ?? 0);
+      } else if (evt.tab) {
+        switchCpTab(evt.tab);
+      }
+      if (evt.open_reset) openResetSheet(evt.reset_mode || "soft");
+      else closeResetSheet();
+    }
+  };
+
+  send("ready");
+</script>
+</body>
+</html>

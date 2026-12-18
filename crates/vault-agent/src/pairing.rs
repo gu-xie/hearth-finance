@@ -78,8 +78,27 @@ pub fn save_paired_vault(
     paths.ensure_dir()?;
     paths.save_vault_token(vault_token)?;
     cfg.tunnel_url = Some(tunnel_url.to_string());
+    cfg.onboarding_completed = true;
     paths.save_config(cfg)?;
     let _ = paths.load_or_create_master_key()?;
+    Ok(())
+}
+
+pub async fn revoke_self_vault(
+    client: &reqwest::Client,
+    server_url: &str,
+    vault_token: &str,
+) -> Result<()> {
+    let url = format!(
+        "{}/api/v1/vaults/self/revoke",
+        server_url.trim_end_matches('/')
+    );
+    client
+        .post(&url)
+        .bearer_auth(vault_token)
+        .send()
+        .await?
+        .error_for_status()?;
     Ok(())
 }
 

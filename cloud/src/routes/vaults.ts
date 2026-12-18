@@ -195,6 +195,20 @@ export function createVaultsRouter() {
     });
   });
 
+  // Called by a paired `hearth-vault` agent using its own bearer token during Reset/Unpair.
+  router.post("/self/revoke", async (c) => {
+    const auth = await authenticateVaultBearer(c);
+    if (!auth) {
+      return c.json({ error: "invalid or revoked vault token" }, 401);
+    }
+    await c.get("store").revokeVault(auth.household.id, auth.vault.id);
+    if (c.env?.VAULT_RELAY) {
+      const stub = c.env.VAULT_RELAY.get(c.env.VAULT_RELAY.idFromName(auth.household.id));
+      await stub.fetch("https://vault-relay.internal/disconnect").catch(() => {});
+    }
+    return c.json({ ok: true });
+  });
+
   router.delete("/:id", requireSession, async (c) => {
     const session = c.get("session")!;
     if (session.household_role !== "admin") {
