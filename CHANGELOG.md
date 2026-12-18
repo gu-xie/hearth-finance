@@ -5,6 +5,15 @@ All notable changes to Hearth Money are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.1]
+
+### What’s new
+
+- Hearth Vault now opens the browser pairing screen automatically on first launch when unpaired (macOS and Windows).
+- Pairing confirmation polls every second and retries transient errors, cutting connection time to ~1–2 seconds.
+- Pairing now finishes cleanly in the background even if you navigate away from the Privacy Vault page before the tunnel connects.
+- Incoming pairing codes are preserved across Google sign-in so new households land straight on confirmation.
+
 ## [0.3.0]
 
 ### What’s new

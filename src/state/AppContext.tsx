@@ -8,6 +8,9 @@ import type {
   SandboxStatus,
   User,
 } from "../contracts/types";
+import { readPendingPairCode } from "../utils/pairing";
+
+export type VaultConnectionPhase = "idle" | "connecting" | "online" | "offline";
 
 export interface ToastItem {
   id: string;
@@ -110,6 +113,9 @@ interface AppContextValue {
   setCommandPaletteOpen: (open: boolean) => void;
   shortcutsOpen: boolean;
   setShortcutsOpen: (open: boolean) => void;
+  vaultConnectionPhase: VaultConnectionPhase;
+  connectingVaultName: string | null;
+  beginVaultConnectionWatch: (deviceName?: string) => void;
 }
 
 const AppContext = createContext<AppContextValue | null>(null);
@@ -148,7 +154,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode; initialRoute?: R
   const [sandboxStatus, setSandboxStatus] = useState<SandboxStatus | null>(null);
   const [sandboxBusy, setSandboxBusy] = useState(false);
   const [transactionSearchSeed, setTransactionSearchSeed] = useState<TransactionSearchSeed | null>(null);
+  const [vaultConnectionPhase, setVaultConnectionPhase] = useState<VaultConnectionPhase>("idle");
+  const [connectingVaultName, setConnectingVaultName] = useState<string | null>(null);
   const seedNonceRef = useRef(0);
+  const vaultWatchSeqRef = useRef(0);
 
   const setRoute = useCallback((next: RouteId) => {
     setRouteState(next);
@@ -260,6 +269,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode; initialRoute?: R
         return;
       }
 
+      if (auth.edition === "saas" && auth.current_user && readPendingPairCode()) {
+        setRouteState("vault");
+      }
+
       try {
         const [household, unreviewed, sbStatus] = await Promise.all([
           api.getHouseholdUsers(),
@@ -293,6 +306,63 @@ export const AppProvider: React.FC<{ children: React.ReactNode; initialRoute?: R
       cancelled = true;
     };
   }, [refreshTick, pushToast]);
+
+  const beginVaultConnectionWatch = useCallback(
+    (deviceName?: string) => {
+      vaultWatchSeqRef.current += 1;
+      const watchSeq = vaultWatchSeqRef.current;
+      setVaultConnectionPhase("connecting");
+      setConnectingVaultName(deviceName?.trim() || null);
+
+      let attempts = 0;
+      const maxAttempts = 30;
+
+      const checkOnce = async () => {
+        if (vaultWatchSeqRef.current !== watchSeq) return;
+        attempts += 1;
+        try {
+          const res = await api.getVaults();
+          if (vaultWatchSeqRef.current !== watchSeq) return;
+          const primary = res.vaults.find((v) => v.is_primary && !v.revoked_at);
+          if (primary?.device_name) {
+            setConnectingVaultName(primary.device_name);
+          }
+          if (res.connected) {
+            setVaultConnectionPhase("online");
+            triggerRefresh();
+            pushToast(
+              primary?.device_name
+                ? `Privacy Vault "${primary.device_name}" is online`
+                : "Privacy Vault is online and connected",
+            );
+            return;
+          }
+        } catch {
+          // Keep polling until connected or timeout
+        }
+
+        if (vaultWatchSeqRef.current !== watchSeq) return;
+        if (attempts >= maxAttempts) {
+          setVaultConnectionPhase("offline");
+          return;
+        }
+        window.setTimeout(() => {
+          void checkOnce();
+        }, 1000);
+      };
+
+      window.setTimeout(() => {
+        void checkOnce();
+      }, 600);
+    },
+    [pushToast, triggerRefresh],
+  );
+
+  useEffect(() => {
+    return () => {
+      vaultWatchSeqRef.current += 1;
+    };
+  }, []);
 
   const isAuthenticated = demoMode || currentUser !== null;
 
@@ -571,6 +641,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode; initialRoute?: R
         setCommandPaletteOpen,
         shortcutsOpen,
         setShortcutsOpen,
+        vaultConnectionPhase,
+        connectingVaultName,
+        beginVaultConnectionWatch,
       }}
     >
       {children}

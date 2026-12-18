@@ -174,17 +174,33 @@ fn spawn_pairing(
                 code: init.code.clone(),
             });
 
-            let poll_interval = Duration::from_secs(init.poll_interval_seconds.max(2));
+            let poll_interval = Duration::from_secs(init.poll_interval_seconds.max(1));
+            let mut consecutive_errors: u32 = 0;
             loop {
                 tokio::time::sleep(poll_interval).await;
-                if let PairPollResponse::Paired {
-                    vault_token,
-                    tunnel_url,
-                    ..
-                } = poll_pairing_once(&client, &cfg.server_url, &init.poll_token).await?
-                {
-                    save_paired_vault(&paths, &mut cfg, &vault_token, &tunnel_url)?;
-                    return Ok(cfg.device_name);
+                match poll_pairing_once(&client, &cfg.server_url, &init.poll_token).await {
+                    Ok(PairPollResponse::Paired {
+                        vault_token,
+                        tunnel_url,
+                        ..
+                    }) => {
+                        save_paired_vault(&paths, &mut cfg, &vault_token, &tunnel_url)?;
+                        return Ok(cfg.device_name);
+                    }
+                    Ok(PairPollResponse::Pending) => {
+                        consecutive_errors = 0;
+                    }
+                    Err(err) => {
+                        let msg = err.to_string();
+                        if msg.contains("expired") {
+                            return Err(err);
+                        }
+                        consecutive_errors += 1;
+                        if consecutive_errors >= 5 {
+                            return Err(err);
+                        }
+                        tracing::warn!(error = %err, attempt = consecutive_errors, "transient pairing poll error, retrying");
+                    }
                 }
             }
         }
@@ -323,6 +339,16 @@ pub fn run_gui(paths: VaultPaths, server_override: Option<String>) -> Result<()>
                             toggle_vault_item.set_text("Start Vault");
                         }
                     }
+                } else {
+                    // First-run UX: immediately initiate browser pairing so the user
+                    // lands directly on the pairing screen instead of hunting the menu bar.
+                    status_item.set_text("Status: Starting pairing…");
+                    pairing_handle = Some(spawn_pairing(
+                        &rt,
+                        paths.clone(),
+                        server_override.clone(),
+                        proxy.clone(),
+                    ));
                 }
             }
             Event::UserEvent(GuiEvent::Tunnel(state)) => {

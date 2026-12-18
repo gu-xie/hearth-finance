@@ -43,7 +43,24 @@ fn default_command() -> String {
     }
     #[cfg(not(all(feature = "gui", target_os = "macos")))]
     {
-        "help".to_string()
+        "run".to_string()
+    }
+}
+
+fn open_in_browser(url: &str) {
+    #[cfg(target_os = "macos")]
+    {
+        let _ = std::process::Command::new("open").arg(url).spawn();
+    }
+    #[cfg(target_os = "windows")]
+    {
+        let _ = std::process::Command::new("cmd")
+            .args(["/C", "start", "", url])
+            .spawn();
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        let _ = std::process::Command::new("xdg-open").arg(url).spawn();
     }
 }
 
@@ -134,24 +151,40 @@ async fn cmd_pair(
     println!("\nPair your Hearth Money Privacy Vault:");
     println!("  Code: {}", init.code);
     println!("  Open: {}\n", init.verification_url);
-    println!("Waiting for confirmation in your browser...");
+    open_in_browser(&init.verification_url);
+    println!("Opened pairing screen in your browser. Waiting for confirmation...");
 
-    let poll_interval = Duration::from_secs(init.poll_interval_seconds.max(2));
+    let poll_interval = Duration::from_secs(init.poll_interval_seconds.max(1));
+    let mut consecutive_errors: u32 = 0;
     loop {
         tokio::time::sleep(poll_interval).await;
-        if let PairPollResponse::Paired {
-            vault_token,
-            tunnel_url,
-            ..
-        } = poll_pairing_once(&client, &cfg.server_url, &init.poll_token).await?
-        {
-            save_paired_vault(paths, &mut cfg, &vault_token, &tunnel_url)?;
-            println!("Paired successfully!");
-            println!("  Device: {}", cfg.device_name);
-            println!("  Tunnel: {tunnel_url}");
-            println!("  Data:   {}", paths.root.display());
-            println!("\nRun `hearth-vault run --headless` to connect your vault.");
-            return Ok(());
+        match poll_pairing_once(&client, &cfg.server_url, &init.poll_token).await {
+            Ok(PairPollResponse::Paired {
+                vault_token,
+                tunnel_url,
+                ..
+            }) => {
+                save_paired_vault(paths, &mut cfg, &vault_token, &tunnel_url)?;
+                println!("Paired successfully!");
+                println!("  Device: {}", cfg.device_name);
+                println!("  Tunnel: {tunnel_url}");
+                println!("  Data:   {}", paths.root.display());
+                return Ok(());
+            }
+            Ok(PairPollResponse::Pending) => {
+                consecutive_errors = 0;
+            }
+            Err(err) => {
+                let msg = err.to_string();
+                if msg.contains("expired") {
+                    return Err(err);
+                }
+                consecutive_errors += 1;
+                if consecutive_errors >= 5 {
+                    return Err(err);
+                }
+                tracing::warn!(error = %err, attempt = consecutive_errors, "transient pairing poll error, retrying");
+            }
         }
     }
 }
@@ -188,6 +221,10 @@ async fn cmd_run(
     server_override: Option<String>,
     automatic: bool,
 ) -> Result<()> {
+    paths.ensure_dir()?;
+    if paths.load_vault_token()?.is_none() {
+        cmd_pair(paths, server_override.clone(), None).await?;
+    }
     let runtime = open_vault_runtime(paths, server_override.as_deref())?;
     let tunnel = run_tunnel_forever(
         runtime.tunnel_url,

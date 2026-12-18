@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useRef, useState } from "react";
 import { api, ApiError } from "../../contracts/api";
 import type { CloudVaultInfo } from "../../contracts/types";
 import { useApp } from "../../state/AppContext";
+import { clearPendingPairCode, readPendingPairCode } from "../../utils/pairing";
 import { Icon } from "../shared/Icon";
 
 const RELEASES_URL = "https://github.com/gu-xie/hearth-money/releases/latest";
@@ -13,19 +14,19 @@ function detectPlatform(): VaultPlatform {
   return /windows|win32|win64/i.test(navigator.userAgent) ? "windows" : "macos";
 }
 
-function readInitialPairCode(): string {
-  if (typeof window === "undefined") return "";
-  const hashQuery = window.location.hash.split("?")[1] ?? "";
-  const fromHash = new URLSearchParams(hashQuery).get("code");
-  if (fromHash) return fromHash;
-  return new URLSearchParams(window.location.search).get("code") ?? "";
-}
-
 export const VaultPage: React.FC = () => {
-  const { currentUser, pushToast, setRoute, triggerRefresh } = useApp();
+  const {
+    currentUser,
+    pushToast,
+    setRoute,
+    triggerRefresh,
+    vaultConnectionPhase,
+    connectingVaultName,
+    beginVaultConnectionWatch,
+  } = useApp();
   const isAdmin = currentUser?.role === "admin";
 
-  const initialCodeRef = useRef<string>(readInitialPairCode());
+  const initialCodeRef = useRef<string>(readPendingPairCode());
   const [platform, setPlatform] = useState<VaultPlatform>(() => detectPlatform());
   const [code, setCode] = useState(() => initialCodeRef.current);
   const [deviceName, setDeviceName] = useState("");
@@ -36,7 +37,6 @@ export const VaultPage: React.FC = () => {
   const [loading, setLoading] = useState(true);
   const [checking, setChecking] = useState(false);
   const [copiedCmd, setCopiedCmd] = useState<string | null>(null);
-  const wasConnectedRef = useRef(false);
 
   const loadVaults = useCallback(
     async (silent = false) => {
@@ -45,15 +45,6 @@ export const VaultPage: React.FC = () => {
         const res = await api.getVaults();
         setVaults(res.vaults);
         setConnected(res.connected);
-        if (res.connected && !wasConnectedRef.current) {
-          wasConnectedRef.current = true;
-          if (silent) {
-            triggerRefresh();
-            pushToast("Privacy Vault is online and connected");
-          }
-        } else if (!res.connected) {
-          wasConnectedRef.current = false;
-        }
       } catch (err) {
         if (!silent) {
           pushToast(err instanceof Error ? err.message : "Failed to load vaults");
@@ -62,28 +53,30 @@ export const VaultPage: React.FC = () => {
         if (!silent) setLoading(false);
       }
     },
-    [pushToast, triggerRefresh],
+    [pushToast],
   );
 
   useEffect(() => {
     void loadVaults(false);
   }, [loadVaults]);
 
-  const activePrimary = vaults.find((v) => v.is_primary && !v.revoked_at);
-
-  // Poll gently while a paired vault is waiting to come online.
+  // Refresh local vault card whenever the global AppContext poller reports online/offline.
   useEffect(() => {
-    if (loading || !activePrimary || connected) return;
-    const id = window.setInterval(() => {
+    if (vaultConnectionPhase === "online" || vaultConnectionPhase === "offline") {
       void loadVaults(true);
-    }, 4000);
-    return () => window.clearInterval(id);
-  }, [loading, activePrimary, connected, loadVaults]);
+    }
+  }, [vaultConnectionPhase, loadVaults]);
+
+  const activePrimary = vaults.find((v) => v.is_primary && !v.revoked_at);
+  const isConnecting = vaultConnectionPhase === "connecting" && !connected;
 
   const handleCheckConnection = async () => {
     setChecking(true);
     try {
       await loadVaults(true);
+      if (activePrimary && !connected) {
+        beginVaultConnectionWatch(activePrimary.device_name);
+      }
     } finally {
       setChecking(false);
     }
@@ -112,12 +105,17 @@ export const VaultPage: React.FC = () => {
         code: code.trim(),
         device_name: deviceName.trim() || undefined,
       });
-      pushToast(`Paired vault "${res.vault.device_name}"`);
+      clearPendingPairCode();
+      initialCodeRef.current = "";
+      if (typeof window !== "undefined" && window.location.hash.includes("code=")) {
+        window.location.hash = "#/vault";
+      }
       setCode("");
       setDeviceName("");
-      initialCodeRef.current = "";
-      await loadVaults(false);
-      triggerRefresh();
+      await loadVaults(true);
+      // Hand off to AppContext's global background poller so connecting finishes
+      // even if the user clicks out to Dashboard or another view.
+      beginVaultConnectionWatch(res.vault.device_name);
     } catch (err) {
       setPairError(err instanceof ApiError ? err.message : "Could not confirm pairing code.");
     } finally {
@@ -143,7 +141,46 @@ export const VaultPage: React.FC = () => {
   const pairCommand = `hearth-vault pair --server ${serverOrigin}`;
   const runCommand = "hearth-vault run --auto-update";
 
-  const hasPrefilledCode = Boolean(initialCodeRef.current || code.trim());
+  const hasIncomingCode = Boolean(initialCodeRef.current);
+
+  const pairForm = (
+    <>
+      {pairError && (
+        <div className="auth-alert" role="alert" style={{ marginBottom: 12 }}>
+          {pairError}
+        </div>
+      )}
+      <form
+        onSubmit={(e) => void handleConfirm(e)}
+        style={{ display: "flex", flexWrap: "wrap", gap: 10, alignItems: "flex-end" }}
+      >
+        <label style={{ display: "flex", flexDirection: "column", gap: 4, width: 180 }}>
+          <span className="section-label">Pairing Code</span>
+          <input
+            type="text"
+            className="input mono"
+            placeholder="ABCD-2345"
+            value={code}
+            onChange={(e) => setCode(e.target.value.toUpperCase())}
+            required
+          />
+        </label>
+        <label style={{ display: "flex", flexDirection: "column", gap: 4, flex: "1 1 220px" }}>
+          <span className="section-label">Device Name (optional)</span>
+          <input
+            type="text"
+            className="input"
+            placeholder="Home Mac Mini"
+            value={deviceName}
+            onChange={(e) => setDeviceName(e.target.value)}
+          />
+        </label>
+        <button type="submit" className="btn btn-primary" disabled={pairing}>
+          {pairing ? "Confirming..." : "Confirm & Pair Vault"}
+        </button>
+      </form>
+    </>
+  );
 
   const provisioningWizard = (
     <div className="vault-wizard">
@@ -152,7 +189,7 @@ export const VaultPage: React.FC = () => {
           <h2 className="card-title">Provision &amp; Pair Your Privacy Vault</h2>
           <p className="vault-wizard-subtitle">
             Hearth Vault runs on your own Mac or Windows computer and stores your SQLCipher-encrypted
-            ledger locally. Follow these three steps to connect it.
+            ledger locally. Launch it once and it opens this pairing screen automatically.
           </p>
         </div>
         <div className="segmented" role="group" aria-label="Vault computer platform">
@@ -176,23 +213,21 @@ export const VaultPage: React.FC = () => {
       </div>
 
       <ol className="vault-steps">
-        <li className={`vault-step ${hasPrefilledCode ? "done" : "active"}`}>
-          <div className="vault-step-badge">
-            {hasPrefilledCode ? <Icon name="check" size={12} /> : "1"}
-          </div>
+        <li className="vault-step active">
+          <div className="vault-step-badge">1</div>
           <div className="vault-step-body">
-            <h3>Download &amp; install Hearth Vault</h3>
+            <h3>Download &amp; open Hearth Vault</h3>
             {platform === "macos" ? (
               <p>
-                Download <code>Hearth-Vault-*-aarch64.dmg</code> from GitHub Releases, drag{" "}
-                <strong>Hearth Vault.app</strong> into <strong>Applications</strong>, and open it.
-                It lives quietly in your macOS menu bar.
+                Download <code>Hearth-Vault-*-aarch64.dmg</code>, drag{" "}
+                <strong>Hearth Vault.app</strong> to <strong>Applications</strong>, and open it.
+                On first launch it automatically opens your browser with a one-time pairing code.
               </p>
             ) : (
               <p>
-                Download <code>hearth-vault-*-x86_64-pc-windows-msvc.zip</code> from GitHub Releases
-                and extract <code>hearth-vault.exe</code> into a writable folder (for example,{" "}
-                <code>%LOCALAPPDATA%\HearthVault</code>).
+                Download <code>hearth-vault-*-x86_64-pc-windows-msvc.zip</code>, extract it to a
+                writable folder (e.g. <code>%LOCALAPPDATA%\HearthVault</code>), and open{" "}
+                <code>hearth-vault.exe</code>. It opens your browser automatically to pair.
               </p>
             )}
             <div className="vault-step-actions">
@@ -209,21 +244,19 @@ export const VaultPage: React.FC = () => {
           </div>
         </li>
 
-        <li className={`vault-step ${hasPrefilledCode ? "done" : ""}`}>
-          <div className="vault-step-badge">
-            {hasPrefilledCode ? <Icon name="check" size={12} /> : "2"}
-          </div>
+        <li className="vault-step">
+          <div className="vault-step-badge">2</div>
           <div className="vault-step-body">
-            <h3>Start pairing on your computer</h3>
+            <h3>Need to trigger pairing manually?</h3>
             {platform === "macos" ? (
               <p>
                 Click the Hearth icon in your macOS menu bar and choose <strong>Pair Vault…</strong>.
-                It copies your 8-character pairing code and opens this page with the code pre-filled.
-                We also recommend turning on <strong>Launch at Login</strong>.
+                We also recommend turning on <strong>Launch at Login</strong> so your vault stays
+                connected.
               </p>
             ) : (
               <>
-                <p>Open PowerShell or Terminal in your Hearth Vault folder and run:</p>
+                <p>Or run from PowerShell / Terminal:</p>
                 <div className="vault-cmd">
                   <code>{pairCommand}</code>
                   <button
@@ -235,15 +268,14 @@ export const VaultPage: React.FC = () => {
                   </button>
                 </div>
                 <p className="vault-step-hint">
-                  Keep the terminal open while you confirm the code below, then start the agent with{" "}
-                  <code>{runCommand}</code>.
+                  Then run <code>{runCommand}</code> to keep your vault connected and up to date.
                 </p>
               </>
             )}
           </div>
         </li>
 
-        <li className={`vault-step ${hasPrefilledCode ? "active" : ""}`}>
+        <li className="vault-step">
           <div className="vault-step-badge">3</div>
           <div className="vault-step-body">
             <h3>Confirm your 8-character pairing code</h3>
@@ -251,40 +283,7 @@ export const VaultPage: React.FC = () => {
               Enter the code displayed by Hearth Vault. Pairing a new vault automatically replaces
               any previous primary vault for this household.
             </p>
-            {pairError && (
-              <div className="auth-alert" role="alert" style={{ marginBottom: 12 }}>
-                {pairError}
-              </div>
-            )}
-            <form
-              onSubmit={(e) => void handleConfirm(e)}
-              style={{ display: "flex", flexWrap: "wrap", gap: 10, alignItems: "flex-end" }}
-            >
-              <label style={{ display: "flex", flexDirection: "column", gap: 4, width: 180 }}>
-                <span className="section-label">Pairing Code</span>
-                <input
-                  type="text"
-                  className="input mono"
-                  placeholder="ABCD-2345"
-                  value={code}
-                  onChange={(e) => setCode(e.target.value.toUpperCase())}
-                  required
-                />
-              </label>
-              <label style={{ display: "flex", flexDirection: "column", gap: 4, flex: "1 1 220px" }}>
-                <span className="section-label">Device Name (optional)</span>
-                <input
-                  type="text"
-                  className="input"
-                  placeholder="Home Mac Mini"
-                  value={deviceName}
-                  onChange={(e) => setDeviceName(e.target.value)}
-                />
-              </label>
-              <button type="submit" className="btn btn-primary" disabled={pairing}>
-                {pairing ? "Pairing..." : "Confirm & Pair Vault"}
-              </button>
-            </form>
+            {pairForm}
           </div>
         </li>
       </ol>
@@ -293,6 +292,23 @@ export const VaultPage: React.FC = () => {
 
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
+      {/* Instant Pairing Confirmation Card when launched directly from Hearth Vault */}
+      {isAdmin && hasIncomingCode && (
+        <div className="card onboarding-hero" data-testid="instant-pair-card">
+          <span className="badge badge-local" style={{ marginBottom: 8 }}>
+            <Icon name="shield" size={11} /> Pairing code detected
+          </span>
+          <h2 className="card-title" style={{ fontSize: 18, marginTop: 4, marginBottom: 6 }}>
+            Confirm pairing for your computer
+          </h2>
+          <p style={{ margin: "0 0 14px", fontSize: 13, color: "var(--text-secondary)", lineHeight: 1.55 }}>
+            Hearth Vault opened this page with your one-time code pre-filled. Confirm below to link
+            your local encrypted vault — we’ll finish establishing the connection in the background.
+          </p>
+          {pairForm}
+        </div>
+      )}
+
       <div className="card" style={{ padding: 20 }}>
         <div
           style={{
@@ -308,9 +324,15 @@ export const VaultPage: React.FC = () => {
           <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
             <span className={`badge ${connected ? "badge-local" : ""}`}>
               <Icon name="shield" size={11} />
-              {connected ? "Online" : activePrimary ? "Offline" : "Not Paired"}
+              {connected
+                ? "Online"
+                : isConnecting
+                  ? "Connecting…"
+                  : activePrimary
+                    ? "Offline"
+                    : "Not Paired"}
             </span>
-            {activePrimary && (
+            {activePrimary && !isConnecting && (
               <button
                 type="button"
                 className="btn btn-sm btn-ghost"
@@ -369,10 +391,24 @@ export const VaultPage: React.FC = () => {
               </div>
             </div>
 
-            {!connected && (
+            {isConnecting ? (
+              <div className="vault-connecting-box" role="status" data-testid="vault-connecting-box">
+                <div style={{ display: "flex", alignItems: "center", gap: 10, fontWeight: 600, fontSize: 13 }}>
+                  <span className="vault-pulse-dot" aria-hidden="true" />
+                  <span>
+                    Establishing secure tunnel with {connectingVaultName ?? activePrimary.device_name}…
+                  </span>
+                </div>
+                <p style={{ margin: "6px 0 0", fontSize: 12.5, color: "var(--text-secondary)", lineHeight: 1.55 }}>
+                  Pairing code confirmed. Hearth Vault is connecting automatically (usually 1–3
+                  seconds). You can stay here or navigate anywhere — we’ll finish connecting in the
+                  background.
+                </p>
+              </div>
+            ) : !connected ? (
               <div className="vault-offline-box" role="status">
                 <div style={{ fontWeight: 600, fontSize: 13, marginBottom: 4 }}>
-                  Waiting for {activePrimary.device_name} to connect…
+                  {activePrimary.device_name} is offline
                 </div>
                 <p style={{ margin: "0 0 10px", fontSize: 12.5, color: "var(--text-secondary)", lineHeight: 1.55 }}>
                   Make sure Hearth Vault is running on your computer. On macOS, open the menu-bar
@@ -389,19 +425,20 @@ export const VaultPage: React.FC = () => {
                   </button>
                 </div>
               </div>
-            )}
+            ) : null}
           </div>
         ) : (
           <div style={{ fontSize: 13, color: "var(--text-muted)", lineHeight: 1.6 }}>
             {isAdmin
-              ? "No Privacy Vault is paired yet. Complete the three steps below to provision your encrypted local vault and connect it to this browser."
+              ? "No Privacy Vault is paired yet. Download and open Hearth Vault below — it launches your browser directly to confirm pairing."
               : "No Privacy Vault is paired yet. Ask your household admin to install and pair Hearth Vault so everyone in the household can access the ledger."}
           </div>
         )}
       </div>
 
       {isAdmin &&
-        (!activePrimary || hasPrefilledCode ? (
+        !hasIncomingCode &&
+        (!activePrimary ? (
           <div className="card" style={{ padding: 20 }}>
             {provisioningWizard}
           </div>

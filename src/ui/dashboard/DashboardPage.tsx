@@ -36,6 +36,9 @@ export const DashboardPage: React.FC = () => {
     navigateToTransactions,
     openManualAccountModal,
     openConnectionModal,
+    vaultConnectionPhase,
+    connectingVaultName,
+    beginVaultConnectionWatch,
   } = useApp();
 
   const [accounts, setAccounts] = useState<Account[]>([]);
@@ -124,6 +127,7 @@ export const DashboardPage: React.FC = () => {
     navigateToTransactions(query, "all");
   };
 
+  const isVaultConnecting = !demoMode && vaultConnectionPhase === "connecting" && vaultState !== "ready";
   const isVaultUnavailable = loaded && !demoMode && vaultState !== "ready";
   const isEmptyVault = loaded && vaultState === "ready" && accounts.length === 0;
   const canSeedSample = demoMode || currentUser?.role === "admin";
@@ -416,33 +420,58 @@ export const DashboardPage: React.FC = () => {
 
   return (
     <div className="dashboard">
-      {/* SaaS Vault Provisioning / Reconnect Onboarding */}
+      {/* SaaS Vault Provisioning / Connecting / Reconnect Onboarding */}
       {isVaultUnavailable && (
         <section
           className="onboarding-hero"
-          aria-label={vaultState === "not_paired" ? "Set up your Privacy Vault" : "Reconnect your Privacy Vault"}
+          aria-label={
+            isVaultConnecting
+              ? "Connecting to your Privacy Vault"
+              : vaultState === "not_paired"
+                ? "Set up your Privacy Vault"
+                : "Reconnect your Privacy Vault"
+          }
           data-testid="vault-onboarding-card"
         >
           <div style={{ display: "flex", alignItems: "flex-start", justifyContent: "space-between", gap: 12, flexWrap: "wrap" }}>
             <div>
-              <span className="badge" style={{ marginBottom: 8 }}>
-                <Icon name="shield" size={11} />
-                {vaultState === "not_paired" ? "Step 2 of 4 · Provision Privacy Vault" : "Privacy Vault offline"}
+              <span className={`badge ${isVaultConnecting ? "badge-local" : ""}`} style={{ marginBottom: 8 }}>
+                {isVaultConnecting ? (
+                  <span className="vault-pulse-dot" aria-hidden="true" />
+                ) : (
+                  <Icon name="shield" size={11} />
+                )}
+                {isVaultConnecting
+                  ? "Establishing secure tunnel…"
+                  : vaultState === "not_paired"
+                    ? "Step 2 of 4 · Provision Privacy Vault"
+                    : "Privacy Vault offline"}
               </span>
               <h2 className="card-title" style={{ fontSize: 18, marginTop: 4 }}>
-                {vaultState === "not_paired"
-                  ? "Provision your Privacy Vault to get started"
-                  : "Your Privacy Vault is currently offline"}
+                {isVaultConnecting
+                  ? `Connecting to ${connectingVaultName ?? "your Privacy Vault"}…`
+                  : vaultState === "not_paired"
+                    ? "Provision your Privacy Vault to get started"
+                    : "Your Privacy Vault is currently offline"}
               </h2>
               <p style={{ margin: "6px 0 0", fontSize: 13, color: "var(--text-secondary)", maxWidth: 640, lineHeight: 1.55 }}>
-                {vaultState === "not_paired"
-                  ? "Hearth Money keeps your encrypted SQLCipher ledger on your own Mac or Windows computer. Install and pair Hearth Vault first, then connect banks or import your history."
-                  : (vaultMessage ?? "Start Hearth Vault on your computer to reconnect your encrypted ledger.")}
+                {isVaultConnecting
+                  ? "Pairing is confirmed. Waiting for Hearth Vault on your computer to finish connecting — your dashboard will load automatically."
+                  : vaultState === "not_paired"
+                    ? "Hearth Money keeps your encrypted SQLCipher ledger on your own Mac or Windows computer. Install and pair Hearth Vault first, then connect banks or import your history."
+                    : (vaultMessage ?? "Start Hearth Vault on your computer to reconnect your encrypted ledger.")}
               </p>
             </div>
             <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
-              {vaultState === "offline" && (
-                <button type="button" className="btn btn-sm" onClick={triggerRefresh}>
+              {!isVaultConnecting && vaultState === "offline" && (
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  onClick={() => {
+                    beginVaultConnectionWatch();
+                    triggerRefresh();
+                  }}
+                >
                   <Icon name="refresh" size={12} /> Retry Connection
                 </button>
               )}
@@ -451,7 +480,11 @@ export const DashboardPage: React.FC = () => {
                 className="btn btn-sm btn-primary"
                 onClick={() => setRoute("vault")}
               >
-                {vaultState === "not_paired" ? "Set up Privacy Vault →" : "Open Vault Setup →"}
+                {isVaultConnecting
+                  ? "View Vault Status →"
+                  : vaultState === "not_paired"
+                    ? "Set up Privacy Vault →"
+                    : "Open Vault Setup →"}
               </button>
             </div>
           </div>
