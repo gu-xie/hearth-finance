@@ -22,6 +22,8 @@ import type {
   DecisionRequest,
   DecisionResponse,
   DraftRuleResponse,
+  HouseholdInvite,
+  HouseholdInvitesResponse,
   ImportCommitResponse,
   ImportPreviewResponse,
   InsightsAnswer,
@@ -704,6 +706,20 @@ export const api = {
 
   deleteHousehold: () =>
     fetchJson<{ ok: boolean; deleted_household_id: string }>("/household", {
+      method: "DELETE",
+    }),
+
+  getHouseholdInvites: (): Promise<HouseholdInvitesResponse> =>
+    fetchJson<HouseholdInvitesResponse>("/household/invites"),
+
+  createHouseholdInvite: (input: { email: string; role: UserRole }) =>
+    fetchJson<{ invite: HouseholdInvite; invite_message: string }>("/household/invites", {
+      method: "POST",
+      body: JSON.stringify(input),
+    }),
+
+  revokeHouseholdInvite: (id: string): Promise<{ ok: boolean }> =>
+    fetchJson<{ ok: boolean }>(`/household/invites/${encodeURIComponent(id)}`, {
       method: "DELETE",
     }),
 

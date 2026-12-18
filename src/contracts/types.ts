@@ -525,6 +525,23 @@ export interface AdminPlatformInvite {
   accepted_at: string | null;
 }
 
+export interface HouseholdInvite {
+  id: string;
+  household_id: string;
+  email: string;
+  role: UserRole;
+  invited_by_user_id: string;
+  status: "pending" | "accepted" | "revoked";
+  expires_at: string;
+  created_at: string;
+}
+
+export interface HouseholdInvitesResponse {
+  invites: HouseholdInvite[];
+  seats_used: number;
+  max_members: number;
+}
+
 export interface AdminHouseholdOverview {
   household: CloudHouseholdSummary & { created_at: string };
   entitlement: EntitlementSummary;
