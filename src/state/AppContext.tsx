@@ -66,22 +66,34 @@ function parseHashRoute(hash: string): RouteId | null {
   return null;
 }
 
-function readStoredTheme(): "dark" | "light" {
+export type ThemeMode = "dark" | "light";
+export type ThemePreference = "system" | ThemeMode;
+
+function readSystemTheme(): ThemeMode {
+  if (typeof window !== "undefined" && typeof window.matchMedia === "function") {
+    return window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
+  }
+  return "dark";
+}
+
+function readStoredThemePreference(): ThemePreference {
   try {
     const saved = window.localStorage.getItem(THEME_STORAGE_KEY);
-    if (saved === "light" || saved === "dark") {
+    if (saved === "light" || saved === "dark" || saved === "system") {
       return saved;
     }
   } catch {
     // Ignore storage access failures in restricted environments
   }
-  return "dark";
+  return "system";
 }
 
 interface AppContextValue {
   route: RouteId;
   setRoute: (r: RouteId) => void;
-  theme: "dark" | "light";
+  theme: ThemeMode;
+  themePreference: ThemePreference;
+  setThemePreference: (pref: ThemePreference) => void;
   toggleTheme: () => void;
   privacyBlur: boolean;
   togglePrivacyBlur: () => void;
@@ -150,7 +162,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode; initialRoute?: R
     }
     return "dashboard";
   });
-  const [theme, setTheme] = useState<"dark" | "light">(() => readStoredTheme());
+  const [themePreference, setThemePreferenceState] = useState<ThemePreference>(() =>
+    readStoredThemePreference(),
+  );
+  const [systemTheme, setSystemTheme] = useState<ThemeMode>(() => readSystemTheme());
+  const theme: ThemeMode = themePreference === "system" ? systemTheme : themePreference;
   const [privacyBlur, setPrivacyBlur] = useState(false);
   const [currentUser, setCurrentUser] = useState<User | null>(null);
   const [edition, setEdition] = useState<"self_hosted" | "saas">("self_hosted");
@@ -205,13 +221,35 @@ export const AppProvider: React.FC<{ children: React.ReactNode; initialRoute?: R
   }, []);
 
   useEffect(() => {
+    if (typeof window === "undefined" || typeof window.matchMedia !== "function") return;
+    const mql = window.matchMedia("(prefers-color-scheme: dark)");
+    const sync = (event?: MediaQueryListEvent) => {
+      const matches = event ? event.matches : mql.matches;
+      setSystemTheme(matches ? "dark" : "light");
+    };
+    sync();
+    if (typeof mql.addEventListener === "function") {
+      mql.addEventListener("change", sync);
+      return () => mql.removeEventListener("change", sync);
+    }
+    if (typeof mql.addListener === "function") {
+      mql.addListener(sync);
+      return () => mql.removeListener(sync);
+    }
+  }, []);
+
+  useEffect(() => {
     document.documentElement.setAttribute("data-theme", theme);
     try {
-      window.localStorage.setItem(THEME_STORAGE_KEY, theme);
+      if (themePreference === "system") {
+        window.localStorage.removeItem(THEME_STORAGE_KEY);
+      } else {
+        window.localStorage.setItem(THEME_STORAGE_KEY, themePreference);
+      }
     } catch {
       // Ignore storage write errors
     }
-  }, [theme]);
+  }, [theme, themePreference]);
 
   const triggerRefresh = useCallback(() => {
     setRefreshTick((t) => t + 1);
@@ -586,9 +624,17 @@ export const AppProvider: React.FC<{ children: React.ReactNode; initialRoute?: R
     });
   }, [isAuthenticated, triggerRefresh]);
 
-  const toggleTheme = useCallback(() => {
-    setTheme((t) => (t === "dark" ? "light" : "dark"));
+  const setThemePreference = useCallback((next: ThemePreference) => {
+    setThemePreferenceState(next);
   }, []);
+
+  const toggleTheme = useCallback(() => {
+    setThemePreferenceState((prev) => {
+      const current: ThemeMode = prev === "system" ? systemTheme : prev;
+      const next: ThemeMode = current === "dark" ? "light" : "dark";
+      return next === systemTheme ? "system" : next;
+    });
+  }, [systemTheme]);
 
   const togglePrivacyBlur = useCallback(() => {
     setPrivacyBlur((b) => !b);
@@ -778,7 +824,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode; initialRoute?: R
         setPrivacyBlur((b) => !b);
       } else if (e.key.toLowerCase() === "l") {
         e.preventDefault();
-        setTheme((t) => (t === "dark" ? "light" : "dark"));
+        toggleTheme();
       } else if (e.key.toLowerCase() === "z") {
         e.preventDefault();
         void performUndo();
@@ -786,7 +832,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode; initialRoute?: R
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [isAuthenticated, performUndo]);
+  }, [isAuthenticated, performUndo, toggleTheme]);
 
   return (
     <AppContext.Provider
@@ -794,6 +840,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode; initialRoute?: R
         route,
         setRoute,
         theme,
+        themePreference,
+        setThemePreference,
         toggleTheme,
         privacyBlur,
         togglePrivacyBlur,

@@ -1,5 +1,6 @@
 import React, { useMemo, useState } from "react";
 import { api, ApiError } from "../../contracts/api";
+import { useApp } from "../../state/AppContext";
 import { HearthEmblem } from "../shared/HearthEmblem";
 import { ProductTour } from "./ProductTour";
 import { Icon } from "../shared/Icon";
@@ -228,6 +229,7 @@ function describeAuthError(code: string | null, email: string): string | null {
 export const LandingPage: React.FC<{ onNavigateLegal: (page: "privacy" | "terms") => void }> = ({
   onNavigateLegal,
 }) => {
+  const { theme, themePreference, toggleTheme } = useApp();
   const initial = useMemo(() => readQueryParams(), []);
   const pendingPairCode = useMemo(() => readPendingPairCode(), []);
   const authBanner = describeAuthError(initial.authError, initial.email);
@@ -268,7 +270,7 @@ export const LandingPage: React.FC<{ onNavigateLegal: (page: "privacy" | "terms"
   };
 
   return (
-    <div className="landing" data-theme="light">
+    <div className="landing">
       <header>
         <div className="brand-lockup"><HearthEmblem size={34} /> Hearth Money</div>
         <nav aria-label="Landing page">
@@ -277,24 +279,29 @@ export const LandingPage: React.FC<{ onNavigateLegal: (page: "privacy" | "terms"
           <a href="#how-it-works">Setup</a>
           <a href="#waitlist">Join waitlist</a>
         </nav>
-        <a className="btn" href="/api/v1/auth/google/start">Continue with Google</a>
+        <div className="landing-header-actions">
+          <button
+            type="button"
+            className="btn btn-icon landing-theme-btn"
+            onClick={toggleTheme}
+            aria-label={theme === "dark" ? "Switch to light mode" : "Switch to dark mode"}
+            title={
+              themePreference === "system"
+                ? `Theme: System (${theme}) — click to switch`
+                : `Switch to ${theme === "dark" ? "light" : "dark"} mode`
+            }
+          >
+            <Icon name={theme === "dark" ? "sun" : "moon"} size={16} />
+          </button>
+          <a className="btn" href="/api/v1/auth/google/start">Continue with Google</a>
+        </div>
       </header>
       <main>
         {pendingPairCode && !authBanner && (
           <div
-            className="auth-alert"
+            className="auth-alert landing-pair-banner"
             role="status"
             data-testid="landing-pair-banner"
-            style={{
-              display: "flex",
-              alignItems: "center",
-              justifyContent: "space-between",
-              flexWrap: "wrap",
-              gap: 12,
-              borderColor: "rgba(27, 100, 76, 0.35)",
-              background: "rgba(27, 100, 76, 0.08)",
-              color: "#15181e",
-            }}
           >
             <span>
               <strong>Hearth Vault is ready to pair</strong> (code <code>{pendingPairCode}</code>).
@@ -313,12 +320,12 @@ export const LandingPage: React.FC<{ onNavigateLegal: (page: "privacy" | "terms"
             <defs>
               <path id="pine" d="M0 0l-10 24h5l-10 19h7l-12 21h40L8 43h7L5 24h5Z" />
             </defs>
-            <circle cx="528" cy="150" r="74" fill="#ffbd66" />
-            <path fill="#f6c594" d="M0 132L170 88 340 146 435 119 582 160 825 68 1070 150 1440 15V280H0Z" />
-            <path fill="#a7bfa4" d="M0 58Q190 82 360 176T840 134T1440 104V280H0Z" />
-            <path fill="#599581" d="M0 212Q242 100 540 200T1120 153T1440 92V280H0Z" />
-            <path fill="#28675c" d="M0 124Q186 234 562 236T1110 214T1440 142V280H0Z" />
-            <g fill="#12483f">
+            <circle className="valley-orb" cx="528" cy="150" r="74" />
+            <path className="valley-ridge-1" d="M0 132L170 88 340 146 435 119 582 160 825 68 1070 150 1440 15V280H0Z" />
+            <path className="valley-ridge-2" d="M0 58Q190 82 360 176T840 134T1440 104V280H0Z" />
+            <path className="valley-ridge-3" d="M0 212Q242 100 540 200T1120 153T1440 92V280H0Z" />
+            <path className="valley-ridge-4" d="M0 124Q186 234 562 236T1110 214T1440 142V280H0Z" />
+            <g className="valley-ridge-5">
               {[10, 44, 73, 102, 142, 1250, 1282, 1330, 1370, 1410, 1440].map((x,i) => (
                 <use key={x} href="#pine" transform={`translate(${x} ${225 - (i % 3 + 2) * 35}) scale(${(i % 3 + 2) * .65})`} />
               ))}
