@@ -128,7 +128,29 @@ describe("Issue #25 UX Polish: Triage, Spend Pulse, Rules, Recurring, Reports, I
     unmount();
 
     render(<App initialRoute="reports" />);
+    // Cash Flow tab opens first with the range Sankey (12M default)
+    await screen.findByTestId("sankey-chart");
+    expect(screen.getByRole("button", { name: "12M" })).toHaveAttribute("aria-pressed", "true");
+
+    // Switch to Custom range and verify month inputs appear
+    fireEvent.click(screen.getByRole("button", { name: "Custom" }));
+    expect(screen.getByLabelText("Start month")).toBeInTheDocument();
+    expect(screen.getByLabelText("End month")).toBeInTheDocument();
+
+    // Switch back to 1M and drill into a breakdown group if present
+    fireEvent.click(screen.getByRole("button", { name: "1M" }));
+    expect(screen.getByLabelText("Previous report month")).toBeInTheDocument();
+    const breakdownRows = document.querySelectorAll(".reports-table tbody tr");
+    if (breakdownRows.length > 0) {
+      fireEvent.click(breakdownRows[0]);
+      await screen.findByRole("button", { name: "All Cash Flow" });
+      fireEvent.click(screen.getByRole("button", { name: "All Cash Flow" }));
+    }
+
+    // Switch to Trends & Net Worth tabs
+    fireEvent.click(screen.getByRole("tab", { name: "Trends" }));
     await screen.findByTestId("income-expense-chart");
+    fireEvent.click(screen.getByRole("tab", { name: "Net Worth" }));
     await screen.findByTestId("reports-networth-chart");
 
     // Save a custom report and delete it

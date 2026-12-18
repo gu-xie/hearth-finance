@@ -35,11 +35,12 @@ interface DecisionPreset {
   providerId: string;
   endpoint: string;
   model: string;
+  models: string[];
   keyHint?: string;
 }
 
 const DECISION_PRESETS: DecisionPreset[] = [
-  { id: "off", label: "Off", mode: "off", providerId: "", endpoint: "", model: "" },
+  { id: "off", label: "Off", mode: "off", providerId: "", endpoint: "", model: "", models: [] },
   {
     id: "local-clef",
     label: "Local Clef",
@@ -47,6 +48,7 @@ const DECISION_PRESETS: DecisionPreset[] = [
     providerId: "local-clef",
     endpoint: "http://127.0.0.1:8787/v1/decide",
     model: "clef-finance-v1",
+    models: ["clef-finance-v1"],
     keyHint: "Optional for local",
   },
   {
@@ -55,7 +57,8 @@ const DECISION_PRESETS: DecisionPreset[] = [
     mode: "jev",
     providerId: "jev-primary",
     endpoint: "",
-    model: "jev-v1",
+    model: "jev-latest",
+    models: ["jev-latest", "jev-v1"],
     keyHint: "Bearer API key",
   },
   {
@@ -65,6 +68,7 @@ const DECISION_PRESETS: DecisionPreset[] = [
     providerId: "gemini-decision",
     endpoint: "https://generativelanguage.googleapis.com/v1beta/decisions",
     model: "gemini-decision-2",
+    models: ["gemini-decision-2", "gemini-decision-1"],
     keyHint: "AIza… (Gemini API key)",
   },
   {
@@ -74,6 +78,7 @@ const DECISION_PRESETS: DecisionPreset[] = [
     providerId: "openai-logprob",
     endpoint: "https://api.openai.com/v1/chat/completions",
     model: "gpt-4o-mini",
+    models: ["gpt-4o-mini", "gpt-4.1-mini", "gpt-4o", "gpt-4.1"],
     keyHint: "sk-… (OpenAI API key)",
   },
 ];
@@ -85,6 +90,7 @@ interface InsightsPreset {
   providerId: string;
   endpoint: string;
   model: string;
+  models: string[];
   keyHint?: string;
 }
 
@@ -96,6 +102,7 @@ const INSIGHTS_PRESETS: InsightsPreset[] = [
     providerId: "mock-insights",
     endpoint: "",
     model: "",
+    models: [],
     keyHint: "Not required",
   },
   {
@@ -105,6 +112,7 @@ const INSIGHTS_PRESETS: InsightsPreset[] = [
     providerId: "local-ollama",
     endpoint: "http://127.0.0.1:11434/v1",
     model: "qwen2.5:7b-instruct",
+    models: ["qwen2.5:14b-instruct", "qwen2.5:7b-instruct", "llama3.2:3b", "mistral:latest"],
     keyHint: "Optional for local",
   },
   {
@@ -114,6 +122,7 @@ const INSIGHTS_PRESETS: InsightsPreset[] = [
     providerId: "gemini-insights",
     endpoint: "https://generativelanguage.googleapis.com/v1beta/openai",
     model: "gemini-2.5-flash",
+    models: ["gemini-2.5-flash", "gemini-2.5-pro", "gemini-2.0-flash"],
     keyHint: "AIza… (Gemini API key)",
   },
   {
@@ -123,6 +132,7 @@ const INSIGHTS_PRESETS: InsightsPreset[] = [
     providerId: "openai-insights",
     endpoint: "https://api.openai.com/v1",
     model: "gpt-4o-mini",
+    models: ["gpt-4o-mini", "gpt-4.1-mini", "gpt-4.1", "gpt-4o"],
     keyHint: "sk-… (OpenAI API key)",
   },
   {
@@ -132,9 +142,12 @@ const INSIGHTS_PRESETS: InsightsPreset[] = [
     providerId: "anthropic-claude",
     endpoint: "https://api.anthropic.com/v1",
     model: "claude-sonnet-4-5",
+    models: ["claude-sonnet-4-5", "claude-haiku-4-5", "claude-opus-4-5"],
     keyHint: "sk-ant-… (Anthropic API key)",
   },
 ];
+
+const CUSTOM_MODEL_SENTINEL = "__custom__";
 
 function normalizeDecisionMode(profile: AiProviderProfile): DecisionRouterMode {
   if (!profile.enabled) return "off";
@@ -209,6 +222,11 @@ export const SettingsPage: React.FC<{ initialTab?: SettingsTab }> = ({ initialTa
 
   const [aiSaving, setAiSaving] = useState(false);
   const [aiError, setAiError] = useState<string | null>(null);
+  const [fetchedDecisionModels, setFetchedDecisionModels] = useState<string[] | null>(null);
+  const [fetchedInsightsModels, setFetchedInsightsModels] = useState<string[] | null>(null);
+  const [fetchingModelsRole, setFetchingModelsRole] = useState<"decision" | "insights" | null>(null);
+  const [customDecisionModel, setCustomDecisionModel] = useState(false);
+  const [customInsightsModel, setCustomInsightsModel] = useState(false);
 
   // Local / LAN AI Server Discovery state (user-initiated only)
   const [scanHost, setScanHost] = useState("");
@@ -391,6 +409,8 @@ export const SettingsPage: React.FC<{ initialTab?: SettingsTab }> = ({ initialTa
 
   const applyDecisionPreset = (preset: DecisionPreset) => {
     setDecisionMode(preset.mode);
+    setFetchedDecisionModels(null);
+    setCustomDecisionModel(false);
     if (preset.mode !== "off") {
       setDecisionProviderId(preset.providerId);
       setDecisionEndpoint(preset.endpoint);
@@ -400,10 +420,72 @@ export const SettingsPage: React.FC<{ initialTab?: SettingsTab }> = ({ initialTa
 
   const applyInsightsPreset = (preset: InsightsPreset) => {
     setInsightsEnabled(preset.enabled);
+    setFetchedInsightsModels(null);
+    setCustomInsightsModel(false);
     if (preset.enabled) {
       setInsightsProviderId(preset.providerId);
       setInsightsEndpoint(preset.endpoint);
       setInsightsModel(preset.model);
+    }
+  };
+
+  const decisionPresetObj = DECISION_PRESETS.find((p) => p.id === activeDecisionPreset);
+  const insightsPresetObj = INSIGHTS_PRESETS.find((p) => p.id === activeInsightsPreset);
+
+  const decisionModelOptions = Array.from(
+    new Set([
+      ...(fetchedDecisionModels ?? decisionPresetObj?.models ?? []),
+      ...(decisionModel.trim() ? [decisionModel.trim()] : []),
+    ]),
+  );
+  const insightsModelOptions = Array.from(
+    new Set([
+      ...(fetchedInsightsModels ?? insightsPresetObj?.models ?? []),
+      ...(insightsModel.trim() ? [insightsModel.trim()] : []),
+    ]),
+  );
+
+  const handleFetchModels = async (role: "decision" | "insights") => {
+    const endpoint = (role === "decision" ? decisionEndpoint : insightsEndpoint).trim();
+    if (!endpoint) {
+      pushToast("Enter an endpoint URL first (or pick a preset)");
+      return;
+    }
+    const apiKey = (role === "decision" ? decisionApiKey : insightsApiKey).trim();
+    setFetchingModelsRole(role);
+    try {
+      let models = await api.listAiModels({
+        endpoint,
+        api_key: apiKey || undefined,
+        role,
+      });
+      if (role === "decision" && endpoint.includes("generativelanguage.googleapis.com")) {
+        const decisionFirst = models.filter((m) => m.includes("decision"));
+        const rest = models.filter((m) => !m.includes("decision"));
+        models = [...decisionFirst, ...rest];
+      }
+      if (models.length === 0) {
+        pushToast("Provider returned an empty model list");
+        return;
+      }
+      if (role === "decision") {
+        setFetchedDecisionModels(models);
+        setCustomDecisionModel(false);
+        if (!decisionModel.trim() || !models.includes(decisionModel.trim())) {
+          setDecisionModel(models[0]);
+        }
+      } else {
+        setFetchedInsightsModels(models);
+        setCustomInsightsModel(false);
+        if (!insightsModel.trim() || !models.includes(insightsModel.trim())) {
+          setInsightsModel(models[0]);
+        }
+      }
+      pushToast(`Loaded ${models.length} models`);
+    } catch (err) {
+      pushToast(err instanceof Error ? err.message : "Failed to fetch models");
+    } finally {
+      setFetchingModelsRole(null);
     }
   };
 
@@ -442,12 +524,16 @@ export const SettingsPage: React.FC<{ initialTab?: SettingsTab }> = ({ initialTa
       setDecisionMode(server.decision_mode);
       setDecisionProviderId(server.provider_id);
       setDecisionEndpoint(server.decision_url);
+      if (server.models.length > 0) setFetchedDecisionModels(server.models);
+      setCustomDecisionModel(false);
       if (chosenModel) setDecisionModel(chosenModel);
       pushToast(`Filled Auto-Categorization with ${server.label}${chosenModel ? ` (${chosenModel})` : ""} — click Save to apply`);
     } else {
       setInsightsEnabled(true);
       setInsightsProviderId(server.provider_id);
       setInsightsEndpoint(server.insights_url);
+      if (server.models.length > 0) setFetchedInsightsModels(server.models);
+      setCustomInsightsModel(false);
       if (chosenModel) setInsightsModel(chosenModel);
       pushToast(`Filled Ask Hearth Q&A with ${server.label}${chosenModel ? ` (${chosenModel})` : ""} — click Save to apply`);
     }
@@ -585,16 +671,63 @@ export const SettingsPage: React.FC<{ initialTab?: SettingsTab }> = ({ initialTa
                   ) : (
                     <div className="ai-fields">
                       <div className="grid-2">
-                        <label className="ai-field">
-                          <span className="section-label">Model</span>
-                          <input
-                            type="text"
-                            className="input mono"
-                            placeholder="clef-finance-v1"
-                            value={decisionModel}
-                            onChange={(e) => setDecisionModel(e.target.value)}
-                          />
-                        </label>
+                        <div className="ai-field">
+                          <div className="ai-field-label-row">
+                            <label htmlFor="decision-model-field" className="section-label">Model</label>
+                            {customDecisionModel && decisionModelOptions.length > 0 ? (
+                              <button
+                                type="button"
+                                className="ai-fetch-btn"
+                                onClick={() => setCustomDecisionModel(false)}
+                              >
+                                Pick from list
+                              </button>
+                            ) : (
+                              <button
+                                type="button"
+                                className="ai-fetch-btn"
+                                disabled={fetchingModelsRole !== null || !decisionEndpoint.trim()}
+                                onClick={() => void handleFetchModels("decision")}
+                              >
+                                {fetchingModelsRole === "decision"
+                                  ? "Fetching…"
+                                  : fetchedDecisionModels
+                                    ? `Refresh (${fetchedDecisionModels.length})`
+                                    : "Fetch models"}
+                              </button>
+                            )}
+                          </div>
+                          {!customDecisionModel && decisionModelOptions.length > 0 ? (
+                            <select
+                              id="decision-model-field"
+                              className="select mono"
+                              value={decisionModel}
+                              onChange={(e) => {
+                                if (e.target.value === CUSTOM_MODEL_SENTINEL) {
+                                  setCustomDecisionModel(true);
+                                } else {
+                                  setDecisionModel(e.target.value);
+                                }
+                              }}
+                            >
+                              {decisionModelOptions.map((m) => (
+                                <option key={m} value={m}>
+                                  {m}
+                                </option>
+                              ))}
+                              <option value={CUSTOM_MODEL_SENTINEL}>Custom model…</option>
+                            </select>
+                          ) : (
+                            <input
+                              id="decision-model-field"
+                              type="text"
+                              className="input mono"
+                              placeholder="gemini-decision-2"
+                              value={decisionModel}
+                              onChange={(e) => setDecisionModel(e.target.value)}
+                            />
+                          )}
+                        </div>
 
                         <label className="ai-field">
                           <span className="section-label">Decision API Key</span>
@@ -733,16 +866,64 @@ export const SettingsPage: React.FC<{ initialTab?: SettingsTab }> = ({ initialTa
 
                   <div className="ai-fields">
                     <div className="grid-2">
-                      <label className="ai-field">
-                        <span className="section-label">Model</span>
-                        <input
-                          type="text"
-                          className="input mono"
-                          placeholder={insightsEnabled ? "qwen2.5:7b-instruct" : "Built-in SQLCipher"}
-                          value={insightsModel}
-                          onChange={(e) => setInsightsModel(e.target.value)}
-                        />
-                      </label>
+                      <div className="ai-field">
+                        <div className="ai-field-label-row">
+                          <label htmlFor="insights-model-field" className="section-label">Model</label>
+                          {insightsEnabled &&
+                            (customInsightsModel && insightsModelOptions.length > 0 ? (
+                              <button
+                                type="button"
+                                className="ai-fetch-btn"
+                                onClick={() => setCustomInsightsModel(false)}
+                              >
+                                Pick from list
+                              </button>
+                            ) : (
+                              <button
+                                type="button"
+                                className="ai-fetch-btn"
+                                disabled={fetchingModelsRole !== null || !insightsEndpoint.trim()}
+                                onClick={() => void handleFetchModels("insights")}
+                              >
+                                {fetchingModelsRole === "insights"
+                                  ? "Fetching…"
+                                  : fetchedInsightsModels
+                                    ? `Refresh (${fetchedInsightsModels.length})`
+                                    : "Fetch models"}
+                              </button>
+                            ))}
+                        </div>
+                        {insightsEnabled && !customInsightsModel && insightsModelOptions.length > 0 ? (
+                          <select
+                            id="insights-model-field"
+                            className="select mono"
+                            value={insightsModel}
+                            onChange={(e) => {
+                              if (e.target.value === CUSTOM_MODEL_SENTINEL) {
+                                setCustomInsightsModel(true);
+                              } else {
+                                setInsightsModel(e.target.value);
+                              }
+                            }}
+                          >
+                            {insightsModelOptions.map((m) => (
+                              <option key={m} value={m}>
+                                {m}
+                              </option>
+                            ))}
+                            <option value={CUSTOM_MODEL_SENTINEL}>Custom model…</option>
+                          </select>
+                        ) : (
+                          <input
+                            id="insights-model-field"
+                            type="text"
+                            className="input mono"
+                            placeholder={insightsEnabled ? "qwen2.5:7b-instruct" : "Built-in SQLCipher"}
+                            value={insightsModel}
+                            onChange={(e) => setInsightsModel(e.target.value)}
+                          />
+                        )}
+                      </div>
 
                       <label className="ai-field">
                         <span className="section-label">Insights API Key</span>

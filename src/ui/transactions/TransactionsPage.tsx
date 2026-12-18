@@ -111,6 +111,16 @@ export const TransactionsPage: React.FC = () => {
     setTagPickerOpen(false);
   }, [expandedTx?.id, expandedTx?.merchant_name, expandedTx?.notes]);
 
+  // Keep any open drawer synced to the currently focused row (e.g. after V review or Z undo)
+  useEffect(() => {
+    if (!expandedId) return;
+    if (!focusedTx) {
+      setExpandedId(null);
+    } else if (expandedId !== focusedTx.id) {
+      setExpandedId(focusedTx.id);
+    }
+  }, [expandedId, focusedTx]);
+
   // Smooth scroll-into-view on keyboard focus navigation
   useEffect(() => {
     const el = rowRefs.current.get(focusedIndex);
@@ -313,6 +323,7 @@ export const TransactionsPage: React.FC = () => {
       if (e.key === "Escape") {
         setTagPickerOpen(false);
         setSplitModalOpen(false);
+        setSelectedIds((prev) => (prev.size > 0 ? new Set() : prev));
         return;
       }
 
@@ -329,10 +340,14 @@ export const TransactionsPage: React.FC = () => {
       const key = e.key.toLowerCase();
       if (key === "j" || e.key === "ArrowDown") {
         e.preventDefault();
-        setFocusedIndex((i) => Math.min(transactions.length - 1, i + 1));
+        const nextIdx = Math.min(transactions.length - 1, focusedIndex + 1);
+        setFocusedIndex(nextIdx);
+        setExpandedId(transactions[nextIdx]?.id ?? null);
       } else if (key === "k" || e.key === "ArrowUp") {
         e.preventDefault();
-        setFocusedIndex((i) => Math.max(0, i - 1));
+        const nextIdx = Math.max(0, focusedIndex - 1);
+        setFocusedIndex(nextIdx);
+        setExpandedId(transactions[nextIdx]?.id ?? null);
       } else if (e.key === "Enter" && focusedTx) {
         e.preventDefault();
         setExpandedId((cur) => (cur === focusedTx.id ? null : focusedTx.id));
@@ -363,7 +378,7 @@ export const TransactionsPage: React.FC = () => {
 
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [transactions.length, focusedTx, markReviewed, openSplitFor]);
+  }, [transactions, focusedIndex, focusedTx, markReviewed, openSplitFor]);
 
   const isEmptyVault = loaded && accounts.length === 0 && !search.trim();
   const canSeedSample = demoMode || currentUser?.role === "admin";

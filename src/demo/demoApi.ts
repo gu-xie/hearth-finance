@@ -2433,6 +2433,25 @@ export const demoApi = {
     };
   },
 
+  async listAiModels(input: { endpoint: string; role?: "decision" | "insights" }): Promise<string[]> {
+    const ep = input.endpoint.toLowerCase();
+    if (ep.includes("generativelanguage.googleapis.com")) {
+      return input.role === "decision"
+        ? ["gemini-decision-2", "gemini-decision-1"]
+        : ["gemini-2.5-flash", "gemini-2.5-pro", "gemini-2.0-flash"];
+    }
+    if (ep.includes("api.anthropic.com")) {
+      return ["claude-sonnet-4-5", "claude-haiku-4-5", "claude-opus-4-5"];
+    }
+    if (ep.includes("api.openai.com")) {
+      return ["gpt-4o-mini", "gpt-4.1-mini", "gpt-4.1", "gpt-4o"];
+    }
+    if (ep.includes("8787")) {
+      return ["clef-finance-v1"];
+    }
+    return ["qwen2.5:14b-instruct", "qwen2.5:7b-instruct", "llama3.2:3b"];
+  },
+
   async discoverAiServers(host?: string | null): Promise<AiDiscoveryResult> {
     const cleanHost = host?.trim() || "127.0.0.1";
     const isLocal = cleanHost === "127.0.0.1" || cleanHost === "localhost";

@@ -10,8 +10,9 @@ use axum::routing::{get, patch, post};
 use axum::{Json, Router};
 use chrono::Utc;
 use hearth_classify::{
-    parse_scan_target, scan_ai_servers, AiDiscoveryResult, DbNetworkAuditSink, NetworkAuditSink,
-    DEFAULT_GEMINI_DECISIONS_ENDPOINT, DEFAULT_GEMINI_DECISION_MODEL,
+    fetch_provider_models, parse_scan_target, scan_ai_servers, AiDiscoveryResult,
+    DbNetworkAuditSink, NetworkAuditSink, DEFAULT_GEMINI_DECISIONS_ENDPOINT,
+    DEFAULT_GEMINI_DECISION_MODEL,
 };
 use hearth_core::config::{DecisionEndpointConfig, DecisionRouterMode};
 use hearth_core::privacy::classify_url;
@@ -29,6 +30,7 @@ pub fn router() -> Router<AppState> {
         .route("/ai/config", patch(update_ai_config))
         .route("/ai/health", get(ai_health))
         .route("/ai/discover", post(discover_ai_servers))
+        .route("/ai/models", post(list_ai_models))
         .route("/ai/test-decision", post(test_ai_decision))
         .route("/ai/ask", post(ask_hearth))
         .route("/ai/draft-rule", post(draft_rule))
@@ -307,6 +309,43 @@ async fn discover_ai_servers(
     let audit: Arc<dyn NetworkAuditSink> = Arc::new(DbNetworkAuditSink::new(state.db.clone()));
     let result = scan_ai_servers(&target, Some(&audit)).await;
     Ok(Json(result))
+}
+
+#[derive(Debug, Deserialize)]
+struct ListAiModelsRequest {
+    endpoint: String,
+    api_key: Option<String>,
+    role: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+struct ListAiModelsResponse {
+    models: Vec<String>,
+}
+
+async fn list_ai_models(
+    State(state): State<AppState>,
+    AuthUser(user): AuthUser,
+    Json(req): Json<ListAiModelsRequest>,
+) -> ApiResult<Json<ListAiModelsResponse>> {
+    require_admin(&user)?;
+    let local_only = state.local_only_mode();
+    let inline_key = req.api_key.as_deref().map(str::trim).filter(|k| !k.is_empty());
+    let stored_key = if inline_key.is_none() {
+        let vault_key_name = match req.role.as_deref() {
+            Some("insights") => "ai.insights.api_key",
+            _ => "ai.decision.primary.api_key",
+        };
+        state.vault.get(vault_key_name).ok().flatten()
+    } else {
+        None
+    };
+    let effective_key = inline_key.or_else(|| stored_key.as_deref().map(String::as_str));
+    let audit: Arc<dyn NetworkAuditSink> = Arc::new(DbNetworkAuditSink::new(state.db.clone()));
+    let models = fetch_provider_models(&req.endpoint, effective_key, local_only, Some(&audit))
+        .await
+        .map_err(|e| ApiError::bad_request(e.to_string()))?;
+    Ok(Json(ListAiModelsResponse { models }))
 }
 
 async fn ai_health(
