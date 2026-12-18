@@ -4,6 +4,7 @@ import type { CloudVaultInfo, LatestVaultRelease } from "../../contracts/types";
 import { useApp } from "../../state/AppContext";
 import { clearPendingPairCode, readPendingPairCode } from "../../utils/pairing";
 import { Icon } from "../shared/Icon";
+import { ReleaseNotesMarkdown } from "../shared/ReleaseNotesMarkdown";
 
 const RELEASES_URL = "https://github.com/gu-xie/hearth-money/releases/latest";
 
@@ -47,10 +48,10 @@ export const VaultPage: React.FC = () => {
   const [copiedCmd, setCopiedCmd] = useState<string | null>(null);
 
   const loadVaults = useCallback(
-    async (silent = false) => {
+    async (silent = false, forceRefresh = false) => {
       if (!silent) setLoading(true);
       try {
-        const res = await api.getVaults();
+        const res = await api.getVaults(forceRefresh ? { refresh: true } : undefined);
         setVaults(Array.isArray(res?.vaults) ? res.vaults : []);
         setConnected(Boolean(res?.connected));
         setLatestRelease(res?.latest_release ?? null);
@@ -95,7 +96,7 @@ export const VaultPage: React.FC = () => {
   const handleCheckConnection = async () => {
     setChecking(true);
     try {
-      await loadVaults(true);
+      await loadVaults(true, true);
       if (activePrimary && !connected) {
         beginVaultConnectionWatch(activePrimary.device_name);
       }
@@ -266,9 +267,9 @@ export const VaultPage: React.FC = () => {
               </p>
             ) : (
               <p>
-                Download <code>hearth-vault-*-x86_64-pc-windows-msvc.zip</code>, extract it to a
-                writable folder (e.g. <code>%LOCALAPPDATA%\HearthVault</code>), and open{" "}
-                <code>hearth-vault.exe</code>. It opens your browser automatically to pair.
+                Download and run <code>Hearth-Vault-*-x64-setup.exe</code>, then launch{" "}
+                <strong>Hearth Vault</strong>. It runs quietly in your Windows System Tray and
+                automatically opens your browser to pair in one click.
               </p>
             )}
             <div className="vault-step-actions">
@@ -297,19 +298,14 @@ export const VaultPage: React.FC = () => {
               </p>
             ) : (
               <>
-                <p>Or run from PowerShell / Terminal:</p>
-                <div className="vault-cmd">
-                  <code>{pairCommand}</code>
-                  <button
-                    type="button"
-                    className="btn btn-sm"
-                    onClick={() => void handleCopy("pair", pairCommand)}
-                  >
-                    {copiedCmd === "pair" ? "Copied" : "Copy"}
-                  </button>
-                </div>
+                <p>
+                  Click the Hearth icon in your Windows System Tray to open{" "}
+                  <strong>Hearth Vault</strong> and turn on <strong>Launch at Login</strong> so your
+                  vault stays connected automatically.
+                </p>
                 <p className="vault-step-hint">
-                  Then run <code>{runCommand}</code> to keep your vault connected and up to date.
+                  Running headless via CLI? Use <code>{pairCommand}</code> and{" "}
+                  <code>{runCommand}</code>.
                 </p>
               </>
             )}
@@ -477,6 +473,18 @@ export const VaultPage: React.FC = () => {
                 </div>
               </div>
               <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+                {isAdmin && connected && activePrimary.supports_remote_update && !isOutdated && (
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    data-testid="remote-check-update-btn"
+                    disabled={isUpdatingVault}
+                    onClick={() => void triggerVaultUpdate(activePrimary.id)}
+                  >
+                    <Icon name="refresh" size={12} />
+                    {isUpdatingVault ? "Updating…" : "Check & Update Vault"}
+                  </button>
+                )}
                 {connected && (
                   <button
                     type="button"
@@ -618,18 +626,7 @@ export const VaultPage: React.FC = () => {
                         <summary style={{ cursor: "pointer", fontWeight: 500 }}>
                           Release notes for {latestRelease.tag}
                         </summary>
-                        <pre
-                          style={{
-                            margin: "8px 0 0",
-                            whiteSpace: "pre-wrap",
-                            fontFamily: "inherit",
-                            fontSize: 12,
-                            lineHeight: 1.5,
-                            color: "var(--text-muted)",
-                          }}
-                        >
-                          {latestRelease.notes}
-                        </pre>
+                        <ReleaseNotesMarkdown notes={latestRelease.notes} />
                       </details>
                     )}
                   </div>

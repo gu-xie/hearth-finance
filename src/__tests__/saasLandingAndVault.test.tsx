@@ -68,7 +68,7 @@ describe("SaaS Landing Page, Legal Pages & Vault Pairing", () => {
     expect(screen.getByText(/Up and running in five minutes/)).toBeInTheDocument();
     expect(screen.getByText(/Hearth Vault\.app/)).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Windows (x64)" }));
-    expect(screen.getByText(/hearth-vault run --auto-update/)).toBeInTheDocument();
+    expect(screen.getByText(/Hearth-Vault-\*-x64-setup\.exe/)).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: "Join Waitlist" }));
     await waitFor(() => {
@@ -394,7 +394,7 @@ describe("SaaS Landing Page, Legal Pages & Vault Pairing", () => {
               version: "0.4.0",
               tag: "v0.4.0",
               url: "https://github.com/gu-xie/hearth-money/releases/tag/v0.4.0",
-              notes: "Remote update support",
+              notes: "### Changes\n\n- **Remote update** support with `Ed25519` verification",
               published_at: "2026-12-18T00:00:00Z",
             },
             vaults: [
@@ -463,11 +463,18 @@ describe("SaaS Landing Page, Legal Pages & Vault Pairing", () => {
     expect(banner.textContent).toContain("v0.3.1");
     expect(banner.textContent).toContain("v0.4.0");
 
-    // Navigate to Vault Settings and verify outdated badge & update box
+    // Navigate to Vault Settings and verify outdated badge, formatted Markdown notes & update box
     fireEvent.click(screen.getByRole("button", { name: "Vault Settings" }));
     expect(await screen.findByTestId("vault-outdated-badge")).toHaveTextContent(
       "Update available · v0.4.0",
     );
+    const notesEl = screen.getByTestId("release-notes-markdown");
+    expect(notesEl.textContent).toContain("Changes");
+    expect(notesEl.textContent).not.toContain("###");
+    expect(notesEl.textContent).not.toContain("**");
+    expect(notesEl.querySelector("strong")?.textContent).toBe("Remote update");
+    expect(notesEl.querySelector("code")?.textContent).toBe("Ed25519");
+
     const updateBtn = await screen.findByTestId("remote-update-vault-btn");
     fireEvent.click(updateBtn);
 
@@ -475,6 +482,7 @@ describe("SaaS Landing Page, Legal Pages & Vault Pairing", () => {
       () => {
         expect(updateTriggered).toBe(true);
         expect(screen.getByTestId("vault-uptodate-badge")).toHaveTextContent("Up to date");
+        expect(screen.getByTestId("remote-check-update-btn")).toBeInTheDocument();
       },
       { timeout: 5000 },
     );

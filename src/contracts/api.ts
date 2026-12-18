@@ -618,7 +618,8 @@ export const api = {
       body: JSON.stringify({ comped }),
     }),
 
-  getVaults: (): Promise<VaultListResponse> => fetchJson<VaultListResponse>("/vaults"),
+  getVaults: (opts?: { refresh?: boolean }): Promise<VaultListResponse> =>
+    fetchJson<VaultListResponse>(opts?.refresh ? "/vaults?refresh=1" : "/vaults"),
 
   confirmVaultPair: (input: { code: string; device_name?: string }) =>
     fetchJson<{ ok: boolean; vault: CloudVaultInfo }>("/vaults/pair/confirm", {

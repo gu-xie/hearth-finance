@@ -386,10 +386,32 @@
     font-size: 12px; box-shadow: 0 10px 28px rgba(0,0,0,0.4);
     transition: opacity 140ms ease, transform 140ms ease; z-index: 60; white-space: nowrap;
   }
-  pre.notes {
-    margin: 0; white-space: pre-wrap; font-family: inherit; font-size: 12px;
-    color: var(--v-text-2); line-height: 1.55; max-height: 190px; overflow-y: auto;
+  .notes {
+    margin: 0; font-family: inherit; font-size: 12px;
+    color: var(--v-text-2); line-height: 1.55; max-height: 220px; overflow-y: auto;
   }
+  .notes h1, .notes h2, .notes h3, .notes h4 {
+    margin: 10px 0 4px; font-size: 12.5px; font-weight: 600; color: var(--v-text);
+  }
+  .notes h1:first-child, .notes h2:first-child, .notes h3:first-child, .notes h4:first-child {
+    margin-top: 0;
+  }
+  .notes p { margin: 0 0 6px; }
+  .notes p:last-child { margin-bottom: 0; }
+  .notes ul { margin: 4px 0 8px; padding-left: 18px; }
+  .notes li { margin: 2px 0; }
+  .notes hr { border: 0; border-top: 1px solid var(--v-hairline); margin: 10px 0; }
+  .notes code {
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px;
+    padding: 1px 4px; border-radius: 4px; background: rgba(128,128,128,0.16); color: var(--v-text);
+  }
+  .notes pre {
+    margin: 6px 0; padding: 8px 10px; border-radius: 6px;
+    background: rgba(0,0,0,0.22); overflow-x: auto; font-size: 11px; line-height: 1.45;
+  }
+  .notes pre code { background: none; padding: 0; }
+  .notes strong { color: var(--v-text); font-weight: 600; }
+  .notes a { color: var(--v-accent, #3fb950); text-decoration: underline; cursor: pointer; }
 </style>
 </head>
 <body>
@@ -436,8 +458,8 @@
               <div class="ob-pillar-icon">
                 <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="M12 6v6l4 2"/></svg>
               </div>
-              <h3>Quiet Menu Bar</h3>
-              <p>Runs silently in your Mac menu bar with signed updates.</p>
+              <h3 id="obTrayTitle">Quiet Menu Bar</h3>
+              <p id="obTraySub">Runs silently in your Mac menu bar with signed updates.</p>
             </div>
           </div>
         </div>
@@ -537,7 +559,7 @@
             <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>
           </div>
           <h1>Your vault is paired</h1>
-          <p><strong id="obDoneDevice"></strong> is encrypted and connected via an outbound TLS tunnel. Close this window anytime — Hearth Vault stays in your menu bar.</p>
+          <p><strong id="obDoneDevice"></strong> is encrypted and connected via an outbound TLS tunnel. <span id="obDoneTrayHint">Close this window anytime — Hearth Vault stays in your menu bar.</span></p>
           <div class="v-card" style="text-align:left;max-width:380px;margin:0 auto 18px;padding:10px 14px;">
             <div class="v-row" style="padding:6px 0;"><span class="v-row-sub">Encryption</span><span class="v-badge v-badge-green">SQLCipher AES-256</span></div>
             <div class="v-row" style="padding:6px 0;"><span class="v-row-sub">Relay Tunnel</span><span class="v-badge v-badge-green" id="obDoneTunnel">Connecting…</span></div>
@@ -747,11 +769,11 @@
             </div>
           </div>
           <div class="v-row">
-            <div><div class="v-row-title">Launch at Login</div><div class="v-row-sub v-mono">app.hearthmoney.vault.plist</div></div>
+            <div><div class="v-row-title">Launch at Login</div><div class="v-row-sub v-mono" id="setLoginSub">app.hearthmoney.vault.plist</div></div>
             <button class="v-switch" id="setLaunchSwitch" type="button" onclick="toggleLaunchAtLogin()"></button>
           </div>
           <div class="v-row">
-            <div><div class="v-row-title">Appearance</div><div class="v-row-sub">Window theme (menu bar follows macOS)</div></div>
+            <div><div class="v-row-title">Appearance</div><div class="v-row-sub" id="setAppearanceSub">Window theme (menu bar follows macOS)</div></div>
             <div class="v-seg" id="settingsThemeSeg">
               <button data-st="dark">Dark</button>
               <button data-st="light">Light</button>
@@ -800,8 +822,8 @@
             </div>
           </div>
           <div id="updNotesWrap" class="hidden" style="padding:10px 12px;border-radius:8px;background:var(--v-input);border:1px solid var(--v-hairline);">
-            <div class="v-label" style="margin-bottom:4px;">Release Notes</div>
-            <pre class="notes selectable" id="updNotes"></pre>
+            <div class="v-label" style="margin-bottom:6px;">Release Notes</div>
+            <div class="notes selectable" id="updNotes"></div>
           </div>
         </div>
         <div class="v-card">
@@ -837,7 +859,7 @@
             <span class="radio-dot"></span>
             <div>
               <div style="font-size:12.5px;font-weight:600;color:var(--v-red);">Full Factory Reset (Wipe Everything)</div>
-              <div style="font-size:11.5px;color:var(--v-muted);margin-top:1px;">Deletes the encrypted database, master key, Keychain entries, config, and LaunchAgent.</div>
+              <div style="font-size:11.5px;color:var(--v-muted);margin-top:1px;" id="resetFullDesc">Deletes the encrypted database, master key, Keychain entries, config, and LaunchAgent.</div>
             </div>
           </button>
         </div>
@@ -1202,7 +1224,8 @@
   }
 
   function backendLabel(b) {
-    if (b === "keychain") return ["macOS Keychain", "v-badge-green"];
+    const isWin = state && state.os === "windows";
+    if (b === "keychain") return [isWin ? "Windows Credential Manager" : "macOS Keychain", "v-badge-green"];
     if (b === "file") return ["mode-0600 file", "v-badge-amber"];
     return ["Not created", "v-badge-neutral"];
   }
@@ -1243,16 +1266,40 @@
       initializedInputs = true;
     }
 
+    const isWin = s.os === "windows";
+    const osLabel = isWin ? "Windows" : "macOS";
+    const keyStoreName = isWin ? "Windows Credential Manager" : "macOS Keychain";
+    const updateArchLabel = isWin ? "Signed Windows x64 update" : "Signed macOS arm64 update";
+
+    document.getElementById("obTrayTitle").textContent = isWin ? "Quiet System Tray" : "Quiet Menu Bar";
+    document.getElementById("obTraySub").textContent = isWin
+      ? "Runs silently in your Windows System Tray with signed updates."
+      : "Runs silently in your Mac menu bar with signed updates.";
+    document.getElementById("obDoneTrayHint").textContent = isWin
+      ? "Close this window anytime — Hearth Vault stays in your System Tray."
+      : "Close this window anytime — Hearth Vault stays in your menu bar.";
+    document.getElementById("setLoginSub").textContent = isWin
+      ? "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run"
+      : "app.hearthmoney.vault.plist";
+    document.getElementById("setAppearanceSub").textContent = isWin
+      ? "Window theme (System Tray follows Windows)"
+      : "Window theme (menu bar follows macOS)";
+    document.getElementById("resetFullDesc").textContent = isWin
+      ? "Deletes the encrypted database, master key, Credential Manager entries, config, and Startup entry."
+      : "Deletes the encrypted database, master key, Keychain entries, config, and LaunchAgent.";
+
     // Onboarding details
     document.getElementById("obDataDir").textContent = s.storage.root;
     document.getElementById("obKeyBackendNote").textContent = s.storage.keychain_compiled
-      ? "Keys are saved in macOS Keychain (app.hearthmoney.vault)."
+      ? `Keys are saved in ${keyStoreName} (app.hearthmoney.vault).`
       : "Built without Keychain; keys are saved as mode-0600 files.";
-    document.getElementById("obKeyBackendBadge").textContent = s.storage.keychain_compiled ? "Keychain" : "File (0600)";
+    document.getElementById("obKeyBackendBadge").textContent = s.storage.keychain_compiled
+      ? (isWin ? "Credential Manager" : "Keychain")
+      : "File (0600)";
     document.getElementById("obPairDeviceLabel").textContent = s.device_name;
     document.getElementById("obDoneDevice").textContent = s.device_name;
     document.getElementById("obOpenPairBtn").textContent = `Open ${hostOf(s.server_url)} ↗`;
-    document.getElementById("obDoneKey").textContent = s.storage.master_key_backend === "keychain" ? "macOS Keychain" : "mode-0600 file";
+    document.getElementById("obDoneKey").textContent = s.storage.master_key_backend === "keychain" ? keyStoreName : "mode-0600 file";
     document.getElementById("obDoneLogin").textContent = s.launch_at_login ? "Enabled" : "Disabled";
     document.getElementById("obDoneTunnel").textContent = s.tunnel_state === "connected" ? "Connected" : "Connecting…";
 
@@ -1300,20 +1347,20 @@
     document.getElementById("cpDeviceName").textContent = s.device_name;
     document.getElementById("cpPairedBadge").textContent = s.is_paired ? "Primary" : "Unpaired";
     document.getElementById("cpPairedBadge").className = `v-badge ${s.is_paired ? "v-badge-green" : "v-badge-amber"}`;
-    document.getElementById("cpDeviceSub").textContent = `macOS · v${s.version} · ${host}`;
+    document.getElementById("cpDeviceSub").textContent = `${osLabel} · v${s.version} · ${host}`;
 
     const [mbText, mbCls] = backendLabel(s.storage.master_key_backend);
     const [tbText, tbCls] = backendLabel(s.storage.vault_token_backend);
     document.getElementById("ovKeySub").textContent = s.storage.has_master_key ? "256-bit key present (SQLCipher)" : "Will be generated on first pair";
     document.getElementById("ovKeyBadge").textContent = s.storage.has_master_key ? "Ready" : "Pending";
-    document.getElementById("ovStoreSub").textContent = s.storage.master_key_backend === "keychain" ? "macOS Keychain (app.hearthmoney.vault)" : "Local mode-0600 file in data folder";
+    document.getElementById("ovStoreSub").textContent = s.storage.master_key_backend === "keychain" ? `${keyStoreName} (app.hearthmoney.vault)` : "Local mode-0600 file in data folder";
     document.getElementById("ovStoreBadge").textContent = mbText;
     document.getElementById("ovStoreBadge").className = `v-badge ${mbCls}`;
 
-    document.getElementById("secMasterSub").textContent = s.storage.master_key_backend === "keychain" ? "Stored in macOS Keychain (app.hearthmoney.vault)" : "Stored as master.key (0600)";
+    document.getElementById("secMasterSub").textContent = s.storage.master_key_backend === "keychain" ? `Stored in ${keyStoreName} (app.hearthmoney.vault)` : "Stored as master.key (0600)";
     document.getElementById("secMasterBadge").textContent = mbText;
     document.getElementById("secMasterBadge").className = `v-badge ${mbCls}`;
-    document.getElementById("secTokenSub").textContent = s.storage.vault_token_backend === "keychain" ? "Stored in macOS Keychain (app.hearthmoney.vault)" : "Stored as vault.token (0600)";
+    document.getElementById("secTokenSub").textContent = s.storage.vault_token_backend === "keychain" ? `Stored in ${keyStoreName} (app.hearthmoney.vault)` : "Stored as vault.token (0600)";
     document.getElementById("secTokenBadge").textContent = tbText;
     document.getElementById("secTokenBadge").className = `v-badge ${tbCls}`;
 
@@ -1330,14 +1377,114 @@
     document.getElementById("ovUpdateBtn").className = `v-btn v-btn-sm ${u.status === "available" ? "v-btn-primary" : ""}`;
     document.getElementById("updTitle").textContent = u.status === "available" ? `Hearth Vault ${u.tag}` : `Hearth Vault v${s.version}`;
     document.getElementById("updBadge").classList.toggle("hidden", u.status !== "available");
-    document.getElementById("updSub").textContent = u.status === "checking" ? "Checking GitHub releases…" : u.status === "installing" ? "Downloading, verifying signature, and restarting…" : u.status === "available" ? `Installed: v${s.version} · Signed macOS arm64 update` : u.status === "up_to_date" ? "You’re on the latest signed release." : u.status === "error" ? (u.error || "Update check failed.") : "Signed releases from github.com/gu-xie/hearth-money.";
+    document.getElementById("updSub").textContent = u.status === "checking" ? "Checking GitHub releases…" : u.status === "installing" ? "Downloading, verifying signature, and restarting…" : u.status === "available" ? `Installed: v${s.version} · ${updateArchLabel}` : u.status === "up_to_date" ? "You’re on the latest signed release." : u.status === "error" ? (u.error || "Update check failed.") : "Signed releases from github.com/gu-xie/hearth-money.";
     document.getElementById("updCheckBtn").disabled = u.status === "checking" || u.status === "installing";
     document.getElementById("updInstallBtn").classList.toggle("hidden", u.status !== "available");
     document.getElementById("updNotesWrap").classList.toggle("hidden", !u.notes || u.status !== "available");
-    document.getElementById("updNotes").textContent = u.notes || "";
+    document.getElementById("updNotes").innerHTML = renderReleaseNotesMarkdown(u.notes || "");
 
     renderLogs();
   };
+
+  function escHtml(str) {
+    return String(str)
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;");
+  }
+
+  function renderInlineMd(raw) {
+    let out = "";
+    const tokenRe = /`([^`]+)`|\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)|\*\*([^*]+)\*\*|\*([^*]+)\*/g;
+    let last = 0;
+    let m;
+    while ((m = tokenRe.exec(raw)) !== null) {
+      if (m.index > last) out += escHtml(raw.slice(last, m.index));
+      if (m[1] !== undefined) {
+        out += `<code>${escHtml(m[1])}</code>`;
+      } else if (m[2] !== undefined && m[3] !== undefined) {
+        const safeUrl = escHtml(m[3]);
+        out += `<a href="#" data-ext-url="${safeUrl}">${escHtml(m[2])}</a>`;
+      } else if (m[4] !== undefined) {
+        out += `<strong>${escHtml(m[4])}</strong>`;
+      } else if (m[5] !== undefined) {
+        out += `<em>${escHtml(m[5])}</em>`;
+      }
+      last = tokenRe.lastIndex;
+    }
+    if (last < raw.length) out += escHtml(raw.slice(last));
+    return out;
+  }
+
+  function renderReleaseNotesMarkdown(md) {
+    if (!md) return "";
+    const lines = String(md).replace(/\r\n/g, "\n").split("\n");
+    const html = [];
+    let inList = false;
+    let inCode = false;
+    let codeLines = [];
+
+    const closeList = () => {
+      if (inList) { html.push("</ul>"); inList = false; }
+    };
+
+    for (const line of lines) {
+      const trimmed = line.trim();
+      if (trimmed.startsWith("```")) {
+        closeList();
+        if (inCode) {
+          html.push(`<pre><code>${escHtml(codeLines.join("\n"))}</code></pre>`);
+          codeLines = [];
+          inCode = false;
+        } else {
+          inCode = true;
+        }
+        continue;
+      }
+      if (inCode) {
+        codeLines.push(line);
+        continue;
+      }
+      if (!trimmed) {
+        closeList();
+        continue;
+      }
+      if (/^---+$/.test(trimmed) || /^\*\*\*+$/.test(trimmed)) {
+        closeList();
+        html.push("<hr>");
+        continue;
+      }
+      const h = trimmed.match(/^(#{1,4})\s+(.+)$/);
+      if (h) {
+        closeList();
+        const level = Math.min(4, Math.max(2, h[1].length));
+        html.push(`<h${level}>${renderInlineMd(h[2])}</h${level}>`);
+        continue;
+      }
+      const li = trimmed.match(/^[-*]\s+(.+)$/);
+      if (li) {
+        if (!inList) { html.push("<ul>"); inList = true; }
+        html.push(`<li>${renderInlineMd(li[1])}</li>`);
+        continue;
+      }
+      closeList();
+      html.push(`<p>${renderInlineMd(trimmed)}</p>`);
+    }
+    if (inCode && codeLines.length) {
+      html.push(`<pre><code>${escHtml(codeLines.join("\n"))}</code></pre>`);
+    }
+    closeList();
+    return html.join("");
+  }
+
+  document.getElementById("updNotes").addEventListener("click", (e) => {
+    const a = e.target.closest("a[data-ext-url]");
+    if (!a) return;
+    e.preventDefault();
+    const url = a.getAttribute("data-ext-url");
+    if (url) send("open_url", { url });
+  });
 
   window.__HEARTH_EVENT__ = function(evt) {
     if (evt.type === "toast") { showToast(evt.message); }

@@ -91,6 +91,7 @@ function sanitizeReleaseNotes(raw: unknown): string {
 export async function fetchLatestVaultRelease(
   env?: Env,
   releaseFetch?: ReleaseFetch,
+  forceRefresh = false,
 ): Promise<LatestVaultRelease | null> {
   const overrideRaw = env?.LATEST_VAULT_VERSION?.trim();
   if (overrideRaw) {
@@ -110,7 +111,7 @@ export async function fetchLatestVaultRelease(
 
   const useCache = !releaseFetch;
   const now = Date.now();
-  if (useCache && cachedRelease && cachedRelease.expiresAt > now) {
+  if (useCache && !forceRefresh && cachedRelease && cachedRelease.expiresAt > now) {
     return cachedRelease.release;
   }
 
