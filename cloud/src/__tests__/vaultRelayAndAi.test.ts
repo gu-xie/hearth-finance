@@ -154,6 +154,30 @@ describe("Vault Pairing, Relay Proxy & Managed AI Proxy", () => {
       env,
     );
     expect(poll3.status).toBe(404);
+
+    // 6. Vault can self-revoke using its own bearer token (used by Reset/Unpair)
+    const badRevoke = await app.request(
+      "https://hearthmoney.app/api/v1/vaults/self/revoke",
+      { method: "POST", headers: { authorization: "Bearer invalid-token" } },
+      env,
+    );
+    expect(badRevoke.status).toBe(401);
+
+    const selfRevoke = await app.request(
+      "https://hearthmoney.app/api/v1/vaults/self/revoke",
+      { method: "POST", headers: { authorization: `Bearer ${poll2Body.vault_token}` } },
+      env,
+    );
+    expect(selfRevoke.status).toBe(200);
+    expect(await selfRevoke.json()).toEqual({ ok: true });
+
+    // Token is no longer accepted after self-revoke
+    const repeatRevoke = await app.request(
+      "https://hearthmoney.app/api/v1/vaults/self/revoke",
+      { method: "POST", headers: { authorization: `Bearer ${poll2Body.vault_token}` } },
+      env,
+    );
+    expect(repeatRevoke.status).toBe(401);
   });
 
   it("proxies browser API requests through trial gate into VaultRelayDO with verified user headers", async () => {
