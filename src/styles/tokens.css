@@ -8,14 +8,14 @@
   color-scheme: dark;
 
   /* Surfaces */
-  --bg-canvas: #0e1014;
-  --bg-sidebar: #111318;
-  --bg-surface: #16191f;
+  --bg-canvas: #101916;
+  --bg-sidebar: #131f1c;
+  --bg-surface: #192723;
   --card-bg: linear-gradient(180deg, rgba(255, 255, 255, 0.024) 0%, transparent 42%), var(--bg-surface);
   --card-shadow: var(--specular-top);
   --bg-surface-hover: rgba(39, 43, 50, 0.82);
   --bg-surface-active: rgba(216, 224, 236, 0.14);
-  --bg-elevated: #1f2228;
+  --bg-elevated: #24352f;
   --bg-input: rgba(13, 15, 18, 0.86);
   --bg-glass: rgba(22, 24, 29, 0.78);
   --glass-backdrop: blur(18px) saturate(140%);
@@ -34,10 +34,10 @@
   --focus-ring: 0 0 0 2px rgba(216, 224, 236, 0.45);
 
   /* Ink & Neutral Focal Accent */
-  --text-primary: #f0f2f5;
-  --text-secondary: #b7bec9;
-  --text-muted: #9aa2b0;
-  --text-faint: #6e7684;
+  --text-primary: #f6faf7;
+  --text-secondary: #c1d1ca;
+  --text-muted: #a5bab0;
+  --text-faint: #96aa9f;
   --fg-disabled: #9ba3b0;
   --bg-disabled: #272b33;
 
@@ -48,12 +48,12 @@
   --text-on-accent: #ffffff;
 
   /* Explicit Confirm / Primary Action CTA (Emerald) */
-  --confirm-bg: #157556;
+  --confirm-bg: #186a50;
   --confirm-hover: #116348;
   --confirm-fg: #f7fffb;
 
   /* Semantic Finance, Privacy & Status Tokens */
-  --green: #4ade9a;
+  --green: #90e4b5;
   --green-soft: rgba(74, 222, 154, 0.14);
   --blue: #6cc0f5;
   --blue-soft: rgba(108, 192, 245, 0.14);
@@ -63,11 +63,11 @@
   --red-soft: rgba(249, 138, 152, 0.15);
 
   /* Chart Series (Muted, Non-Neon) */
-  --chart-income: #4ade9a;
+  --chart-income: #90e4b5;
   --chart-savings: #34d399;
   --chart-expense-1: #7b889e;
   --chart-expense-2: #6cc0f5;
-  --chart-expense-3: #9aa2b0;
+  --chart-expense-3: #a5bab0;
   --chart-expense-4: #f0b44c;
   --chart-grid: rgba(235, 240, 248, 0.06);
 
@@ -76,22 +76,22 @@
   --font-sans: "SF Pro Text", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
   --font-mono: "SF Mono", ui-monospace, Menlo, Consolas, monospace;
 
-  --text-xs: 10px;
-  --text-sm: 11px;
-  --text-md: 12px;
-  --text-base: 13px;
-  --text-lg: 14px;
+  --text-xs: 11px;
+  --text-sm: 12px;
+  --text-md: 13px;
+  --text-base: 14px;
+  --text-lg: 16px;
   --text-xl: 16px;
 
   /* Layout Rhythm & Radii */
-  --topbar-height: 44px;
+  --topbar-height: 68px;
   --sidebar-width: 224px;
   --inspector-width: 340px;
 
   --radius-xs: 4px;
-  --radius-sm: 6px;
-  --radius-md: 8px;
-  --radius-lg: 12px;
+  --radius-sm: 9px;
+  --radius-md: 12px;
+  --radius-lg: 18px;
   --radius-pill: 999px;
 
   /* Motion */
@@ -107,8 +107,8 @@
 [data-theme="light"] {
   color-scheme: light;
 
-  --bg-canvas: #f4f6f9;
-  --bg-sidebar: #fbfcfd;
+  --bg-canvas: #f5f6f1;
+  --bg-sidebar: #fffefa;
   --bg-surface: #ffffff;
   --card-bg: var(--bg-surface);
   --card-shadow: 0 1px 2px rgba(15, 23, 42, 0.05), 0 1px 1px rgba(15, 23, 42, 0.02);
@@ -121,7 +121,7 @@
 
   /* Segmented Control */
   --segmented-bg: #eceef2;
-  --segmented-active-bg: #16191e;
+  --segmented-active-bg: #142e26;
   --segmented-active-fg: #ffffff;
   --segmented-active-border: transparent;
 
@@ -131,10 +131,10 @@
   --border-strong: rgba(22, 26, 34, 0.16);
   --focus-ring: 0 0 0 2px rgba(45, 51, 61, 0.35);
 
-  --text-primary: #16191e;
+  --text-primary: #142e26;
   --text-secondary: #404652;
   --text-muted: #515864;
-  --text-faint: #7e8694;
+  --text-faint: #626f68;
   --fg-disabled: #535a66;
   --bg-disabled: #dfe3e9;
 
@@ -144,7 +144,7 @@
   --accent-soft: rgba(45, 51, 61, 0.08);
   --text-on-accent: #ffffff;
 
-  --confirm-bg: #0e6b4b;
+  --confirm-bg: #125840;
   --confirm-hover: #0a583d;
   --confirm-fg: #ffffff;
 
@@ -158,7 +158,7 @@
   --red-soft: rgba(176, 28, 55, 0.11);
 
   --chart-income: #0d6949;
-  --chart-savings: #157556;
+  --chart-savings: #186a50;
   --chart-expense-1: #5a6475;
   --chart-expense-2: #125c8c;
   --chart-expense-3: #8a93a3;

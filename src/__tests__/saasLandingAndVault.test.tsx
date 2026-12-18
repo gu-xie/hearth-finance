@@ -51,6 +51,10 @@ describe("SaaS Landing Page, Legal Pages & Vault Pairing", () => {
     expect(alert.textContent).toContain("new@example.com");
     expect(screen.getAllByText("Continue with Google").length).toBeGreaterThan(0);
 
+    expect(screen.getByRole("img", { name: "Household Net Worth 1Y trend chart" })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "3M" }));
+    expect(screen.getByRole("img", { name: "Household Net Worth 3M trend chart" })).toBeInTheDocument();
+
     fireEvent.click(screen.getByRole("button", { name: "Join Waitlist" }));
     await waitFor(() => {
       expect(screen.getByText(/You're on the waitlist!/)).toBeInTheDocument();

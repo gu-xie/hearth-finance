@@ -1,0 +1,84 @@
+.landing {
+  background: #fbfaf3;
+  color: var(--text-primary);
+  min-height: 100%;
+  --gutter: clamp(20px, 5vw, 84px);
+}
+.landing :is(header, footer, .landing-hero, .benefits, #waitlist, main > .auth-alert) {
+  width: min(1180px, 100% - 2 * var(--gutter));
+  margin-inline: auto;
+}
+.landing header, .landing footer, .portfolio-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+.landing header { padding-block: 24px; }
+.landing .brand-lockup { font-size: 21px; letter-spacing: -.05em; }
+.landing .btn:not(.btn-ghost) { padding: 13px 22px; font-size: 15px; border-radius: 28px; }
+.landing header .btn { background: transparent; }
+.landscape {
+  background: url(/hills.svg) center bottom / 100% 64% no-repeat,
+    radial-gradient(ellipse at 84% 64%, #ffe6ad, transparent 46%);
+}
+.landing-hero, .benefits, .landing #waitlist {
+  display: grid;
+  gap: clamp(32px, 5vw, 80px);
+  align-items: center;
+}
+.landing-hero, .landing #waitlist { grid-template-columns: 1fr 1fr; }
+.landing-hero { padding-block: clamp(56px, 7vw, 110px) clamp(125px, 12vw, 200px); }
+.landing-hero > * { min-width: 0; }
+.beta-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 9px;
+  font-size: 12px;
+  text-transform: uppercase;
+  font-weight: 650;
+  letter-spacing: .1em;
+  color: var(--green);
+}
+.beta-label::before { content: ""; width: 8px; height: 8px; border-radius: 50%; background: #369768; }
+.landing h1, .landing #waitlist h2:not(.card-title) {
+  margin: 24px 0;
+  font-size: clamp(48px, 6.25vw, 90px);
+  line-height: 1;
+  letter-spacing: -.068em;
+  font-weight: 600;
+}
+.landing h1 em { font: italic 1.04em Georgia, serif; color: #26775b; letter-spacing: -.065em; }
+.landing p { color: #475e55; line-height: 1.65; font-size: 16px; margin: 0 0 18px; }
+.landing-hero p { max-width: 455px; margin-bottom: 30px; font-size: 18px; }
+.landing-hero .btn span { margin-left: 16px; font-size: 19px; }
+.landing .portfolio {
+  border-radius: 26px;
+  padding: clamp(20px, 2.5vw, 38px);
+  box-shadow: 0 26px 50px -16px #143e3666;
+}
+.portfolio-row { color: #c3dcd1; }
+.portfolio-row b { display: block; color: white; font-size: 16px; margin-top: 4px; }
+.portfolio-row:last-child { border-top: 1px solid #ffffff24; padding-top: 20px; }
+.landing .hero-figure { display: block; margin: 12px 0 16px; }
+.benefits { grid-template-columns: repeat(3, 1fr); align-items: start; padding-block: 80px; }
+.benefits svg { color: var(--green); }
+.benefits h2, .landing .card-title { font-size: 23px; margin: 18px 0 10px; letter-spacing: -.04em; }
+.landing #waitlist { border-top: 1px solid var(--border-strong); padding-block: 72px; }
+.landing #waitlist h2:not(.card-title) { font-size: clamp(40px, 4vw, 60px); }
+.landing #waitlist .card { padding: clamp(20px, 3vw, 40px); }
+.landing .card-title { margin: 0 0 24px; }
+.landing .input { min-height: 46px; margin-bottom: 8px; font-size: 16px; }
+.landing footer { border-top: 1px solid var(--border-strong); color: var(--text-muted); padding-block: 28px; }
+@media (max-width: 900px) {
+  .landing-hero, .benefits, .landing #waitlist { grid-template-columns: minmax(0, 1fr); }
+  .landing-hero { padding-block: 40px 90px; }
+  .landscape { background-size: 100% 38%, cover; }
+  .landing h1 { font-size: clamp(43px, 11vw, 76px); }
+  .landing-hero p { max-width: 560px; }
+  .landing .portfolio { width: 100%; max-width: 600px; }
+  .benefits, .landing #waitlist { padding-block: 48px; }
+  .landing header .btn { padding: 10px 12px; font-size: 12px; }
+  .landing .brand-lockup { font-size: 16px; gap: 4px; }
+}

@@ -490,21 +490,19 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
               >
                 <Icon name="menu" size={16} />
               </button>
-              <span className="topbar-title">{meta.title}</span>
-              <span className="topbar-subtitle">{meta.subtitle}</span>
+              <span className="topbar-title" title={meta.subtitle}>{meta.title}</span>
             </div>
 
             <div className="topbar-right">
               <button
                 type="button"
-                className="btn btn-sm"
+                className="btn btn-sm btn-primary"
                 onClick={() => setNewTxModalOpen(true)}
                 aria-label="Add Transaction"
                 title="Add Manual Transaction (N)"
               >
-                <Icon name="plus" size={13} />
-                <span>Add Tx</span>
-                <KeyboardHint keys="N" />
+                <Icon name="plus" size={16} />
+                <span>Add transaction</span>
               </button>
 
               <button
@@ -513,22 +511,21 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
                 onClick={() => setCommandPaletteOpen(true)}
                 aria-label="Open Command Palette"
               >
-                <Icon name="search" size={13} />
+                <Icon name="search" size={16} />
                 <span>Command</span>
                 <KeyboardHint keys="⌘K" />
               </button>
 
               <button
                 type="button"
-                className={`btn btn-sm ${privacyBlur ? "btn-primary" : ""}`}
+                className={`btn btn-icon ${privacyBlur ? "btn-primary" : ""}`}
                 onClick={togglePrivacyBlur}
                 aria-pressed={privacyBlur}
                 aria-label="Toggle Privacy Blur"
                 title="Toggle Privacy Blur (P)"
               >
                 <Icon name={privacyBlur ? "eye-off" : "eye"} size={13} />
-                <span>{privacyBlur ? "Blurred" : "Blur"}</span>
-                <KeyboardHint keys="P" />
+
               </button>
 
               <button

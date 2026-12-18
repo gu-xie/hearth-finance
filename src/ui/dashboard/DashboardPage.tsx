@@ -107,21 +107,307 @@ export const DashboardPage: React.FC = () => {
   const isEmptyVault = loaded && accounts.length === 0;
   const canSeedSample = demoMode || currentUser?.role === "admin";
 
+  const needsAttention = connections.some(connection => connection.status !== "healthy");
+  const connectionHealth = (
+    <div className="card">
+      <div className="card-header">
+        <h2 className="card-title">Connection Health</h2>
+        <button
+          type="button"
+          className="btn btn-sm"
+          onClick={() => void simulateSync()}
+          disabled={connections.length === 0}
+        >
+          <Icon name="refresh" size={12} /> Sync All
+        </button>
+      </div>
+
+      {connections.length === 0 ? (
+        <div className="empty-state" style={{ padding: "20px 14px" }}>
+          <div className="empty-state-icon">
+            <Icon name="accounts" size={16} />
+          </div>
+          <div className="empty-state-title">No read-only bank feeds yet</div>
+          <div className="empty-state-desc">
+            Connect SimpleFIN, Teller, or Plaid to sync balances automatically.
+          </div>
+          <div className="empty-state-actions">
+            <button type="button" className="btn btn-sm btn-primary" onClick={openConnectionModal}>
+              <Icon name="plus" size={12} /> Add Connection
+            </button>
+          </div>
+        </div>
+      ) : (
+        <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+          {connections.map((c) => (
+            <div
+              key={c.id} className="dashboard-row"
+            >
+              <div style={{ minWidth: 0 }}>
+                <div style={{ display: "flex", alignItems: "center", gap: 7, fontWeight: 500, fontSize: 12 }}>
+                  <span className={`status-dot ${c.status}`} />
+                  <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                    {c.display_name}
+                  </span>
+                </div>
+                <div style={{ fontSize: 11, color: "var(--text-muted)", marginTop: 2 }}>
+                  {c.status === "healthy"
+                    ? `Synced ${c.last_sync_at?.slice(11, 16) ?? "recently"} UTC`
+                    : c.last_error ?? c.status}
+                </div>
+              </div>
+              {c.status === "needs_reauth" ? (
+                <button
+                  type="button"
+                  className="btn btn-sm btn-primary"
+                  onClick={() => void simulateSync()}
+                >
+                  Reconnect
+                </button>
+              ) : (
+                <span className="badge badge-local" style={{ fontSize: 10 }}>
+                  Healthy
+                </span>
+              )}
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+
+  const upcomingBills = (
+    <div className="card">
+      <div className="card-header">
+        <h2 className="card-title">Upcoming Bills &amp; Alerts</h2>
+        <button type="button" className="btn btn-sm btn-ghost" onClick={() => setRoute("recurring")}>
+          All ({recurring.length})
+        </button>
+      </div>
+
+      {recurring.length === 0 ? (
+        <div className="empty-state" style={{ padding: "20px 14px" }}>
+          <div className="empty-state-icon">
+            <Icon name="recurring" size={16} />
+          </div>
+          <div className="empty-state-title">No recurring bills detected</div>
+          <div className="empty-state-desc">
+            Once multi-month history is present, Hearth automatically tracks due dates and price hikes.
+          </div>
+          <div className="empty-state-actions">
+            <button type="button" className="btn btn-sm" onClick={() => setRoute("recurring")}>
+              View Recurring
+            </button>
+          </div>
+        </div>
+      ) : (
+        <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+          {recurring.slice(0, 5).map((r) => (
+            <div
+              key={r.id} className="dashboard-row"
+            >
+              <div style={{ minWidth: 0 }}>
+                <div style={{ fontWeight: 500, fontSize: 12 }}>{r.merchant_name}</div>
+                <div style={{ fontSize: 11, color: "var(--text-muted)" }} className="tabular-nums">
+                  Due {r.next_expected_date} · {r.cadence}
+                </div>
+              </div>
+              <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                {r.status === "price_hike" && r.price_change_pct != null && (
+                  <VariancePill variancePct={r.price_change_pct} forceSpike />
+                )}
+                <MoneyCell cents={r.last_amount_cents} />
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+
+  const panels = (
+    <div className="dashboard-panels">
+      <div className="grid-main-aside">
+        <div className="card portfolio" data-theme="dark">
+          <div className="card-header" style={{ alignItems: "flex-start" }}>
+            <div>
+              <div className="section-label">Household Net Worth</div>
+              <div style={{ display: "flex", alignItems: "baseline", gap: 10, marginTop: 4, flexWrap: "wrap" }}>
+                <span className="hero-figure">
+                  <MoneyCell cents={latestNw?.net_worth_cents ?? 0} />
+                </span>
+                {netWorth.length >= 2 && (
+                  <span
+                    className={`badge tabular-nums ${nwDelta >= 0 ? "badge-local" : "variance-spike"}`}
+                  >
+                    <MoneyCell cents={nwDelta} showSign /> MoM
+                  </span>
+                )}
+              </div>
+            </div>
+
+            <div style={{ display: "flex", alignItems: "center", gap: 16, flexWrap: "wrap", justifyContent: "flex-end" }}>
+              <div style={{ display: "flex", gap: 16, textAlign: "right" }}>
+                <div>
+                  <div className="section-label">Assets</div>
+                  <div style={{ fontWeight: 600, marginTop: 2 }}>
+                    <MoneyCell cents={latestNw?.assets_cents ?? 0} />
+                  </div>
+                </div>
+                <div>
+                  <div className="section-label">Liabilities</div>
+                  <div style={{ fontWeight: 600, marginTop: 2 }}>
+                    <MoneyCell cents={-(latestNw?.liabilities_cents ?? 0)} />
+                  </div>
+                </div>
+              </div>
+
+              <div className="segmented" role="group" aria-label="Net worth timeframe">
+                {(["3M", "6M", "1Y"] as NetWorthTimeframe[]).map((tf) => (
+                  <button
+                    key={tf}
+                    type="button"
+                    className={`segmented-btn ${timeframe === tf ? "active" : ""}`}
+                    aria-pressed={timeframe === tf}
+                    onClick={() => setTimeframe(tf)}
+                    style={{ padding: "3px 8px", fontSize: 11 }}
+                  >
+                    {tf}
+                  </button>
+                ))}
+              </div>
+            </div>
+          </div>
+
+          <NetWorthChart points={netWorth} timeframe={timeframe} height={210} />
+
+          <div
+            style={{
+              display: "flex",
+              justifyContent: "space-between",
+              alignItems: "center",
+              flexWrap: "wrap",
+              marginTop: 10,
+              fontSize: 12,
+              color: "var(--text-muted)",
+            }}
+          >
+            <span>
+              {accounts.length} visible {accounts.length === 1 ? "account" : "accounts"} (
+              {accounts.filter((a) => a.visibility === "private").length} private)
+            </span>
+            <button
+              type="button"
+              className="btn btn-sm btn-ghost"
+              onClick={() => setRoute("transactions")}
+            >
+              {unreviewedCount} items in Triage Inbox →
+            </button>
+          </div>
+        </div>
+
+        {needsAttention ? connectionHealth : upcomingBills}
+      </div>
+
+      <div className="grid-main-aside">
+        <div className="card">
+          <div className="card-header">
+            <div>
+              <h2 className="card-title">Cash Flow — {formatYearMonth(cashFlow?.month ?? currentMonth, "long")}</h2>
+              <div style={{ fontSize: 11, color: "var(--text-muted)" }}>
+                Transfers excluded · Click any flow to drill down · Savings rate{" "}
+                <strong className="tabular-nums" style={{ color: "var(--green)" }}>
+                  {cashFlow?.savings_rate_pct ?? 0}%
+                </strong>
+              </div>
+            </div>
+            <button type="button" className="btn btn-sm" onClick={() => setRoute("spend-pulse")}>
+              Open Spend Pulse →
+            </button>
+          </div>
+          {!isEmptyVault && cashFlow && (
+            <dl className="cash-summary">
+              <div><dt>Income</dt><dd><MoneyCell cents={cashFlow.income_cents} /></dd></div>
+              <div><dt>Spending</dt><dd><MoneyCell cents={cashFlow.expenses_cents} /></dd></div>
+              <div><dt>Net savings</dt><dd><MoneyCell cents={cashFlow.net_savings_cents} colorize /></dd></div>
+            </dl>
+          )}
+          {cashFlow && <SankeyChart report={cashFlow} onSelectGroup={handleSankeySelect} />}
+        </div>
+
+        {needsAttention ? upcomingBills : connectionHealth}
+      </div>
+      {/* Inline Ask Hearth AI Bar */}
+      <div className="card card-compact">
+        <form onSubmit={handleAsk} style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
+          <Icon name="sparkles" size={15} />
+          <input
+            type="text"
+            className="input"
+            style={{ flex: 1, minWidth: "min(220px, 100%)" }}
+            placeholder='Ask Hearth: How much did we spend on dining this month?'
+            value={question}
+            onChange={(e) => setQuestion(e.target.value)}
+          />
+          <PrivacyBadge
+            scope={aiStatus?.insights_profile.privacy_scope ?? "on_this_host"}
+            host={aiStatus?.insights_profile.host}
+          />
+          <button type="submit" className="btn btn-primary" disabled={asking}>
+            {asking ? "Querying..." : "Ask Hearth"}
+          </button>
+        </form>
+
+        {answer && (
+          <div
+            style={{
+              marginTop: 12,
+              padding: "10px 12px",
+              borderRadius: "var(--radius-md)",
+              background: "var(--bg-canvas)",
+              border: "1px solid var(--border-hairline)",
+            }}
+          >
+            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, marginBottom: 6 }}>
+              <span style={{ fontWeight: 500 }}>{answer.answer}</span>
+              <span className="mono tabular-nums" style={{ fontSize: 11, color: "var(--text-muted)" }}>
+                {answer.provider_id} · {answer.latency_ms}ms
+              </span>
+            </div>
+            {answer.citations.length > 0 && (
+              <div style={{ display: "flex", gap: 6, flexWrap: "wrap", marginTop: 6 }}>
+                {answer.citations.map((cit) => (
+                  <span
+                    key={cit.transaction_id}
+                    className="badge chip-shared tabular-nums"
+                    style={{ fontSize: 11 }}
+                  >
+                    {cit.posted_date.slice(5)} · {cit.merchant_name} (<MoneyCell cents={cit.amount_cents} />)
+                  </span>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+
   return (
-    <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
+    <div className="dashboard">
       {/* Empty Vault Onboarding Hero (P0-5) */}
       {isEmptyVault && (
         <section className="onboarding-hero" aria-label="Welcome to Hearth Money">
           <div style={{ display: "flex", alignItems: "flex-start", justifyContent: "space-between", gap: 12, flexWrap: "wrap" }}>
             <div>
               <span className="badge badge-local" style={{ marginBottom: 8 }}>
-                <Icon name="shield" size={11} /> Local-First SQLCipher Vault Ready
+                <Icon name="shield" size={11} /> Encrypted vault ready
               </span>
               <h2 className="card-title" style={{ fontSize: 18, marginTop: 4 }}>
                 Welcome to Hearth Money — Get Started
               </h2>
               <p style={{ margin: "6px 0 0", fontSize: 13, color: "var(--text-secondary)", maxWidth: 640 }}>
-                Explore all nine views immediately with a reversible 12-month sample dataset, or connect read-only bank feeds and manual accounts.
+                Connect a bank, add an account by hand, or bring in your transaction history.
               </p>
             </div>
           </div>
@@ -138,7 +424,6 @@ export const DashboardPage: React.FC = () => {
                   <span className="empty-state-icon" style={{ background: "var(--green-soft)", color: "var(--green)" }}>
                     <Icon name="database" size={16} />
                   </span>
-                  <span className="badge badge-local" style={{ fontSize: 10 }}>1-Click</span>
                 </div>
                 <div>
                   <div style={{ fontWeight: 600, fontSize: 13, color: "var(--text-primary)" }}>
@@ -196,293 +481,12 @@ export const DashboardPage: React.FC = () => {
         </section>
       )}
 
-      {/* Top Hero Row: Net Worth + Connection Health */}
-      <div className="grid-main-aside">
-        <div className="card">
-          <div className="card-header" style={{ alignItems: "flex-start" }}>
-            <div>
-              <div className="section-label">Household Net Worth</div>
-              <div style={{ display: "flex", alignItems: "baseline", gap: 10, marginTop: 4, flexWrap: "wrap" }}>
-                <span className="hero-figure">
-                  <MoneyCell cents={latestNw?.net_worth_cents ?? 0} />
-                </span>
-                {netWorth.length >= 2 && (
-                  <span
-                    className={`badge tabular-nums ${nwDelta >= 0 ? "badge-local" : "variance-spike"}`}
-                  >
-                    <MoneyCell cents={nwDelta} showSign /> MoM
-                  </span>
-                )}
-              </div>
-            </div>
-
-            <div style={{ display: "flex", alignItems: "center", gap: 16, flexWrap: "wrap", justifyContent: "flex-end" }}>
-              <div style={{ display: "flex", gap: 16, textAlign: "right" }}>
-                <div>
-                  <div className="section-label">Assets</div>
-                  <div style={{ fontWeight: 600, marginTop: 2 }}>
-                    <MoneyCell cents={latestNw?.assets_cents ?? 0} />
-                  </div>
-                </div>
-                <div>
-                  <div className="section-label">Liabilities</div>
-                  <div style={{ fontWeight: 600, marginTop: 2 }}>
-                    <MoneyCell cents={-(latestNw?.liabilities_cents ?? 0)} />
-                  </div>
-                </div>
-              </div>
-
-              <div className="segmented" role="group" aria-label="Net worth timeframe">
-                {(["3M", "6M", "1Y"] as NetWorthTimeframe[]).map((tf) => (
-                  <button
-                    key={tf}
-                    type="button"
-                    className={`segmented-btn ${timeframe === tf ? "active" : ""}`}
-                    onClick={() => setTimeframe(tf)}
-                    style={{ padding: "3px 8px", fontSize: 11 }}
-                  >
-                    {tf}
-                  </button>
-                ))}
-              </div>
-            </div>
-          </div>
-
-          <NetWorthChart points={netWorth} timeframe={timeframe} />
-
-          <div
-            style={{
-              display: "flex",
-              justifyContent: "space-between",
-              alignItems: "center",
-              marginTop: 10,
-              fontSize: 11,
-              color: "var(--text-muted)",
-            }}
-          >
-            <span>
-              {accounts.length} visible {accounts.length === 1 ? "account" : "accounts"} (
-              {accounts.filter((a) => a.visibility === "private").length} private)
-            </span>
-            <button
-              type="button"
-              className="btn btn-sm btn-ghost"
-              onClick={() => setRoute("transactions")}
-            >
-              {unreviewedCount} items in Triage Inbox →
-            </button>
-          </div>
-        </div>
-
-        {/* Connection Health Card */}
-        <div className="card">
-          <div className="card-header">
-            <h2 className="card-title">Connection Health</h2>
-            <button
-              type="button"
-              className="btn btn-sm"
-              onClick={() => void simulateSync()}
-              disabled={connections.length === 0}
-            >
-              <Icon name="refresh" size={12} /> Sync All
-            </button>
-          </div>
-
-          {connections.length === 0 ? (
-            <div className="empty-state" style={{ padding: "20px 14px" }}>
-              <div className="empty-state-icon">
-                <Icon name="accounts" size={16} />
-              </div>
-              <div className="empty-state-title">No read-only bank feeds yet</div>
-              <div className="empty-state-desc">
-                Connect SimpleFIN, Teller, or Plaid to sync balances automatically.
-              </div>
-              <div className="empty-state-actions">
-                <button type="button" className="btn btn-sm btn-primary" onClick={openConnectionModal}>
-                  <Icon name="plus" size={12} /> Add Connection
-                </button>
-              </div>
-            </div>
-          ) : (
-            <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
-              {connections.map((c) => (
-                <div
-                  key={c.id}
-                  style={{
-                    display: "flex",
-                    alignItems: "center",
-                    justifyContent: "space-between",
-                    gap: 8,
-                    padding: "8px 10px",
-                    borderRadius: "var(--radius-sm)",
-                    background: "var(--bg-canvas)",
-                    border: "1px solid var(--border-hairline)",
-                  }}
-                >
-                  <div style={{ minWidth: 0 }}>
-                    <div style={{ display: "flex", alignItems: "center", gap: 7, fontWeight: 500, fontSize: 12 }}>
-                      <span className={`status-dot ${c.status}`} />
-                      <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-                        {c.display_name}
-                      </span>
-                    </div>
-                    <div style={{ fontSize: 11, color: "var(--text-muted)", marginTop: 2 }}>
-                      {c.status === "healthy"
-                        ? `Synced ${c.last_sync_at?.slice(11, 16) ?? "recently"} UTC`
-                        : c.last_error ?? c.status}
-                    </div>
-                  </div>
-                  {c.status === "needs_reauth" ? (
-                    <button
-                      type="button"
-                      className="btn btn-sm btn-primary"
-                      onClick={() => void simulateSync()}
-                    >
-                      Reconnect
-                    </button>
-                  ) : (
-                    <span className="badge badge-local" style={{ fontSize: 10 }}>
-                      Healthy
-                    </span>
-                  )}
-                </div>
-              ))}
-            </div>
-          )}
-        </div>
-      </div>
-
-      {/* Inline Ask Hearth AI Bar */}
-      <div className="card card-compact">
-        <form onSubmit={handleAsk} style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
-          <Icon name="sparkles" size={15} />
-          <input
-            type="text"
-            className="input"
-            style={{ flex: 1, minWidth: 220 }}
-            placeholder='Ask Hearth (grounded SQLCipher query): "How much did we spend on dining this month?"'
-            value={question}
-            onChange={(e) => setQuestion(e.target.value)}
-          />
-          <PrivacyBadge
-            scope={aiStatus?.insights_profile.privacy_scope ?? "on_this_host"}
-            host={aiStatus?.insights_profile.host}
-          />
-          <button type="submit" className="btn btn-primary" disabled={asking}>
-            {asking ? "Querying..." : "Ask Hearth"}
-          </button>
-        </form>
-
-        {answer && (
-          <div
-            style={{
-              marginTop: 12,
-              padding: "10px 12px",
-              borderRadius: "var(--radius-md)",
-              background: "var(--bg-canvas)",
-              border: "1px solid var(--border-hairline)",
-            }}
-          >
-            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, marginBottom: 6 }}>
-              <span style={{ fontWeight: 500 }}>{answer.answer}</span>
-              <span className="mono tabular-nums" style={{ fontSize: 11, color: "var(--text-muted)" }}>
-                {answer.provider_id} · {answer.latency_ms}ms
-              </span>
-            </div>
-            {answer.citations.length > 0 && (
-              <div style={{ display: "flex", gap: 6, flexWrap: "wrap", marginTop: 6 }}>
-                {answer.citations.map((cit) => (
-                  <span
-                    key={cit.transaction_id}
-                    className="badge chip-shared tabular-nums"
-                    style={{ fontSize: 11 }}
-                  >
-                    {cit.posted_date.slice(5)} · {cit.merchant_name} (<MoneyCell cents={cit.amount_cents} />)
-                  </span>
-                ))}
-              </div>
-            )}
-          </div>
-        )}
-      </div>
-
-      {/* Cash Flow Sankey + Upcoming Bills with Price Hikes */}
-      <div className="grid-main-aside">
-        <div className="card">
-          <div className="card-header">
-            <div>
-              <h2 className="card-title">Cash Flow — {formatYearMonth(cashFlow?.month ?? currentMonth, "long")}</h2>
-              <div style={{ fontSize: 11, color: "var(--text-muted)" }}>
-                Transfers excluded · Click any flow to drill down · Savings rate{" "}
-                <strong className="tabular-nums" style={{ color: "var(--green)" }}>
-                  {cashFlow?.savings_rate_pct ?? 0}%
-                </strong>
-              </div>
-            </div>
-            <button type="button" className="btn btn-sm" onClick={() => setRoute("spend-pulse")}>
-              Open Spend Pulse →
-            </button>
-          </div>
-          {cashFlow && <SankeyChart report={cashFlow} onSelectGroup={handleSankeySelect} />}
-        </div>
-
-        <div className="card">
-          <div className="card-header">
-            <h2 className="card-title">Upcoming Bills &amp; Alerts</h2>
-            <button type="button" className="btn btn-sm btn-ghost" onClick={() => setRoute("recurring")}>
-              All ({recurring.length})
-            </button>
-          </div>
-
-          {recurring.length === 0 ? (
-            <div className="empty-state" style={{ padding: "20px 14px" }}>
-              <div className="empty-state-icon">
-                <Icon name="recurring" size={16} />
-              </div>
-              <div className="empty-state-title">No recurring bills detected</div>
-              <div className="empty-state-desc">
-                Once multi-month history is present, Hearth automatically tracks due dates and price hikes.
-              </div>
-              <div className="empty-state-actions">
-                <button type="button" className="btn btn-sm" onClick={() => setRoute("recurring")}>
-                  View Recurring
-                </button>
-              </div>
-            </div>
-          ) : (
-            <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-              {recurring.slice(0, 5).map((r) => (
-                <div
-                  key={r.id}
-                  style={{
-                    display: "flex",
-                    alignItems: "center",
-                    justifyContent: "space-between",
-                    gap: 8,
-                    padding: "7px 8px",
-                    borderRadius: "var(--radius-sm)",
-                    background: "var(--bg-canvas)",
-                    border: "1px solid var(--border-hairline)",
-                  }}
-                >
-                  <div style={{ minWidth: 0 }}>
-                    <div style={{ fontWeight: 500, fontSize: 12 }}>{r.merchant_name}</div>
-                    <div style={{ fontSize: 11, color: "var(--text-muted)" }} className="tabular-nums">
-                      Due {r.next_expected_date} · {r.cadence}
-                    </div>
-                  </div>
-                  <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
-                    {r.status === "price_hike" && r.price_change_pct != null && (
-                      <VariancePill variancePct={r.price_change_pct} forceSpike />
-                    )}
-                    <MoneyCell cents={r.last_amount_cents} />
-                  </div>
-                </div>
-              ))}
-            </div>
-          )}
-        </div>
-      </div>
+      {isEmptyVault ? (
+        <details className="dashboard-preview">
+          <summary>Preview dashboard</summary>
+          {panels}
+        </details>
+      ) : loaded ? panels : <div role="status">Loading dashboard…</div>}
     </div>
   );
 };
