@@ -14,6 +14,7 @@ COPY src ./src
 RUN pnpm build
 
 FROM rust:1-bookworm AS rust-builder
+ARG TARGETARCH
 WORKDIR /app
 
 RUN apt-get update \
@@ -27,7 +28,10 @@ RUN apt-get update \
 
 COPY Cargo.toml Cargo.lock ./
 COPY crates ./crates
-RUN cargo build --release --locked -p hearth-server
+RUN --mount=type=cache,id=hearth-cargo-registry,target=/usr/local/cargo/registry \
+    --mount=type=cache,id=hearth-cargo-target-${TARGETARCH},target=/app/target \
+    cargo build --release --locked -p hearth-server \
+    && cp /app/target/release/hearth-server /usr/local/bin/hearth-server
 
 FROM debian:bookworm-slim AS runtime
 WORKDIR /app
@@ -43,7 +47,7 @@ RUN groupadd --gid 10001 hearth \
     && mkdir -p /app /data \
     && chown -R hearth:hearth /app /data
 
-COPY --from=rust-builder /app/target/release/hearth-server /usr/local/bin/hearth-server
+COPY --from=rust-builder /usr/local/bin/hearth-server /usr/local/bin/hearth-server
 COPY --from=frontend-builder --chown=hearth:hearth /app/dist /app/dist
 
 ENV HEARTH_HOST=0.0.0.0 \
