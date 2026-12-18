@@ -243,9 +243,19 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
+  build-vault:
+    name: Build Hearth Vault
+    needs: verify-and-tag
+    uses: ./.github/workflows/vault-release.yml
+    with:
+      tag: ${{ needs.verify-and-tag.outputs.tag }}
+      commit_sha: ${{ needs.verify-and-tag.outputs.commit_sha }}
+      upload_to_release: false
+    secrets: inherit
+
   publish-release:
     name: Publish Multi-Arch Manifest & GitHub Release
-    needs: [verify-and-tag, build-image]
+    needs: [verify-and-tag, build-image, build-vault]
     runs-on: ubuntu-latest
     steps:
       - name: Checkout tagged commit
@@ -259,6 +269,13 @@ jobs:
         with:
           pattern: digests-*
           path: /tmp/digests
+          merge-multiple: true
+
+      - name: Download Hearth Vault release assets
+        uses: actions/download-artifact@v4
+        with:
+          pattern: vault-asset-*
+          path: /tmp/vault-assets
           merge-multiple: true
 
       - name: Set up Docker Buildx
@@ -310,13 +327,12 @@ jobs:
           cp .env.example release-assets/.env.example
           cp config.toml.example release-assets/config.toml.example
           cp design/brand/hearth-money-icon.png release-assets/hearth-money-icon.png
+          if [ -d /tmp/vault-assets ]; then
+            cp /tmp/vault-assets/* release-assets/
+          fi
           (
             cd release-assets
-            LC_ALL=C sha256sum \
-              docker-compose.yml \
-              .env.example \
-              config.toml.example \
-              hearth-money-icon.png > SHA256SUMS.txt
+            LC_ALL=C ls -A | grep -v '^SHA256SUMS\.txt$' | LC_ALL=C sort | tr '\n' '\0' | xargs -0 sha256sum > SHA256SUMS.txt
           )
           cat release-assets/SHA256SUMS.txt
 
@@ -395,7 +411,17 @@ jobs:
             `Published tags: \`${version}\`, \`${tag}\`, \`latest\`.`,
           ].join("\n");
 
-          fs.writeFileSync("release-notes.md", `${body}\n\n${containerSection}\n`, "utf8");
+          const vaultSection = [
+            "---",
+            "",
+            "### Hearth Vault (macOS & Windows)",
+            "",
+            `- **macOS (Apple Silicon):** \`Hearth-Vault-${version}-aarch64.dmg\` (Developer ID signed & Apple notarized menu-bar app)`,
+            `- **macOS (Intel):** \`Hearth-Vault-${version}-x86_64.dmg\` (Developer ID signed & Apple notarized menu-bar app)`,
+            `- **Windows (x64):** \`hearth-vault-${tag}-x86_64-pc-windows-msvc.zip\` (CLI/daemon agent)`,
+          ].join("\n");
+
+          fs.writeFileSync("release-notes.md", `${body}\n\n${vaultSection}\n\n${containerSection}\n`, "utf8");
           EOF
           cat release-notes.md
 
@@ -404,11 +430,8 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ needs.verify-and-tag.outputs.tag }}
         run: |
+          shopt -s dotglob nullglob
           gh release create "${TAG}" \
-            release-assets/docker-compose.yml \
-            release-assets/.env.example \
-            release-assets/config.toml.example \
-            release-assets/hearth-money-icon.png \
-            release-assets/SHA256SUMS.txt \
+            release-assets/* \
             --title "Hearth Money ${TAG}" \
             --notes-file release-notes.md

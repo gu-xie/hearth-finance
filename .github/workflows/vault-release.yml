@@ -1,6 +1,22 @@
 name: Vault Agent Release
 
 on:
+  workflow_call:
+    inputs:
+      tag:
+        description: "Release tag (e.g. v0.2.0)"
+        required: true
+        type: string
+      commit_sha:
+        description: "Commit SHA to build (defaults to tag)"
+        required: false
+        type: string
+        default: ""
+      upload_to_release:
+        description: "Whether to upload built assets directly to the GitHub Release"
+        required: false
+        type: boolean
+        default: false
   workflow_dispatch:
     inputs:
       tag:
@@ -13,24 +29,29 @@ permissions:
 
 jobs:
   build-vault:
-    name: Build hearth-vault (${{ matrix.target }})
+    name: Build Hearth Vault (${{ matrix.target }})
     strategy:
       fail-fast: false
       matrix:
         include:
           - os: macos-14
             target: aarch64-apple-darwin
-            ext: tar.gz
+            arch: aarch64
+            ext: dmg
           - os: macos-15-intel
             target: x86_64-apple-darwin
-            ext: tar.gz
+            arch: x86_64
+            ext: dmg
           - os: windows-latest
             target: x86_64-pc-windows-msvc
+            arch: x86_64
             ext: zip
     runs-on: ${{ matrix.os }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.commit_sha || inputs.tag }}
 
       - name: Set up Rust toolchain
         uses: dtolnay/rust-toolchain@stable
@@ -40,26 +61,191 @@ jobs:
       - name: Cache Rust dependencies
         uses: Swatinem/rust-cache@v2
 
-      - name: Build hearth-vault with OS keychain support
+      - name: Set up macOS signing identity
+        if: runner.os == 'macOS'
+        env:
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          MACOS_CERT_P12_BASE64: ${{ secrets.MACOS_CERT_P12_BASE64 }}
+          MACOS_CERT_PASSWORD: ${{ secrets.MACOS_CERT_PASSWORD }}
+        run: |
+          set -euo pipefail
+          MISSING=()
+          for var in APPLE_ID APPLE_APP_SPECIFIC_PASSWORD APPLE_TEAM_ID; do
+            if [ -z "${!var:-}" ]; then
+              MISSING+=("$var")
+            fi
+          done
+          if [ -n "${MACOS_CERT_P12_BASE64:-}" ]; then
+            if [ -z "${MACOS_CERT_PASSWORD:-}" ]; then
+              MISSING+=("MACOS_CERT_PASSWORD")
+            fi
+          elif [ -z "${APPLE_SIGNING_IDENTITY:-}" ]; then
+            MISSING+=("APPLE_SIGNING_IDENTITY (or MACOS_CERT_P12_BASE64 + MACOS_CERT_PASSWORD)")
+          fi
+          if [ "${#MISSING[@]}" -gt 0 ]; then
+            echo "::error::Missing required macOS signing/notarization secrets: ${MISSING[*]}" >&2
+            exit 1
+          fi
+
+          if [ -n "${MACOS_CERT_P12_BASE64:-}" ]; then
+            KEYCHAIN_PATH="${RUNNER_TEMP}/hearth-signing-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}.keychain-db"
+            CERT_PATH="${RUNNER_TEMP}/hearth-signing-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}.p12"
+            ORIG_KEYCHAINS_FILE="${RUNNER_TEMP}/hearth-orig-keychains-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}.txt"
+            KEYCHAIN_PASS="$(openssl rand -base64 32)"
+            echo "::add-mask::${KEYCHAIN_PASS}"
+            {
+              echo "HEARTH_KEYCHAIN_PATH=${KEYCHAIN_PATH}"
+              echo "HEARTH_CERT_PATH=${CERT_PATH}"
+              echo "HEARTH_ORIG_KEYCHAINS_FILE=${ORIG_KEYCHAINS_FILE}"
+            } >> "$GITHUB_ENV"
+
+            printf '%s' "${MACOS_CERT_P12_BASE64}" | base64 --decode > "${CERT_PATH}"
+            security list-keychains -d user | tr -d '"' | sed 's/^ *//' > "${ORIG_KEYCHAINS_FILE}"
+            security create-keychain -p "${KEYCHAIN_PASS}" "${KEYCHAIN_PATH}"
+            security set-keychain-settings -lut 21600 "${KEYCHAIN_PATH}"
+            security unlock-keychain -p "${KEYCHAIN_PASS}" "${KEYCHAIN_PATH}"
+            security import "${CERT_PATH}" -k "${KEYCHAIN_PATH}" -P "${MACOS_CERT_PASSWORD}" \
+              -T /usr/bin/codesign -T /usr/bin/security
+            security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "${KEYCHAIN_PASS}" "${KEYCHAIN_PATH}" >/dev/null
+            # shellcheck disable=SC2046
+            security list-keychains -d user -s "${KEYCHAIN_PATH}" $(cat "${ORIG_KEYCHAINS_FILE}")
+
+            SIGN_ID="$(security find-identity -v -p codesigning "${KEYCHAIN_PATH}" | awk '/Developer ID Application/ {print $2; exit}')"
+          else
+            SIGN_ID="${APPLE_SIGNING_IDENTITY}"
+          fi
+
+          if [ -z "${SIGN_ID}" ]; then
+            echo "::error::No Developer ID Application signing identity available" >&2
+            exit 1
+          fi
+          echo "SIGN_ID=${SIGN_ID}" >> "$GITHUB_ENV"
+
+      - name: Build hearth-vault (macOS GUI + Keychain)
+        if: runner.os == 'macOS'
+        run: cargo build --release --locked -p hearth-vault --features keychain,gui --target ${{ matrix.target }}
+
+      - name: Build hearth-vault (Windows + Credential Manager)
+        if: runner.os == 'Windows'
         run: cargo build --release --locked -p hearth-vault --features keychain --target ${{ matrix.target }}
 
-      - name: Package macOS archive
+      - name: Package, sign, notarize, and staple macOS .app and .dmg
         if: runner.os == 'macOS'
+        timeout-minutes: 60
+        env:
+          TAG: ${{ inputs.tag }}
+          TARGET: ${{ matrix.target }}
+          ARCH: ${{ matrix.arch }}
+          SIGN_ID: ${{ env.SIGN_ID }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          COPYFILE_DISABLE: "1"
         run: |
-          mkdir -p dist-vault
-          cp "target/${{ matrix.target }}/release/hearth-vault" dist-vault/
-          tar -czf "hearth-vault-${{ inputs.tag }}-${{ matrix.target }}.tar.gz" -C dist-vault hearth-vault
+          set -euo pipefail
+          VERSION="${TAG#v}"
+          TARGET_ROOT="$(cargo metadata --no-deps --format-version 1 | python3 -c 'import json,sys; print(json.load(sys.stdin)["target_directory"])')"
+          BIN="${TARGET_ROOT}/${TARGET}/release/hearth-vault"
+          STAGE_DIR="${RUNNER_TEMP}/hearth-vault-app-${TARGET}"
+          mkdir -p "${STAGE_DIR}" dist-vault
+
+          scripts/package-macos-vault.sh app --binary "${BIN}" --version "${VERSION}" --out-dir "${STAGE_DIR}"
+          APP="${STAGE_DIR}/Hearth Vault.app"
+
+          codesign --force --deep --options runtime --timestamp \
+            --sign "${SIGN_ID}" \
+            --identifier app.hearthmoney.vault \
+            "${APP}"
+
+          codesign --verify --deep --strict --verbose=2 "${APP}"
+          FLAGS="$(codesign -dv --verbose=4 "${APP}" 2>&1)"
+          grep -E "^Identifier=|^flags=|^Timestamp=|^TeamIdentifier=" <<<"${FLAGS}"
+          grep -q "^Identifier=app\.hearthmoney\.vault$" <<<"${FLAGS}" || { echo "::error::Unexpected bundle Identifier" >&2; exit 1; }
+          grep -q "^TeamIdentifier=${APPLE_TEAM_ID}$" <<<"${FLAGS}" || { echo "::error::Unexpected TeamIdentifier" >&2; exit 1; }
+          grep -q "^Authority=Developer ID Application:" <<<"${FLAGS}" || { echo "::error::Not signed with Developer ID Application" >&2; exit 1; }
+          grep -q "flags=.*runtime" <<<"${FLAGS}" || { echo "::error::Hardened Runtime not enabled" >&2; exit 1; }
+          grep -q "^Timestamp=" <<<"${FLAGS}" || { echo "::error::Secure timestamp missing" >&2; exit 1; }
+
+          "${APP}/Contents/MacOS/hearth-vault" --smoke-test
+
+          NOTARY_ZIP="${RUNNER_TEMP}/Hearth-Vault-${TARGET}-notarize.zip"
+          rm -f "${NOTARY_ZIP}"
+          ditto -c -k --keepParent "${APP}" "${NOTARY_ZIP}"
+          scripts/notarize-macos.sh "${NOTARY_ZIP}"
+          rm -f "${NOTARY_ZIP}"
+
+          STAPLE_DIR="${RUNNER_TEMP}/hearth-vault-stapled-${TARGET}"
+          STAPLED_APP="${STAPLE_DIR}/Hearth Vault.app"
+          rm -rf "${STAPLE_DIR}"
+          mkdir -p "${STAPLE_DIR}"
+          ditto "${APP}" "${STAPLED_APP}"
+          xcrun stapler staple "${STAPLED_APP}"
+          xcrun stapler validate "${STAPLED_APP}"
+
+          SPCTL_OUT="$(spctl -a -vv "${STAPLED_APP}" 2>&1)"
+          grep -q "accepted" <<<"${SPCTL_OUT}" || { echo "::error::Gatekeeper rejected Hearth Vault.app" >&2; exit 1; }
+          grep -q "source=Notarized Developer ID" <<<"${SPCTL_OUT}" || { echo "::error::Expected Notarized Developer ID" >&2; exit 1; }
+          echo "Gatekeeper check passed (Notarized Developer ID)."
+
+          DMG_PATH="dist-vault/Hearth-Vault-${VERSION}-${ARCH}.dmg"
+          scripts/package-macos-vault.sh dmg --app "${STAPLED_APP}" --out "${DMG_PATH}"
+          codesign --force --timestamp --sign "${SIGN_ID}" "${DMG_PATH}"
+          scripts/notarize-macos.sh "${DMG_PATH}"
+          xcrun stapler staple "${DMG_PATH}"
+          xcrun stapler validate "${DMG_PATH}"
+
+      - name: Clean up temporary macOS signing keychain
+        if: always() && runner.os == 'macOS' && env.HEARTH_KEYCHAIN_PATH != ''
+        run: |
+          if [ -n "${HEARTH_ORIG_KEYCHAINS_FILE:-}" ] && [ -f "${HEARTH_ORIG_KEYCHAINS_FILE}" ]; then
+            # shellcheck disable=SC2046
+            security list-keychains -d user -s $(cat "${HEARTH_ORIG_KEYCHAINS_FILE}") || true
+          fi
+          security delete-keychain "${HEARTH_KEYCHAIN_PATH}" || true
+          rm -f "${HEARTH_CERT_PATH:-}" "${HEARTH_ORIG_KEYCHAINS_FILE:-}"
 
       - name: Package Windows archive
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
-          New-Item -ItemType Directory -Force -Path dist-vault | Out-Null
-          Copy-Item "target/${{ matrix.target }}/release/hearth-vault.exe" dist-vault/
-          Compress-Archive -Path dist-vault/hearth-vault.exe -DestinationPath "hearth-vault-${{ inputs.tag }}-${{ matrix.target }}.zip"
+          New-Item -ItemType Directory -Force -Path dist-vault-stage, dist-vault | Out-Null
+          $targetRoot = if ($env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR } else { "target" }
+          Copy-Item "$targetRoot/${{ matrix.target }}/release/hearth-vault.exe" dist-vault-stage/
+          Compress-Archive -Path dist-vault-stage/hearth-vault.exe -DestinationPath "dist-vault/hearth-vault-${{ inputs.tag }}-${{ matrix.target }}.zip"
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
-          name: hearth-vault-${{ matrix.target }}
-          path: hearth-vault-${{ inputs.tag }}-${{ matrix.target }}.${{ matrix.ext }}
+          name: vault-asset-${{ matrix.target }}
+          path: dist-vault/*
+          if-no-files-found: error
+          retention-days: 1
+
+  attach-to-release:
+    name: Attach Vault Assets to GitHub Release
+    if: github.event_name == 'workflow_dispatch' || inputs.upload_to_release
+    needs: build-vault
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download built vault assets
+        uses: actions/download-artifact@v4
+        with:
+          pattern: vault-asset-*
+          path: vault-release-assets
+          merge-multiple: true
+
+      - name: Generate vault SHA-256 checksums
+        run: |
+          set -euo pipefail
+          cd vault-release-assets
+          LC_ALL=C ls -A | grep -v '^SHA256SUMS-vault\.txt$' | LC_ALL=C sort | tr '\n' '\0' | xargs -0 sha256sum > SHA256SUMS-vault.txt
+          cat SHA256SUMS-vault.txt
+
+      - name: Upload assets to GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ inputs.tag }}
+        run: gh release upload "${TAG}" vault-release-assets/* --clobber
