@@ -36,7 +36,6 @@ use uuid::Uuid;
 const PLAID_BYO_CLIENT_ID_KEY: &str = "plaid.byo.client_id";
 const PLAID_BYO_SECRET_KEY: &str = "plaid.byo.secret";
 const PLAID_BYO_ENV_KEY: &str = "plaid.byo.environment";
-const PLAID_BYO_BASE_URL_KEY: &str = "plaid.byo.base_url_override";
 const SYNC_SETTINGS_KEY: &str = "sync.settings";
 
 pub fn router() -> Router<AppState> {
@@ -130,6 +129,9 @@ async fn create_connection(
         .config
         .and_then(|v| v.as_object().cloned())
         .unwrap_or_default();
+    // Never allow callers to inject arbitrary vault secret references or override upstream URLs.
+    cfg_obj.remove("vault_keys");
+    cfg_obj.remove("base_url_override");
     if !secret_refs.is_empty() {
         cfg_obj.insert("vault_keys".to_string(), serde_json::Value::Object(secret_refs));
     }
@@ -215,25 +217,6 @@ fn parse_connection_config(record: &HearthConnection) -> serde_json::Value {
         .unwrap_or_else(|_| serde_json::json!({}))
 }
 
-fn validate_optional_http_url(raw: Option<&str>, label: &str) -> ApiResult<Option<String>> {
-    let Some(value) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
-        return Ok(None);
-    };
-    let parsed = Url::parse(value)
-        .map_err(|_| ApiError::bad_request(format!("invalid {label}: must be a valid URL")))?;
-    if !matches!(parsed.scheme(), "http" | "https") {
-        return Err(ApiError::bad_request(format!(
-            "invalid {label}: must use http or https"
-        )));
-    }
-    if !parsed.username().is_empty() || parsed.password().is_some() {
-        return Err(ApiError::bad_request(format!(
-            "invalid {label}: credentials in URL are not allowed"
-        )));
-    }
-    Ok(Some(value.to_string()))
-}
-
 fn validate_redirect_uri(raw: Option<&str>) -> ApiResult<Option<String>> {
     let Some(value) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
         return Ok(None);
@@ -294,15 +277,29 @@ fn build_plaid_connector_for_record(
         .map(String::from)
         .or_else(|| Some(record.display_name.clone()));
 
+    // Strictly allowlist vault key names so a connection can never read another
+    // connection's access_token or unrelated secrets from EncryptedSqlVault.
     let vault_keys = cfg_json.get("vault_keys").and_then(|v| v.as_object());
-    let key_or = |field: &str| {
-        vault_keys
-            .and_then(|m| m.get(&format!("{field}_key")))
-            .and_then(|v| v.as_str())
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(String::from)
-            .unwrap_or_else(|| format!("connector.{}.{field}", record.id))
+    let own_access_token_key = format!("connector.{}.access_token", record.id);
+    let own_client_id_key = format!("connector.{}.client_id", record.id);
+    let own_secret_key = format!("connector.{}.secret", record.id);
+    let requested_client_id = vault_keys
+        .and_then(|m| m.get("client_id_key"))
+        .and_then(|v| v.as_str())
+        .map(str::trim);
+    let client_id_secret_key = if requested_client_id == Some(PLAID_BYO_CLIENT_ID_KEY) {
+        PLAID_BYO_CLIENT_ID_KEY.to_string()
+    } else {
+        own_client_id_key
+    };
+    let requested_secret = vault_keys
+        .and_then(|m| m.get("secret_key"))
+        .and_then(|v| v.as_str())
+        .map(str::trim);
+    let secret_key = if requested_secret == Some(PLAID_BYO_SECRET_KEY) {
+        PLAID_BYO_SECRET_KEY.to_string()
+    } else {
+        own_secret_key
     };
 
     let http = AuditedHttpClient::new(format!("plaid-{}", record.id), local_only, audit_db)?;
@@ -319,7 +316,7 @@ fn build_plaid_connector_for_record(
             base_url_override: Some(proxy_base),
             client_id_secret_key: String::new(),
             secret_key: String::new(),
-            access_token_secret_key: key_or("access_token"),
+            access_token_secret_key: own_access_token_key,
             institution_name,
             managed_proxy: true,
         };
@@ -328,16 +325,12 @@ fn build_plaid_connector_for_record(
         return Ok((connector, true, environment));
     }
 
-    let base_url_override = validate_optional_http_url(
-        cfg_json.get("base_url_override").and_then(|v| v.as_str()),
-        "base_url_override",
-    )?;
     let cfg = PlaidConfig {
         environment,
-        base_url_override,
-        client_id_secret_key: key_or("client_id"),
-        secret_key: key_or("secret"),
-        access_token_secret_key: key_or("access_token"),
+        base_url_override: None,
+        client_id_secret_key,
+        secret_key,
+        access_token_secret_key: own_access_token_key,
         institution_name,
         managed_proxy: false,
     };
@@ -1057,7 +1050,6 @@ struct UpdatePlaidConfigRequest {
     client_id: String,
     secret: String,
     environment: Option<String>,
-    base_url_override: Option<String>,
 }
 
 async fn update_plaid_config(
@@ -1082,17 +1074,10 @@ async fn update_plaid_config(
         .as_deref()
         .map(PlaidEnvironment::from_str_lossy)
         .unwrap_or(PlaidEnvironment::Production);
-    let base_url_override =
-        validate_optional_http_url(req.base_url_override.as_deref(), "base_url_override")?;
 
     state.vault.set(PLAID_BYO_CLIENT_ID_KEY, client_id)?;
     state.vault.set(PLAID_BYO_SECRET_KEY, secret)?;
     state.vault.set(PLAID_BYO_ENV_KEY, env.as_str())?;
-    if let Some(url) = base_url_override {
-        state.vault.set(PLAID_BYO_BASE_URL_KEY, &url)?;
-    } else {
-        let _ = state.vault.delete(PLAID_BYO_BASE_URL_KEY);
-    }
     state.set_plaid_byo_configured(true);
 
     Ok(Json(VaultPlaidConfigResponse {
@@ -1164,10 +1149,6 @@ async fn create_plaid_link_token(
     }
 
     let env = read_byo_plaid_environment(&state);
-    let base_url_override = state
-        .vault
-        .get(PLAID_BYO_BASE_URL_KEY)?
-        .map(|v| v.as_str().to_string());
     let http = AuditedHttpClient::new(
         "plaid-byo-link",
         state.local_only_mode(),
@@ -1176,7 +1157,7 @@ async fn create_plaid_link_token(
     let connector = PlaidConnector::new(
         PlaidConfig {
             environment: env,
-            base_url_override,
+            base_url_override: None,
             client_id_secret_key: PLAID_BYO_CLIENT_ID_KEY.to_string(),
             secret_key: PLAID_BYO_SECRET_KEY.to_string(),
             access_token_secret_key: String::new(),
@@ -1235,41 +1216,41 @@ async fn exchange_plaid_token(
     let conn_id = format!("conn-{}", Uuid::new_v4());
     let access_token_key = format!("connector.{conn_id}.access_token");
     let env = read_byo_plaid_environment(&state);
-    let base_url_override = state
-        .vault
-        .get(PLAID_BYO_BASE_URL_KEY)?
-        .map(|v| v.as_str().to_string());
 
-    let http = AuditedHttpClient::new(
-        format!("plaid-{conn_id}"),
-        state.local_only_mode(),
-        Some(Arc::clone(&state.db)),
-    )?;
-    let connector = PlaidConnector::new(
-        PlaidConfig {
-            environment: env,
-            base_url_override: base_url_override.clone(),
-            client_id_secret_key: PLAID_BYO_CLIENT_ID_KEY.to_string(),
-            secret_key: PLAID_BYO_SECRET_KEY.to_string(),
-            access_token_secret_key: access_token_key.clone(),
-            institution_name: Some(display_name.clone()),
-            managed_proxy: false,
-        },
-        Arc::clone(&state.vault) as Arc<dyn SecretStore>,
-        http,
-    );
-    let exchanged = connector.exchange_public_token(public_token).await?;
+    let item_id = if state.demo_mode {
+        state
+            .vault
+            .set(&access_token_key, &format!("access-demo-{conn_id}"))?;
+        format!("item-demo-{conn_id}")
+    } else {
+        let http = AuditedHttpClient::new(
+            format!("plaid-{conn_id}"),
+            state.local_only_mode(),
+            Some(Arc::clone(&state.db)),
+        )?;
+        let connector = PlaidConnector::new(
+            PlaidConfig {
+                environment: env,
+                base_url_override: None,
+                client_id_secret_key: PLAID_BYO_CLIENT_ID_KEY.to_string(),
+                secret_key: PLAID_BYO_SECRET_KEY.to_string(),
+                access_token_secret_key: access_token_key.clone(),
+                institution_name: Some(display_name.clone()),
+                managed_proxy: false,
+            },
+            Arc::clone(&state.vault) as Arc<dyn SecretStore>,
+            http,
+        );
+        connector.exchange_public_token(public_token).await?.item_id
+    };
 
     let mut cfg_obj = serde_json::Map::new();
     cfg_obj.insert("environment".into(), env.as_str().into());
-    cfg_obj.insert("item_id".into(), exchanged.item_id.clone().into());
+    cfg_obj.insert("item_id".into(), item_id.clone().into());
     cfg_obj.insert("institution_name".into(), display_name.clone().into());
     cfg_obj.insert("managed".into(), false.into());
     if let Some(inst_id) = institution_id {
         cfg_obj.insert("institution_id".into(), inst_id.into());
-    }
-    if let Some(override_url) = base_url_override {
-        cfg_obj.insert("base_url_override".into(), override_url.into());
     }
     cfg_obj.insert(
         "vault_keys".into(),
@@ -1340,7 +1321,7 @@ async fn exchange_plaid_token(
         connection: record,
         sync,
         sync_error,
-        item_id: Some(exchanged.item_id),
+        item_id: Some(item_id),
     }))
 }
 
@@ -1370,9 +1351,14 @@ struct UpdateSyncSettingsRequest {
 
 async fn update_sync_settings(
     State(state): State<AppState>,
-    AuthUser(_user): AuthUser,
+    AuthUser(user): AuthUser,
     Json(req): Json<UpdateSyncSettingsRequest>,
 ) -> ApiResult<Json<SyncConfig>> {
+    if user.role != UserRole::Admin {
+        return Err(ApiError::forbidden(
+            "only a household admin can update household sync settings",
+        ));
+    }
     let updated = {
         let mut guard = state
             .config

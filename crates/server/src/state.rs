@@ -173,7 +173,8 @@ impl AppState {
             .get("plaid.byo.client_id")
             .ok()
             .flatten()
-            .is_some();
+            .is_some()
+            && vault.get("plaid.byo.secret").ok().flatten().is_some();
 
         if demo_mode {
             let guard = db

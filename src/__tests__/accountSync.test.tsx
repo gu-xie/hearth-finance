@@ -407,4 +407,51 @@ describe("Streamlined financial account syncing UX", () => {
       expect(syncPatches).toEqual([{ enabled: true, interval_minutes: 60 }]);
     });
   });
+
+  it("prompts for a one-time reload after first-time self-hosted BYO Plaid save when CSP is stale", async () => {
+    setDemoAdapterMode(false);
+    // Ensure window.Plaid is NOT preloaded so the modal detects stale STRICT_CSP.
+    delete window.Plaid;
+
+    vi.stubGlobal(
+      "fetch",
+      makeBaseFetch((path, method) => {
+        if (path === "/api/v1/auth/status") {
+          return jsonResponse({
+            setup_required: false,
+            vault_locked: false,
+            demo_mode: false,
+            edition: "self_hosted",
+            auth_mode: "password",
+            current_user: ADMIN_USER,
+          });
+        }
+        if (path === "/api/v1/connections/plaid/config" && method === "PUT") {
+          return jsonResponse({
+            byo_configured: true,
+            environment: "sandbox",
+            managed_proxy_available: false,
+            local_only_mode: false,
+          });
+        }
+        return null;
+      }),
+    );
+
+    render(<App initialRoute="accounts" />);
+    fireEvent.click(await screen.findByRole("button", { name: /Add Connection/i }));
+    const dialog = await screen.findByRole("dialog", { name: "Add Bank Connection" });
+
+    const fidTile = await within(dialog).findByRole("button", { name: /Fidelity/i });
+    await waitFor(() => expect(fidTile).not.toBeDisabled());
+    fireEvent.click(fidTile);
+
+    fireEvent.click(await within(dialog).findByRole("button", { name: /Plaid Link/i }));
+    fireEvent.change(within(dialog).getByLabelText("Plaid Client ID"), { target: { value: "cid-1" } });
+    fireEvent.change(within(dialog).getByLabelText("Plaid Secret"), { target: { value: "sec-1" } });
+    fireEvent.click(within(dialog).getByRole("button", { name: /Save & Open Plaid Link/i }));
+
+    await within(dialog).findByText("Plaid API keys saved to your Privacy Vault");
+    expect(within(dialog).getByRole("button", { name: /Reload Page/i })).toBeInTheDocument();
+  });
 });

@@ -21,7 +21,7 @@ use tower_http::trace::TraceLayer;
 use url::Url;
 
 const STRICT_CSP: &str = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self' data:; connect-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'self'";
-const PLAID_ENABLED_CSP: &str = "default-src 'self'; script-src 'self' https://cdn.plaid.com; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self' data:; connect-src 'self' https://cdn.plaid.com https://sandbox.plaid.com https://production.plaid.com; frame-src 'self' https://cdn.plaid.com; object-src 'none'; frame-ancestors 'none'; base-uri 'self'";
+const PLAID_ENABLED_CSP: &str = "default-src 'self'; script-src 'self' https://cdn.plaid.com; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self' data:; connect-src 'self' https://cdn.plaid.com https://sandbox.plaid.com https://development.plaid.com https://production.plaid.com; frame-src 'self' https://cdn.plaid.com; object-src 'none'; frame-ancestors 'none'; base-uri 'self'";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct OriginTriple {

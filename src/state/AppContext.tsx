@@ -10,6 +10,7 @@ import type {
   VaultListResponse,
 } from "../contracts/types";
 import { readPendingPairCode } from "../utils/pairing";
+import { readPendingPlaidOAuth } from "../utils/plaidLink";
 
 export type VaultConnectionPhase = "idle" | "connecting" | "online" | "offline";
 
@@ -332,6 +333,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode; initialRoute?: R
 
       if (auth.edition === "saas" && auth.current_user && readPendingPairCode()) {
         setRouteState("vault");
+      } else if (
+        typeof window !== "undefined" &&
+        window.location.search.includes("oauth_state_id=") &&
+        readPendingPlaidOAuth()
+      ) {
+        setRouteState("accounts");
       }
 
       if (

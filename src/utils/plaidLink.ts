@@ -139,7 +139,7 @@ export function loadPlaidLinkScript(): Promise<PlaidGlobal> {
 
     const onError = () => {
       fail(
-        "Could not load Plaid Link. Check your internet connection or disable strict script blockers for cdn.plaid.com, or use SimpleFIN Bridge instead.",
+        "Could not load Plaid Link. If you just saved Plaid API keys, refresh the page once so the updated security policy takes effect. Otherwise check your connection or use SimpleFIN Bridge.",
       );
     };
 
@@ -223,8 +223,9 @@ export function clearPendingPlaidOAuth(): void {
 
 export function getPlaidOAuthRedirectUri(): string | undefined {
   if (typeof window === "undefined") return undefined;
-  const { protocol, host, pathname } = window.location;
-  if (protocol === "https:" || host.startsWith("localhost") || host.startsWith("127.0.0.1")) {
+  const { protocol, hostname, host, pathname } = window.location;
+  const isLocal = hostname === "localhost" || hostname === "127.0.0.1";
+  if (protocol === "https:" || (protocol === "http:" && isLocal)) {
     return `${protocol}//${host}${pathname}`;
   }
   return undefined;

@@ -183,6 +183,7 @@ export const AccountsPage: React.FC = () => {
       },
     }).catch((err) => {
       clearPendingPlaidOAuth();
+      window.history.replaceState(null, "", cleanUrl);
       pushToast(err instanceof Error ? err.message : "Could not resume Plaid OAuth");
     });
   }, [pushToast, triggerRefresh]);

@@ -134,6 +134,7 @@ export const ConnectAccountModal: React.FC<ConnectAccountModalProps> = ({
   const [byoClientId, setByoClientId] = useState("");
   const [byoSecret, setByoSecret] = useState("");
   const [byoEnv, setByoEnv] = useState<PlaidEnvironment>("production");
+  const [byoNeedsReload, setByoNeedsReload] = useState(false);
 
   // Advanced / manual credentials fallback
   const [connectorKind, setConnectorKind] = useState<ConnectorKind>("simplefin");
@@ -154,6 +155,7 @@ export const ConnectAccountModal: React.FC<ConnectAccountModalProps> = ({
       setSfinName("SimpleFIN Bridge");
       setByoClientId("");
       setByoSecret("");
+      setByoNeedsReload(false);
       setConnectorKind("simplefin");
       setDisplayName("");
       setCredentials({});
@@ -229,6 +231,10 @@ export const ConnectAccountModal: React.FC<ConnectAccountModalProps> = ({
       (vaultPlaid?.managed_proxy_available ?? true),
   );
   const byoPlaidReady = Boolean(vaultPlaid?.byo_configured);
+  const canLaunchPlaidInCurrentDoc =
+    edition !== "saas" ||
+    Boolean(managedPlaid?.enabled) ||
+    (typeof window !== "undefined" && Boolean(window.Plaid));
   const isLocalOnly = Boolean(vaultPlaid?.local_only_mode);
 
   const launchPlaidFlow = useCallback(
@@ -383,7 +389,7 @@ export const ConnectAccountModal: React.FC<ConnectAccountModalProps> = ({
       void launchPlaidFlow("managed", inst);
       return;
     }
-    if (byoPlaidReady) {
+    if (byoPlaidReady && canLaunchPlaidInCurrentDoc) {
       void launchPlaidFlow("byo", inst);
       return;
     }
@@ -433,6 +439,7 @@ export const ConnectAccountModal: React.FC<ConnectAccountModalProps> = ({
     }
     setError(null);
     setBusy(true);
+    const wasConfigured = Boolean(vaultPlaid?.byo_configured);
     try {
       const updated = await api.updateVaultPlaidConfig({
         client_id: byoClientId.trim(),
@@ -443,6 +450,17 @@ export const ConnectAccountModal: React.FC<ConnectAccountModalProps> = ({
       setByoClientId("");
       setByoSecret("");
       setBusy(false);
+      // On self-hosted first-time BYO setup, the current document was loaded with
+      // STRICT_CSP (before `cdn.plaid.com` was allowed). Prompt for a one-time reload
+      // unless Plaid Link is already loaded or Managed Plaid CSP is already active.
+      const cspAlreadyAllowsPlaid =
+        Boolean(managedPlaid?.enabled) ||
+        wasConfigured ||
+        (typeof window !== "undefined" && Boolean(window.Plaid));
+      if (!cspAlreadyAllowsPlaid) {
+        setByoNeedsReload(true);
+        return;
+      }
       await launchPlaidFlow("byo", selectedInstitution);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to save Plaid credentials.");
@@ -720,34 +738,36 @@ export const ConnectAccountModal: React.FC<ConnectAccountModalProps> = ({
               </div>
             </button>
 
-            <button
-              type="button"
-              className="bank-method-card"
-              onClick={() => {
-                setError(null);
-                if (managedPlaidReady) {
-                  void launchPlaidFlow("managed", selectedInstitution);
-                } else if (byoPlaidReady) {
-                  void launchPlaidFlow("byo", selectedInstitution);
-                } else {
-                  setStep("plaid_byo_setup");
-                }
-              }}
-            >
-              <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
-                <span style={{ fontWeight: 600, fontSize: 13 }}>Plaid Link</span>
-                <span className="badge chip-shared" style={{ fontSize: 10 }}>
+            {canLaunchPlaidInCurrentDoc && (
+              <button
+                type="button"
+                className="bank-method-card"
+                onClick={() => {
+                  setError(null);
+                  if (managedPlaidReady) {
+                    void launchPlaidFlow("managed", selectedInstitution);
+                  } else if (byoPlaidReady) {
+                    void launchPlaidFlow("byo", selectedInstitution);
+                  } else {
+                    setStep("plaid_byo_setup");
+                  }
+                }}
+              >
+                <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
+                  <span style={{ fontWeight: 600, fontSize: 13 }}>Plaid Link</span>
+                  <span className="badge chip-shared" style={{ fontSize: 10 }}>
+                    {managedPlaid?.enabled && managedPlaid.configured && !managedPlaid.eligible
+                      ? "Pro Managed Sync or BYO"
+                      : "Enter keys once"}
+                  </span>
+                </div>
+                <div style={{ fontSize: 11, color: "var(--text-muted)", marginTop: 4, textAlign: "left" }}>
                   {managedPlaid?.enabled && managedPlaid.configured && !managedPlaid.eligible
-                    ? "Pro Managed Sync or BYO"
-                    : "Enter keys once"}
-                </span>
-              </div>
-              <div style={{ fontSize: 11, color: "var(--text-muted)", marginTop: 4, textAlign: "left" }}>
-                {managedPlaid?.enabled && managedPlaid.configured && !managedPlaid.eligible
-                  ? "Managed Plaid Link is included on the Pro Managed Sync plan — or save your own Plaid Client ID & Secret once inside your Privacy Vault to launch Plaid Link right away."
-                  : "Save your own Plaid Client ID & Secret once in your Privacy Vault, then link every bank with the official Plaid Link sign-in screen."}
-              </div>
-            </button>
+                    ? "Managed Plaid Link is included on the Pro Managed Sync plan — or save your own Plaid Client ID & Secret once inside your Privacy Vault to launch Plaid Link right away."
+                    : "Save your own Plaid Client ID & Secret once in your Privacy Vault, then link every bank with the official Plaid Link sign-in screen."}
+                </div>
+              </button>
+            )}
 
             <div className="bank-picker-footer" style={{ marginTop: 4 }}>
               <button
@@ -858,7 +878,28 @@ export const ConnectAccountModal: React.FC<ConnectAccountModalProps> = ({
         )}
 
         {/* BYO Plaid One-Time Credentials Setup */}
-        {step === "plaid_byo_setup" && (
+        {step === "plaid_byo_setup" && byoNeedsReload && (
+          <div style={{ display: "flex", flexDirection: "column", gap: 12, padding: "8px 0" }}>
+            <div style={{ fontSize: 13, fontWeight: 600 }}>Plaid API keys saved to your Privacy Vault</div>
+            <div style={{ fontSize: 12, color: "var(--text-secondary)" }}>
+              Reload this page once so your browser picks up the updated Content Security Policy allowing Plaid Link, then click <strong>Add Connection</strong> to sign in to {targetBankLabel}.
+            </div>
+            <div style={{ display: "flex", justifyContent: "flex-end", gap: 8 }}>
+              <button type="button" className="btn" onClick={handleClose}>
+                Later
+              </button>
+              <button
+                type="button"
+                className="btn btn-primary"
+                onClick={() => window.location.reload()}
+              >
+                Reload Page
+              </button>
+            </div>
+          </div>
+        )}
+
+        {step === "plaid_byo_setup" && !byoNeedsReload && (
           <form onSubmit={(e) => void handleSaveByoPlaidAndLaunch(e)} style={{ display: "flex", flexDirection: "column", gap: 12 }}>
             <div style={{ fontSize: 12, color: "var(--text-secondary)" }}>
               Save your Plaid API credentials once inside your Privacy Vault. You will not need to enter them again when linking additional banks.

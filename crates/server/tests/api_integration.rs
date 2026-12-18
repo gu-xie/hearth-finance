@@ -1750,5 +1750,79 @@ async fn streamlined_account_sync_simplefin_claim_managed_plaid_relay_and_byo_co
         .to_string();
     assert!(after_csp.contains("https://cdn.plaid.com"));
 
+    // 6. Security: create_connection strips caller-supplied vault_keys and base_url_override,
+    //    and non-admin members cannot mutate household sync-settings.
+    let member_req = |method: Method, path: &str, body: Option<Value>| {
+        let mut builder = Request::builder()
+            .method(method)
+            .uri(path)
+            .header("x-hearth-tunnel-secret", "tunnel-secret-xyz")
+            .header("x-hearth-user-id", "u-member")
+            .header("x-hearth-user-email", "member@hearthmoney.app")
+            .header("x-hearth-user-name", "Member")
+            .header("x-hearth-user-role", "member");
+        let bytes = if let Some(b) = body {
+            builder = builder.header("content-type", "application/json");
+            serde_json::to_vec(&b).unwrap()
+        } else {
+            Vec::new()
+        };
+        builder.body(Body::from(bytes)).unwrap()
+    };
+
+    let denied_sync = app
+        .clone()
+        .oneshot(member_req(
+            Method::PATCH,
+            "/api/v1/connections/sync-settings",
+            Some(json!({ "interval_minutes": 15 })),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(denied_sync.status(), StatusCode::FORBIDDEN);
+
+    let injected = app
+        .clone()
+        .oneshot(member_req(
+            Method::POST,
+            "/api/v1/connections",
+            Some(json!({
+                "connector_kind": "plaid",
+                "display_name": "Injected",
+                "config": {
+                    "managed": true,
+                    "base_url_override": format!("{base_url}/evil"),
+                    "vault_keys": {
+                        "client_id_key": "plaid.byo.client_id",
+                        "secret_key": "plaid.byo.secret",
+                        "access_token_key": format!("connector.{plaid_conn_id}.access_token")
+                    }
+                }
+            })),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(injected.status(), StatusCode::OK);
+    let injected_body: Value =
+        serde_json::from_slice(&to_bytes(injected.into_body(), 1_000_000).await.unwrap()).unwrap();
+    let injected_cfg = injected_body["config_json"].as_str().unwrap();
+    assert!(!injected_cfg.contains("vault_keys"));
+    assert!(!injected_cfg.contains("base_url_override"));
+
+    // Attempting to sync the injected connection must NOT reach the mock server or use victim token.
+    let injected_id = injected_body["id"].as_str().unwrap();
+    let before_calls = seen_auth.lock().unwrap().len();
+    let hijack_sync = app
+        .clone()
+        .oneshot(member_req(
+            Method::POST,
+            &format!("/api/v1/connections/{injected_id}/sync"),
+            None,
+        ))
+        .await
+        .unwrap();
+    assert_ne!(hijack_sync.status(), StatusCode::OK);
+    assert_eq!(seen_auth.lock().unwrap().len(), before_calls);
+
     server_task.abort();
 }
