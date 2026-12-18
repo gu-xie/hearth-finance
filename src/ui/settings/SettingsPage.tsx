@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
-import { api } from "../../contracts/api";
+import { api, ApiError } from "../../contracts/api";
 import type {
   AiConnectivityResult,
   AiDiscoveryResult,
@@ -244,9 +244,7 @@ function normalizeDecisionMode(profile: AiProviderProfile): DecisionRouterMode {
   return "jev_compatible";
 }
 
-export type SettingsTab = "general" | "vault";
-
-export const SettingsPage: React.FC<{ initialTab?: SettingsTab }> = ({ initialTab = "general" }) => {
+export const SettingsPage: React.FC = () => {
   const {
     currentUser,
     edition,
@@ -260,14 +258,7 @@ export const SettingsPage: React.FC<{ initialTab?: SettingsTab }> = ({ initialTa
     pushToast,
   } = useApp();
   const isAdmin = currentUser?.role === "admin";
-  const showVaultTab = edition === "saas";
-  const [activeTab, setActiveTab] = useState<SettingsTab>(() =>
-    showVaultTab ? initialTab : "general",
-  );
-
-  useEffect(() => {
-    setActiveTab(showVaultTab ? initialTab : "general");
-  }, [initialTab, showVaultTab]);
+  const showVaultSection = edition === "saas";
 
   const [users, setUsers] = useState<User[]>([]);
   const [aiStatus, setAiStatus] = useState<AiStatus | null>(null);
@@ -328,7 +319,6 @@ export const SettingsPage: React.FC<{ initialTab?: SettingsTab }> = ({ initialTa
   const [pickedModels, setPickedModels] = useState<Record<string, string>>({});
 
   useEffect(() => {
-    if (activeTab !== "general") return;
     let cancelled = false;
     (async () => {
       try {
@@ -338,12 +328,21 @@ export const SettingsPage: React.FC<{ initialTab?: SettingsTab }> = ({ initialTa
           api.getNetworkLog(scopeFilter),
         ]);
         if (!cancelled) {
-          setUsers(u);
-          setAiStatus(ai);
-          setNetworkLog(logs);
+          setUsers(Array.isArray(u) ? u : []);
+          setAiStatus(ai && ai.decision_profile && ai.insights_profile ? ai : null);
+          setNetworkLog(Array.isArray(logs) ? logs : []);
         }
       } catch (err) {
         if (!cancelled) {
+          if (
+            err instanceof ApiError &&
+            (err.code === "vault_not_paired" || err.code === "vault_offline")
+          ) {
+            setUsers([]);
+            setAiStatus(null);
+            setNetworkLog([]);
+            return;
+          }
           pushToast(err instanceof Error ? err.message : "Failed to load settings");
         }
       }
@@ -351,7 +350,7 @@ export const SettingsPage: React.FC<{ initialTab?: SettingsTab }> = ({ initialTa
     return () => {
       cancelled = true;
     };
-  }, [activeTab, refreshTick, scopeFilter, pushToast]);
+  }, [refreshTick, scopeFilter, pushToast]);
 
   useEffect(() => {
     if (!aiStatus) return;
@@ -864,35 +863,8 @@ export const SettingsPage: React.FC<{ initialTab?: SettingsTab }> = ({ initialTa
 
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
-      {showVaultTab && (
-        <div className="settings-tabs" role="tablist" aria-label="Settings sections">
-          <div className="segmented">
-            <button
-              type="button"
-              role="tab"
-              aria-selected={activeTab === "general"}
-              className={`segmented-btn ${activeTab === "general" ? "active" : ""}`}
-              onClick={() => setActiveTab("general")}
-            >
-              General &amp; Privacy
-            </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={activeTab === "vault"}
-              className={`segmented-btn ${activeTab === "vault" ? "active" : ""}`}
-              onClick={() => setActiveTab("vault")}
-            >
-              Privacy Vault
-            </button>
-          </div>
-        </div>
-      )}
+      {showVaultSection && <VaultPage />}
 
-      {showVaultTab && activeTab === "vault" ? (
-        <VaultPage />
-      ) : (
-        <>
       {/* Local-Only Mode & Privacy Hard Rules (True Pill Switch) */}
       <div className="card card-compact">
         <div className="card-header" style={{ marginBottom: 0 }}>
@@ -1841,8 +1813,6 @@ export const SettingsPage: React.FC<{ initialTab?: SettingsTab }> = ({ initialTa
           </table>
         </div>
       </div>
-        </>
-      )}
     </div>
   );
 };

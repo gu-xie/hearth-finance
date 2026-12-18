@@ -80,10 +80,11 @@ describe("SaaS Landing Page, Legal Pages & Vault Pairing", () => {
     expect(await screen.findByText(/What Hearth Money Collects/)).toBeInTheDocument();
   });
 
-  it("pre-fills pairing code from hash URL and confirms vault pairing", async () => {
+  it("automatically confirms vault pairing when opened with a code in the hash URL", async () => {
     setDemoAdapterMode(false);
     window.location.hash = "#/vault/pair?code=ABCD-2345";
     let paired = false;
+    let confirmedCode = "";
 
     vi.stubGlobal(
       "fetch",
@@ -138,6 +139,8 @@ describe("SaaS Landing Page, Legal Pages & Vault Pairing", () => {
         }
         if (url.endsWith("/vaults/pair/confirm") && init?.method === "POST") {
           paired = true;
+          const body = JSON.parse(String(init.body ?? "{}")) as { code?: string };
+          confirmedCode = body.code ?? "";
           return jsonResponse({
             ok: true,
             vault: {
@@ -162,11 +165,9 @@ describe("SaaS Landing Page, Legal Pages & Vault Pairing", () => {
 
     render(<App />);
 
-    const codeInput = (await screen.findByPlaceholderText("ABCD-2345")) as HTMLInputElement;
-    expect(codeInput.value).toBe("ABCD-2345");
-
-    fireEvent.click(screen.getByRole("button", { name: "Confirm & Pair Vault" }));
+    // No manual button click required: auto-confirms code and displays the paired vault.
     await waitFor(() => {
+      expect(confirmedCode).toBe("ABCD-2345");
       expect(screen.getByText("Home Mac Mini")).toBeInTheDocument();
     });
   });
@@ -333,8 +334,7 @@ describe("SaaS Landing Page, Legal Pages & Vault Pairing", () => {
 
     render(<App />);
 
-    expect(await screen.findByTestId("instant-pair-card")).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "Confirm & Pair Vault" }));
+    // Auto-pairs immediately without an extra click and transitions to connecting state
     expect(await screen.findByTestId("vault-connecting-box")).toBeInTheDocument();
 
     // User clicks away to Dashboard while tunnel is still establishing
@@ -347,6 +347,136 @@ describe("SaaS Landing Page, Legal Pages & Vault Pairing", () => {
         expect(screen.getByText(/Welcome to Hearth Money — Get Started/)).toBeInTheDocument();
       },
       { timeout: 4000 },
+    );
+  });
+
+  it("monitors outdated vault version in AppShell banner and triggers remote update", async () => {
+    setDemoAdapterMode(false);
+    let updateTriggered = false;
+    let vaultVersion = "0.3.1";
+    let vaultOutdated = true;
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        if (url.endsWith("/auth/status")) {
+          return jsonResponse({
+            edition: "saas",
+            auth_mode: "google_oauth",
+            setup_required: false,
+            vault_locked: false,
+            demo_mode: false,
+            current_user: {
+              id: "u1",
+              email: "alex@example.com",
+              display_name: "Alex",
+              role: "admin",
+              platform_role: "user",
+              created_at: "2026-12-01T00:00:00Z",
+              updated_at: "2026-12-01T00:00:00Z",
+            },
+            household: {
+              id: "hh-1",
+              name: "Alex Household",
+              storage_mode: "privacy_vault",
+              plan_code: "beta_trial",
+              subscription_status: "trialing",
+              trial_ends_at: "2026-12-31T00:00:00Z",
+              max_members: 4,
+            },
+          });
+        }
+        if (url.endsWith("/vaults")) {
+          return jsonResponse({
+            connected: true,
+            latest_release: {
+              version: "0.4.0",
+              tag: "v0.4.0",
+              url: "https://github.com/gu-xie/hearth-money/releases/tag/v0.4.0",
+              notes: "Remote update support",
+              published_at: "2026-12-18T00:00:00Z",
+            },
+            vaults: [
+              {
+                id: "v-1",
+                household_id: "hh-1",
+                device_name: "Studio Mac",
+                os: "macos",
+                app_version: vaultVersion,
+                is_primary: true,
+                last_seen_at: "2026-12-18T00:00:00Z",
+                revoked_at: null,
+                created_at: "2026-12-17T00:00:00Z",
+                connected: true,
+                update_status: vaultOutdated ? "outdated" : "up_to_date",
+                is_outdated: vaultOutdated,
+                supports_remote_update: true,
+              },
+            ],
+          });
+        }
+        if (url.endsWith("/vaults/v-1/update") && init?.method === "POST") {
+          updateTriggered = true;
+          vaultVersion = "0.4.0";
+          vaultOutdated = false;
+          return jsonResponse({
+            ok: true,
+            status: "updating",
+            current_version: "0.3.1",
+            target_version: "0.4.0",
+            message: "Downloading and installing update...",
+          });
+        }
+        if (url.endsWith("/accounts")) return jsonResponse([]);
+        if (url.includes("/net-worth")) return jsonResponse([]);
+        if (url.endsWith("/connections")) return jsonResponse([]);
+        if (url.includes("/cash-flow")) {
+          return jsonResponse({
+            month: "2026-12",
+            income_cents: 0,
+            expenses_cents: 0,
+            net_savings_cents: 0,
+            savings_rate_pct: 0,
+            income_sources: [],
+            expense_groups: [],
+          });
+        }
+        if (url.endsWith("/recurring")) return jsonResponse([]);
+        if (url.endsWith("/ai/status")) {
+          return jsonResponse({
+            insights_profile: { privacy_scope: "on_this_host", host: "localhost" },
+          });
+        }
+        if (url.endsWith("/household/users")) return jsonResponse([]);
+        if (url.includes("/transactions")) return jsonResponse([]);
+        if (url.endsWith("/sandbox/status")) return jsonResponse({ has_sample_data: false });
+        return jsonResponse({});
+      }),
+    );
+
+    render(<App />);
+
+    // Outdated banner appears right on Dashboard
+    const banner = await screen.findByTestId("vault-outdated-banner");
+    expect(banner.textContent).toContain("Studio Mac");
+    expect(banner.textContent).toContain("v0.3.1");
+    expect(banner.textContent).toContain("v0.4.0");
+
+    // Navigate to Vault Settings and verify outdated badge & update box
+    fireEvent.click(screen.getByRole("button", { name: "Vault Settings" }));
+    expect(await screen.findByTestId("vault-outdated-badge")).toHaveTextContent(
+      "Update available · v0.4.0",
+    );
+    const updateBtn = await screen.findByTestId("remote-update-vault-btn");
+    fireEvent.click(updateBtn);
+
+    await waitFor(
+      () => {
+        expect(updateTriggered).toBe(true);
+        expect(screen.getByTestId("vault-uptodate-badge")).toHaveTextContent("Up to date");
+      },
+      { timeout: 5000 },
     );
   });
 });

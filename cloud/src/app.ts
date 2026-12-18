@@ -22,6 +22,7 @@ import { csrfOriginMiddleware, securityHeadersMiddleware } from "./security";
 import type { ControlPlaneStore } from "./store";
 import { PostgresControlPlaneStore } from "./store";
 import type { DbExecutor, EmailSender, Env, GoogleOAuthClient } from "./types";
+import type { ReleaseFetch } from "./vaultRelease";
 
 export const CLOUD_VERSION = "0.1.0";
 
@@ -42,6 +43,8 @@ export interface CreateAppOptions {
   stripeFetch?: StripeFetch;
   /** Optional upstream fetch override for Plaid API tests. */
   plaidFetch?: PlaidFetch;
+  /** Optional upstream fetch override for GitHub latest vault release checks. */
+  releaseFetch?: ReleaseFetch;
 }
 
 export function createApp(options: CreateAppOptions = {}) {
@@ -148,7 +151,7 @@ export function createApp(options: CreateAppOptions = {}) {
   app.route("/api/v1/waitlist", createWaitlistRouter());
   app.route("/api/v1/household", createHouseholdRouter(getEmailSender));
   app.route("/api/v1/admin", createAdminRouter(getEmailSender));
-  app.route("/api/v1/vaults", createVaultsRouter());
+  app.route("/api/v1/vaults", createVaultsRouter(options.releaseFetch));
   app.route("/api/v1/vault-tunnel", createVaultTunnelRouter());
   app.route("/api/v1/cloud-ai", createCloudAiRouter(options.aiUpstreamFetch));
   app.route("/api/v1/billing", createBillingRouter(options.stripeFetch));

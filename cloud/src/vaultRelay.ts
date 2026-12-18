@@ -7,6 +7,8 @@ import {
   type TunnelHttpResponseFrame,
   type TunnelInboundFromVault,
   type TunnelSseEventFrame,
+  type TunnelVaultCommandFrame,
+  type TunnelVaultCommandResponseFrame,
 } from "./tunnelProtocol";
 import type { Env } from "./types";
 
@@ -30,10 +32,23 @@ export interface VaultRelayStatus {
   vault_sockets: number;
   sse_clients: number;
   service: "VaultRelayDO";
+  app_version: string | null;
+  supports_remote_update: boolean;
+}
+
+interface VaultSocketAttachment {
+  appVersion: string | null;
+  supportsRemoteUpdate: boolean;
 }
 
 interface PendingRequest {
   resolve: (frame: TunnelHttpResponseFrame) => void;
+  reject: (err: Error) => void;
+  timer: ReturnType<typeof setTimeout>;
+}
+
+interface PendingCommand {
+  resolve: (frame: TunnelVaultCommandResponseFrame) => void;
   reject: (err: Error) => void;
   timer: ReturnType<typeof setTimeout>;
 }
@@ -47,6 +62,7 @@ interface PendingRequest {
  */
 export class VaultRelayDO extends DurableObject<Env> {
   private readonly pending = new Map<string, PendingRequest>();
+  private readonly pendingCommands = new Map<string, PendingCommand>();
   private readonly sseControllers = new Set<ReadableStreamDefaultController<Uint8Array>>();
   private readonly encoder = new TextEncoder();
 
@@ -68,16 +84,38 @@ export class VaultRelayDO extends DurableObject<Env> {
     return sockets[sockets.length - 1] ?? null;
   }
 
+  private readSocketAttachment(ws: WebSocket | null): VaultSocketAttachment {
+    if (!ws) return { appVersion: null, supportsRemoteUpdate: false };
+    try {
+      const raw = (
+        ws as WebSocket & { deserializeAttachment?: () => unknown }
+      ).deserializeAttachment?.() as Partial<VaultSocketAttachment> | null | undefined;
+      if (raw && typeof raw === "object") {
+        return {
+          appVersion: typeof raw.appVersion === "string" && raw.appVersion ? raw.appVersion : null,
+          supportsRemoteUpdate: Boolean(raw.supportsRemoteUpdate),
+        };
+      }
+    } catch {
+      // Ignore attachment read errors.
+    }
+    return { appVersion: null, supportsRemoteUpdate: false };
+  }
+
   async fetch(request: Request): Promise<Response> {
     const url = new URL(request.url);
 
     if (url.pathname === "/status") {
       const sockets = this.ctx.getWebSockets("vault");
+      const active = this.activeVaultSocket();
+      const meta = this.readSocketAttachment(active);
       const payload: VaultRelayStatus = {
         connected: sockets.length > 0,
         vault_sockets: sockets.length,
         sse_clients: this.sseControllers.size,
         service: "VaultRelayDO",
+        app_version: meta.appVersion,
+        supports_remote_update: meta.supportsRemoteUpdate,
       };
       return Response.json(payload);
     }
@@ -107,9 +145,40 @@ export class VaultRelayDO extends DurableObject<Env> {
           // Ignore close errors.
         }
       }
+      const appVersion =
+        request.headers.get("x-hearth-vault-version")?.trim().slice(0, 32) || null;
+      const capabilitiesRaw = request.headers.get("x-hearth-vault-capabilities") || "";
+      const capabilities = new Set(
+        capabilitiesRaw
+          .split(",")
+          .map((s) => s.trim().toLowerCase())
+          .filter(Boolean),
+      );
+      const attachment: VaultSocketAttachment = {
+        appVersion,
+        supportsRemoteUpdate: capabilities.has("remote_update"),
+      };
+
       const pair = new WebSocketPair();
       const [client, server] = [pair[0], pair[1]];
       this.ctx.acceptWebSocket(server, ["vault"]);
+      try {
+        (server as WebSocket & { serializeAttachment?: (v: unknown) => void }).serializeAttachment?.(
+          attachment,
+        );
+      } catch {
+        // Ignore if runtime does not support attachments.
+      }
+      this.broadcastSse({
+        type: "sse_event",
+        event: "relay_status",
+        data: {
+          connected: true,
+          app_version: attachment.appVersion,
+          supports_remote_update: attachment.supportsRemoteUpdate,
+        },
+        timestamp: new Date().toISOString(),
+      });
       return new Response(null, { status: 101, webSocket: client });
     }
 
@@ -144,6 +213,10 @@ export class VaultRelayDO extends DurableObject<Env> {
 
     if (url.pathname === "/proxy") {
       return this.handleProxy(request);
+    }
+
+    if (url.pathname === "/command") {
+      return this.handleCommand(request);
     }
 
     return Response.json({ error: "unknown relay endpoint" }, { status: 404 });
@@ -231,11 +304,68 @@ export class VaultRelayDO extends DurableObject<Env> {
     }
   }
 
+  private async handleCommand(request: Request): Promise<Response> {
+    const vaultWs = this.activeVaultSocket();
+    if (!vaultWs) {
+      return Response.json(
+        {
+          error: "Your Privacy Vault is currently offline.",
+          code: "vault_offline",
+        },
+        { status: 503 },
+      );
+    }
+
+    let body: { command?: unknown };
+    try {
+      body = (await request.json()) as { command?: unknown };
+    } catch {
+      return Response.json({ error: "invalid JSON body" }, { status: 400 });
+    }
+
+    if (body.command !== "trigger_update") {
+      return Response.json({ error: "unsupported vault command" }, { status: 400 });
+    }
+
+    const requestId = `cmd-${randomHex(12)}`;
+    const frame: TunnelVaultCommandFrame = {
+      type: "vault_command",
+      request_id: requestId,
+      command: "trigger_update",
+    };
+
+    const responsePromise = new Promise<TunnelVaultCommandResponseFrame>((resolve, reject) => {
+      const timer = setTimeout(() => {
+        this.pendingCommands.delete(requestId);
+        reject(new Error("Privacy Vault timed out responding to command"));
+      }, PROXY_TIMEOUT_MS);
+      this.pendingCommands.set(requestId, { resolve, reject, timer });
+    });
+
+    try {
+      vaultWs.send(JSON.stringify(frame));
+      const respFrame = await responsePromise;
+      return Response.json(respFrame, { status: respFrame.ok ? 200 : 409 });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "vault command failed";
+      const isTimeout = msg.includes("timed out");
+      return Response.json(
+        { error: msg, code: isTimeout ? "vault_timeout" : "vault_offline" },
+        { status: isTimeout ? 504 : 503 },
+      );
+    }
+  }
+
   private failAllPending(reason: string): void {
     for (const [id, entry] of this.pending.entries()) {
       clearTimeout(entry.timer);
       entry.reject(new Error(reason));
       this.pending.delete(id);
+    }
+    for (const [id, entry] of this.pendingCommands.entries()) {
+      clearTimeout(entry.timer);
+      entry.reject(new Error(reason));
+      this.pendingCommands.delete(id);
     }
   }
 
@@ -265,6 +395,13 @@ export class VaultRelayDO extends DurableObject<Env> {
       if (entry) {
         clearTimeout(entry.timer);
         this.pending.delete(parsed.request_id);
+        entry.resolve(parsed);
+      }
+    } else if (parsed.type === "vault_command_response") {
+      const entry = this.pendingCommands.get(parsed.request_id);
+      if (entry) {
+        clearTimeout(entry.timer);
+        this.pendingCommands.delete(parsed.request_id);
         entry.resolve(parsed);
       }
     } else if (parsed.type === "sse_event") {

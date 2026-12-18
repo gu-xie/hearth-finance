@@ -142,7 +142,7 @@ export interface ControlPlaneStore {
     | { status: "claimed"; vault: VaultRecord }
   >;
   findActiveVaultByTokenHash(tokenHash: string): Promise<VaultAuthContext | null>;
-  touchVaultLastSeen(vaultId: string): Promise<void>;
+  touchVaultLastSeen(vaultId: string, appVersion?: string): Promise<void>;
   listHouseholdVaults(householdId: string): Promise<VaultRecord[]>;
   findPrimaryVault(householdId: string): Promise<VaultRecord | null>;
   revokeVault(householdId: string, vaultId: string): Promise<boolean>;
@@ -1015,8 +1015,16 @@ export class PostgresControlPlaneStore implements ControlPlaneStore {
     };
   }
 
-  async touchVaultLastSeen(vaultId: string): Promise<void> {
-    await this.db.query(`UPDATE vaults SET last_seen_at = NOW() WHERE id = $1`, [vaultId]);
+  async touchVaultLastSeen(vaultId: string, appVersion?: string): Promise<void> {
+    const cleaned = appVersion?.trim().slice(0, 32);
+    if (cleaned) {
+      await this.db.query(
+        `UPDATE vaults SET last_seen_at = NOW(), app_version = $2 WHERE id = $1`,
+        [vaultId, cleaned],
+      );
+    } else {
+      await this.db.query(`UPDATE vaults SET last_seen_at = NOW() WHERE id = $1`, [vaultId]);
+    }
   }
 
   async listHouseholdVaults(householdId: string): Promise<VaultRecord[]> {
@@ -1705,9 +1713,15 @@ export class InMemoryControlPlaneStore implements ControlPlaneStore {
     return null;
   }
 
-  async touchVaultLastSeen(vaultId: string): Promise<void> {
+  async touchVaultLastSeen(vaultId: string, appVersion?: string): Promise<void> {
     const v = this.vaults.get(vaultId);
-    if (v) v.last_seen_at = new Date().toISOString();
+    if (v) {
+      v.last_seen_at = new Date().toISOString();
+      const cleaned = appVersion?.trim().slice(0, 32);
+      if (cleaned) {
+        v.app_version = cleaned;
+      }
+    }
   }
 
   async listHouseholdVaults(householdId: string): Promise<VaultRecord[]> {

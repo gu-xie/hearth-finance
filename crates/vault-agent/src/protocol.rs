@@ -43,6 +43,30 @@ pub struct TunnelSseEventFrame {
     pub timestamp: String,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct TunnelVaultCommandFrame {
+    #[serde(rename = "type")]
+    pub kind: String,
+    pub request_id: String,
+    pub command: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct TunnelVaultCommandResponseFrame {
+    #[serde(rename = "type")]
+    pub kind: String,
+    pub request_id: String,
+    pub ok: bool,
+    pub status: String,
+    pub current_version: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub target_version: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PairInitResponse {
     pub code: String,

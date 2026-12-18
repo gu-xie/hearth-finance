@@ -86,6 +86,9 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
     setCommandPaletteOpen,
     shortcutsOpen,
     setShortcutsOpen,
+    vaultOverview,
+    vaultUpdateProgress,
+    triggerVaultUpdate,
   } = useApp();
 
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
@@ -95,6 +98,23 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
   const [syncing, setSyncing] = useState(false);
   const [flaking, setFlaking] = useState(false);
   const [askHearthOpen, setAskHearthOpen] = useState(false);
+  const [dismissedVaultVersion, setDismissedVaultVersion] = useState<string | null>(null);
+
+  const primaryVault = useMemo(
+    () => vaultOverview?.vaults.find((v) => v.is_primary && !v.revoked_at) ?? null,
+    [vaultOverview],
+  );
+  const latestVaultRelease = vaultOverview?.latest_release ?? null;
+  const showOutdatedVaultBanner =
+    edition === "saas" &&
+    !demoMode &&
+    route !== "vault" &&
+    route !== "settings" &&
+    Boolean(primaryVault?.is_outdated) &&
+    Boolean(latestVaultRelease) &&
+    dismissedVaultVersion !== latestVaultRelease?.version;
+  const isUpdatingVault =
+    vaultUpdateProgress.phase === "requesting" || vaultUpdateProgress.phase === "updating";
 
   const cmdItemRefs = useRef<Map<number, HTMLButtonElement>>(new Map());
   const visibleNavItems = useMemo(() => {
@@ -584,6 +604,71 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
           </header>
 
           <main key={route} className={`page-scroll ${meta.flush ? "flush" : ""}`}>
+            {showOutdatedVaultBanner && primaryVault && latestVaultRelease && (
+              <div
+                className="card"
+                role="status"
+                data-testid="vault-outdated-banner"
+                style={{
+                  margin: meta.flush ? "12px 16px 0" : "0 0 14px",
+                  padding: "10px 14px",
+                  borderColor: "var(--amber)",
+                  display: "flex",
+                  justifyContent: "space-between",
+                  alignItems: "center",
+                  flexWrap: "wrap",
+                  gap: 10,
+                }}
+              >
+                <div style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 13 }}>
+                  <Icon name="alert" size={14} />
+                  <span>
+                    {isUpdatingVault ? (
+                      <>
+                        Updating Privacy Vault <strong>{primaryVault.device_name}</strong> to{" "}
+                        <strong>v{latestVaultRelease.version}</strong>…
+                      </>
+                    ) : (
+                      <>
+                        Privacy Vault <strong>{primaryVault.device_name}</strong> is outdated (
+                        <span className="mono">v{primaryVault.app_version}</span> →{" "}
+                        <span className="mono">v{latestVaultRelease.version}</span>).
+                      </>
+                    )}
+                  </span>
+                </div>
+                <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+                  {currentUser?.role === "admin" &&
+                    vaultOverview?.connected &&
+                    primaryVault.supports_remote_update && (
+                      <button
+                        type="button"
+                        className="btn btn-sm btn-primary"
+                        disabled={isUpdatingVault}
+                        onClick={() => void triggerVaultUpdate(primaryVault.id)}
+                      >
+                        {isUpdatingVault ? "Updating…" : "Update Vault Now"}
+                      </button>
+                    )}
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    onClick={() => setRoute("vault")}
+                  >
+                    Vault Settings
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-icon btn-ghost"
+                    aria-label="Dismiss vault update notice"
+                    onClick={() => setDismissedVaultVersion(latestVaultRelease.version)}
+                  >
+                    <Icon name="x" size={13} />
+                  </button>
+                </div>
+              </div>
+            )}
+
             {edition === "saas" && entitlement && !entitlement.is_writable && (
               <div
                 className="card"

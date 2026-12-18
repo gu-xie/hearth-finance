@@ -112,4 +112,24 @@ mod tests {
         assert!(decoded.contains("Checking"));
         assert!(decoded.contains("Mercury"));
     }
+
+    #[tokio::test]
+    async fn remote_command_handler_reports_current_version_and_rejects_unknown_command() {
+        let (events_tx, _rx) = tokio::sync::broadcast::channel(8);
+        let handler = super::tunnel::build_remote_command_handler(events_tx, None, None);
+
+        let resp = handler(super::protocol::TunnelVaultCommandFrame {
+            kind: "vault_command".to_string(),
+            request_id: "cmd-1".to_string(),
+            command: "unknown_op".to_string(),
+        })
+        .await;
+
+        assert_eq!(resp.kind, "vault_command_response");
+        assert_eq!(resp.request_id, "cmd-1");
+        assert!(!resp.ok);
+        assert_eq!(resp.status, "unknown_command");
+        assert_eq!(resp.current_version, super::update::current_version());
+        assert!(resp.error.unwrap().contains("Unknown vault command"));
+    }
 }

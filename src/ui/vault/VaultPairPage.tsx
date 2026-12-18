@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { api, ApiError } from "../../contracts/api";
-import type { CloudVaultInfo } from "../../contracts/types";
+import type { CloudVaultInfo, LatestVaultRelease } from "../../contracts/types";
 import { useApp } from "../../state/AppContext";
 import { clearPendingPairCode, readPendingPairCode } from "../../utils/pairing";
 import { Icon } from "../shared/Icon";
@@ -23,18 +23,26 @@ export const VaultPage: React.FC = () => {
     vaultConnectionPhase,
     connectingVaultName,
     beginVaultConnectionWatch,
+    vaultOverview,
+    vaultUpdateProgress,
+    triggerVaultUpdate,
   } = useApp();
   const isAdmin = currentUser?.role === "admin";
 
   const initialCodeRef = useRef<string>(readPendingPairCode());
+  const autoPairedCodeRef = useRef<string | null>(null);
   const [platform, setPlatform] = useState<VaultPlatform>(() => detectPlatform());
   const [code, setCode] = useState(() => initialCodeRef.current);
   const [deviceName, setDeviceName] = useState("");
   const [pairing, setPairing] = useState(false);
+  const [autoPairing, setAutoPairing] = useState(false);
   const [pairError, setPairError] = useState<string | null>(null);
-  const [vaults, setVaults] = useState<CloudVaultInfo[]>([]);
-  const [connected, setConnected] = useState(false);
-  const [loading, setLoading] = useState(true);
+  const [vaults, setVaults] = useState<CloudVaultInfo[]>(() => vaultOverview?.vaults ?? []);
+  const [connected, setConnected] = useState<boolean>(() => vaultOverview?.connected ?? false);
+  const [latestRelease, setLatestRelease] = useState<LatestVaultRelease | null>(
+    () => vaultOverview?.latest_release ?? null,
+  );
+  const [loading, setLoading] = useState(!vaultOverview);
   const [checking, setChecking] = useState(false);
   const [copiedCmd, setCopiedCmd] = useState<string | null>(null);
 
@@ -43,8 +51,9 @@ export const VaultPage: React.FC = () => {
       if (!silent) setLoading(true);
       try {
         const res = await api.getVaults();
-        setVaults(res.vaults);
-        setConnected(res.connected);
+        setVaults(Array.isArray(res?.vaults) ? res.vaults : []);
+        setConnected(Boolean(res?.connected));
+        setLatestRelease(res?.latest_release ?? null);
       } catch (err) {
         if (!silent) {
           pushToast(err instanceof Error ? err.message : "Failed to load vaults");
@@ -55,6 +64,15 @@ export const VaultPage: React.FC = () => {
     },
     [pushToast],
   );
+
+  // Keep local state in sync when background monitoring or remote update polling refreshes vaultOverview.
+  useEffect(() => {
+    if (!vaultOverview) return;
+    setVaults(vaultOverview.vaults);
+    setConnected(vaultOverview.connected);
+    setLatestRelease(vaultOverview.latest_release ?? null);
+    setLoading(false);
+  }, [vaultOverview]);
 
   useEffect(() => {
     void loadVaults(false);
@@ -69,6 +87,10 @@ export const VaultPage: React.FC = () => {
 
   const activePrimary = vaults.find((v) => v.is_primary && !v.revoked_at);
   const isConnecting = vaultConnectionPhase === "connecting" && !connected;
+  const isUpdatingVault =
+    vaultUpdateProgress.phase === "requesting" || vaultUpdateProgress.phase === "updating";
+  const isOutdated = Boolean(activePrimary?.is_outdated);
+  const isUpToDate = activePrimary?.update_status === "up_to_date";
 
   const handleCheckConnection = async () => {
     setChecking(true);
@@ -92,35 +114,54 @@ export const VaultPage: React.FC = () => {
     }
   };
 
+  const confirmPairCode = useCallback(
+    async (rawCode: string, optionalDeviceName?: string, isAuto = false) => {
+      const trimmedCode = rawCode.trim();
+      setPairError(null);
+      if (!trimmedCode) {
+        setPairError("Enter the XXXX-XXXX pairing code displayed by hearth-vault.");
+        return;
+      }
+      setPairing(true);
+      if (isAuto) setAutoPairing(true);
+      try {
+        const res = await api.confirmVaultPair({
+          code: trimmedCode,
+          device_name: optionalDeviceName?.trim() || undefined,
+        });
+        clearPendingPairCode();
+        initialCodeRef.current = "";
+        if (typeof window !== "undefined" && window.location.hash.includes("code=")) {
+          window.location.hash = "#/vault";
+        }
+        setCode("");
+        setDeviceName("");
+        await loadVaults(true);
+        // Hand off to AppContext's global background poller so connecting finishes
+        // even if the user clicks out to Dashboard or another view.
+        beginVaultConnectionWatch(res.vault.device_name);
+      } catch (err) {
+        setPairError(err instanceof ApiError ? err.message : "Could not confirm pairing code.");
+      } finally {
+        setPairing(false);
+        if (isAuto) setAutoPairing(false);
+      }
+    },
+    [beginVaultConnectionWatch, loadVaults],
+  );
+
+  // Streamlined one-click pairing: when launched from Hearth Vault with a code in the URL,
+  // automatically confirm and establish the connection without requiring an extra click.
+  useEffect(() => {
+    const incoming = initialCodeRef.current;
+    if (!isAdmin || !incoming || autoPairedCodeRef.current === incoming) return;
+    autoPairedCodeRef.current = incoming;
+    void confirmPairCode(incoming, undefined, true);
+  }, [isAdmin, confirmPairCode]);
+
   const handleConfirm = async (e: React.FormEvent) => {
     e.preventDefault();
-    setPairError(null);
-    if (!code.trim()) {
-      setPairError("Enter the XXXX-XXXX pairing code displayed by hearth-vault.");
-      return;
-    }
-    setPairing(true);
-    try {
-      const res = await api.confirmVaultPair({
-        code: code.trim(),
-        device_name: deviceName.trim() || undefined,
-      });
-      clearPendingPairCode();
-      initialCodeRef.current = "";
-      if (typeof window !== "undefined" && window.location.hash.includes("code=")) {
-        window.location.hash = "#/vault";
-      }
-      setCode("");
-      setDeviceName("");
-      await loadVaults(true);
-      // Hand off to AppContext's global background poller so connecting finishes
-      // even if the user clicks out to Dashboard or another view.
-      beginVaultConnectionWatch(res.vault.device_name);
-    } catch (err) {
-      setPairError(err instanceof ApiError ? err.message : "Could not confirm pairing code.");
-    } finally {
-      setPairing(false);
-    }
+    await confirmPairCode(code, deviceName, false);
   };
 
   const handleRevoke = async (vaultId: string) => {
@@ -292,20 +333,62 @@ export const VaultPage: React.FC = () => {
 
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
-      {/* Instant Pairing Confirmation Card when launched directly from Hearth Vault */}
+      {/* Instant Pairing Card when launched directly from Hearth Vault */}
       {isAdmin && hasIncomingCode && (
         <div className="card onboarding-hero" data-testid="instant-pair-card">
-          <span className="badge badge-local" style={{ marginBottom: 8 }}>
-            <Icon name="shield" size={11} /> Pairing code detected
-          </span>
-          <h2 className="card-title" style={{ fontSize: 18, marginTop: 4, marginBottom: 6 }}>
-            Confirm pairing for your computer
-          </h2>
-          <p style={{ margin: "0 0 14px", fontSize: 13, color: "var(--text-secondary)", lineHeight: 1.55 }}>
-            Hearth Vault opened this page with your one-time code pre-filled. Confirm below to link
-            your local encrypted vault — we’ll finish establishing the connection in the background.
-          </p>
-          {pairForm}
+          {autoPairing ? (
+            <>
+              <span className="badge badge-local" style={{ marginBottom: 8 }}>
+                <Icon name="shield" size={11} /> Pairing automatically
+              </span>
+              <div
+                style={{
+                  display: "flex",
+                  alignItems: "center",
+                  gap: 10,
+                  marginTop: 4,
+                  marginBottom: 6,
+                }}
+              >
+                <span className="vault-pulse-dot" aria-hidden="true" />
+                <h2 className="card-title" style={{ fontSize: 18, margin: 0 }}>
+                  Linking your Privacy Vault…
+                </h2>
+              </div>
+              <p
+                style={{
+                  margin: 0,
+                  fontSize: 13,
+                  color: "var(--text-secondary)",
+                  lineHeight: 1.55,
+                }}
+              >
+                Confirming pairing code <span className="mono">{code}</span> and establishing your
+                encrypted tunnel automatically.
+              </p>
+            </>
+          ) : (
+            <>
+              <span className="badge badge-local" style={{ marginBottom: 8 }}>
+                <Icon name="shield" size={11} /> Pairing code detected
+              </span>
+              <h2 className="card-title" style={{ fontSize: 18, marginTop: 4, marginBottom: 6 }}>
+                Confirm pairing for your computer
+              </h2>
+              <p
+                style={{
+                  margin: "0 0 14px",
+                  fontSize: 13,
+                  color: "var(--text-secondary)",
+                  lineHeight: 1.55,
+                }}
+              >
+                Automatic pairing could not complete — retry below or enter a fresh code from Hearth
+                Vault.
+              </p>
+              {pairForm}
+            </>
+          )}
         </div>
       )}
 
@@ -360,10 +443,34 @@ export const VaultPage: React.FC = () => {
               }}
             >
               <div>
-                <div style={{ fontWeight: 600, fontSize: 15 }}>{activePrimary.device_name}</div>
+                <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+                  <span style={{ fontWeight: 600, fontSize: 15 }}>{activePrimary.device_name}</span>
+                  {isOutdated && latestRelease && (
+                    <span
+                      className="badge"
+                      data-testid="vault-outdated-badge"
+                      style={{
+                        borderColor: "var(--amber)",
+                        color: "var(--amber)",
+                        background: "color-mix(in srgb, var(--amber) 12%, transparent)",
+                      }}
+                    >
+                      <Icon name="alert" size={11} />
+                      Update available · v{latestRelease.version}
+                    </span>
+                  )}
+                  {isUpToDate && (
+                    <span className="badge badge-local" data-testid="vault-uptodate-badge">
+                      Up to date
+                    </span>
+                  )}
+                </div>
                 <div style={{ fontSize: 12, color: "var(--text-muted)", marginTop: 2 }}>
                   OS: {activePrimary.os}
                   {activePrimary.app_version ? ` · v${activePrimary.app_version}` : ""}
+                  {latestRelease && !isOutdated && !isUpToDate
+                    ? ` · Latest v${latestRelease.version}`
+                    : ""}
                   {activePrimary.last_seen_at
                     ? ` · Last seen ${new Date(activePrimary.last_seen_at).toLocaleString()}`
                     : ""}
@@ -390,6 +497,145 @@ export const VaultPage: React.FC = () => {
                 )}
               </div>
             </div>
+
+            {(isOutdated || isUpdatingVault || vaultUpdateProgress.phase === "error") && (
+              <div
+                className="vault-connecting-box"
+                role="status"
+                data-testid="vault-update-box"
+                style={{
+                  borderColor:
+                    vaultUpdateProgress.phase === "error"
+                      ? "var(--red, #e5484d)"
+                      : "var(--amber)",
+                }}
+              >
+                {isUpdatingVault ? (
+                  <>
+                    <div
+                      style={{
+                        display: "flex",
+                        alignItems: "center",
+                        gap: 10,
+                        fontWeight: 600,
+                        fontSize: 13,
+                      }}
+                    >
+                      <span className="vault-pulse-dot" aria-hidden="true" />
+                      <span>
+                        Updating {activePrimary.device_name}
+                        {vaultUpdateProgress.targetVersion
+                          ? ` to v${vaultUpdateProgress.targetVersion}`
+                          : ""}
+                        …
+                      </span>
+                    </div>
+                    <p
+                      style={{
+                        margin: "6px 0 0",
+                        fontSize: 12.5,
+                        color: "var(--text-secondary)",
+                        lineHeight: 1.55,
+                      }}
+                    >
+                      {vaultUpdateProgress.message ||
+                        "Downloading signed release, verifying signature, and restarting Hearth Vault. It will reconnect automatically."}
+                    </p>
+                  </>
+                ) : (
+                  <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+                    <div
+                      style={{
+                        display: "flex",
+                        justifyContent: "space-between",
+                        alignItems: "flex-start",
+                        flexWrap: "wrap",
+                        gap: 10,
+                      }}
+                    >
+                      <div>
+                        <div style={{ fontWeight: 600, fontSize: 13 }}>
+                          {latestRelease
+                            ? `Hearth Vault v${latestRelease.version} is available`
+                            : "A newer Hearth Vault version is available"}
+                        </div>
+                        <p
+                          style={{
+                            margin: "4px 0 0",
+                            fontSize: 12.5,
+                            color: "var(--text-secondary)",
+                            lineHeight: 1.5,
+                          }}
+                        >
+                          Currently running{" "}
+                          <strong>
+                            {activePrimary.app_version
+                              ? `v${activePrimary.app_version}`
+                              : "an older version"}
+                          </strong>
+                          .
+                          {!connected
+                            ? " Bring your vault online to update it remotely, or download the latest release."
+                            : !activePrimary.supports_remote_update
+                              ? " This vault version doesn't support remote updates yet — update once from the Hearth Vault menu bar or download the latest release."
+                              : !isAdmin
+                                ? " Ask your household admin to trigger a remote update."
+                                : " Trigger a signed, verified update remotely — your vault will restart and reconnect automatically."}
+                        </p>
+                      </div>
+                      <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+                        {isAdmin && connected && activePrimary.supports_remote_update && (
+                          <button
+                            type="button"
+                            className="btn btn-sm btn-primary"
+                            data-testid="remote-update-vault-btn"
+                            onClick={() => void triggerVaultUpdate(activePrimary.id)}
+                          >
+                            <Icon name="refresh" size={12} />
+                            Update Vault Now
+                          </button>
+                        )}
+                        <a
+                          className="btn btn-sm"
+                          href={latestRelease?.url || RELEASES_URL}
+                          target="_blank"
+                          rel="noreferrer"
+                        >
+                          {latestRelease ? `Download v${latestRelease.version}` : "Download Latest"}
+                          <Icon name="arrow-up-right" size={12} />
+                        </a>
+                      </div>
+                    </div>
+
+                    {vaultUpdateProgress.phase === "error" && vaultUpdateProgress.error && (
+                      <div className="auth-alert" role="alert" style={{ margin: 0 }}>
+                        {vaultUpdateProgress.error}
+                      </div>
+                    )}
+
+                    {latestRelease?.notes && (
+                      <details style={{ fontSize: 12, color: "var(--text-secondary)" }}>
+                        <summary style={{ cursor: "pointer", fontWeight: 500 }}>
+                          Release notes for {latestRelease.tag}
+                        </summary>
+                        <pre
+                          style={{
+                            margin: "8px 0 0",
+                            whiteSpace: "pre-wrap",
+                            fontFamily: "inherit",
+                            fontSize: 12,
+                            lineHeight: 1.5,
+                            color: "var(--text-muted)",
+                          }}
+                        >
+                          {latestRelease.notes}
+                        </pre>
+                      </details>
+                    )}
+                  </div>
+                )}
+              </div>
+            )}
 
             {isConnecting ? (
               <div className="vault-connecting-box" role="status" data-testid="vault-connecting-box">
