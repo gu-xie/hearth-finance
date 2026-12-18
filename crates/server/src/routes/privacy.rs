@@ -18,6 +18,7 @@ use axum::{Json, Router};
 use futures_util::stream::{self, Stream};
 use hearth_core::privacy::{NetworkLogFilter, NetworkLogger};
 use hearth_core::types::{NetworkLogEntry, NetworkPurpose, PrivacyScope};
+use hearth_core::vault::SecretStore;
 use serde::{Deserialize, Serialize};
 use std::convert::Infallible;
 use std::time::Duration;
@@ -75,6 +76,9 @@ async fn set_local_only_mode(
             .write()
             .map_err(|_| ApiError::internal("config lock poisoned"))?;
         cfg.privacy.local_only_mode = req.local_only_mode;
+        if let Ok(serialized) = serde_json::to_string(&cfg.privacy) {
+            state.vault.set("privacy.settings", &serialized)?;
+        }
     }
     state.rebuild_ai_providers()?;
     state.emit_event(

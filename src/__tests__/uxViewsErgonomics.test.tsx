@@ -349,8 +349,9 @@ describe("Issue #25 UX Polish: Triage, Spend Pulse, Rules, Recurring, Reports, I
     // Picking Jev prefills the official TypeSafe System One endpoint and updates live privacy scope
     fireEvent.click(screen.getByRole("button", { name: "Jev" }));
     expect(
-      screen.getAllByText(/Sends summary to api\.typesafe\.ai/i).length,
+      screen.getAllByText(/Sends externally/i).length,
     ).toBeGreaterThanOrEqual(1);
+    expect(screen.getAllByTitle(/api\.typesafe\.ai/i).length).toBeGreaterThanOrEqual(1);
     const epInput = screen.getByDisplayValue("https://api.typesafe.ai/v1/systemone");
     expect(epInput).toBeInTheDocument();
 
@@ -362,7 +363,10 @@ describe("Issue #25 UX Polish: Triage, Spend Pulse, Rules, Recurring, Reports, I
     // Picking Gemini Decision 2 updates live privacy scope and SaaS vault trust copy
     fireEvent.click(screen.getByRole("button", { name: "Gemini Decision 2" }));
     expect(
-      screen.getAllByText(/Sends summary to generativelanguage\.googleapis\.com/i).length,
+      screen.getAllByText(/Sends externally/i).length,
+    ).toBeGreaterThanOrEqual(1);
+    expect(
+      screen.getAllByTitle(/generativelanguage\.googleapis\.com/i).length,
     ).toBeGreaterThanOrEqual(1);
     expect(screen.getByText(/Keys stay in Privacy Vault/i)).toBeInTheDocument();
 

@@ -81,6 +81,11 @@ enum GuiEvent {
     RemoteUpdateStarted(String),
     UpdateFinished(Result<bool, String>),
     LatencyMeasured(Result<u64, String>),
+    LocalNetworkChecked {
+        status: String,
+        detail: String,
+        silent: bool,
+    },
     ResetFinished {
         ok: bool,
         full: bool,
@@ -134,6 +139,8 @@ struct UiSnapshot {
     latency_ms: Option<u64>,
     launch_at_login: bool,
     auto_update: bool,
+    local_network_status: String,
+    local_network_detail: Option<String>,
     storage: StorageSummary,
     pairing: PairingSnapshot,
     update: UpdateSnapshot,
@@ -196,6 +203,8 @@ struct AppController {
     connected_since_epoch: Option<i64>,
     latency_ms: Option<u64>,
     auto_update: bool,
+    local_network_status: String,
+    local_network_detail: Option<String>,
     storage_summary: StorageSummary,
     pairing: PairingSnapshot,
     update: UpdateSnapshot,
@@ -274,6 +283,8 @@ impl AppController {
             latency_ms: self.latency_ms,
             launch_at_login: is_launch_at_login_enabled(),
             auto_update: self.auto_update,
+            local_network_status: self.local_network_status.clone(),
+            local_network_detail: self.local_network_detail.clone(),
             storage: self.storage_summary.clone(),
             pairing: self.pairing.clone(),
             update: self.update.clone(),
@@ -488,24 +499,110 @@ fn open_folder(path: &Path) {
     }
 }
 
-/// Triggers the native macOS Local Network privacy permission prompt and registers
-/// `Hearth Vault` under System Settings -> Privacy & Security -> Local Network by
-/// sending a minimal mDNS multicast query (`224.0.0.251:5353`).
-fn request_local_network_permission() {
-    #[cfg(target_os = "macos")]
-    {
-        if let Ok(sock) = std::net::UdpSocket::bind("0.0.0.0:0") {
-            let _ = sock.set_nonblocking(true);
-            // Minimal DNS-SD PTR query for `_services._dns-sd._udp.local.`
-            const MDNS_QUERY: &[u8] = &[
-                0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x09,
-                b'_', b's', b'e', b'r', b'v', b'i', b'c', b'e', b's', 0x07, b'_', b'd', b'n', b's',
-                b'-', b's', b'd', 0x04, b'_', b'u', b'd', b'p', 0x05, b'l', b'o', b'c', b'a', b'l',
-                0x00, 0x00, 0x0c, 0x00, 0x01,
-            ];
-            let _ = sock.send_to(MDNS_QUERY, "224.0.0.251:5353");
+/// Discovers the default LAN gateway IP on macOS via `/sbin/route -n get default`.
+#[cfg(target_os = "macos")]
+fn default_lan_gateway() -> Option<std::net::IpAddr> {
+    let out = Command::new("/sbin/route")
+        .args(["-n", "get", "default"])
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let text = String::from_utf8_lossy(&out.stdout);
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if let Some(rest) = trimmed.strip_prefix("gateway:") {
+            if let Ok(ip) = rest.trim().parse::<std::net::IpAddr>() {
+                if !ip.is_loopback() {
+                    return Some(ip);
+                }
+            }
         }
     }
+    None
+}
+
+/// Triggers the native macOS Local Network privacy prompt via a real unicast TCP
+/// connection to the local LAN gateway (plus an mDNS query) and verifies whether
+/// macOS allowed or blocked the local network packet.
+fn spawn_local_network_probe(rt: &Arc<Runtime>, proxy: EventLoopProxy<GuiEvent>, silent: bool) {
+    rt.spawn(async move {
+        #[cfg(target_os = "macos")]
+        let (status, detail) = tokio::task::spawn_blocking(|| {
+            if let Ok(sock) = std::net::UdpSocket::bind("0.0.0.0:0") {
+                let _ = sock.set_nonblocking(true);
+                const MDNS_QUERY: &[u8] = &[
+                    0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x09,
+                    b'_', b's', b'e', b'r', b'v', b'i', b'c', b'e', b's', 0x07, b'_', b'd', b'n',
+                    b's', b'-', b's', b'd', 0x04, b'_', b'u', b'd', b'p', 0x05, b'l', b'o', b'c',
+                    b'a', b'l', 0x00, 0x00, 0x0c, 0x00, 0x01,
+                ];
+                let _ = sock.send_to(MDNS_QUERY, "224.0.0.251:5353");
+            }
+
+            let Some(gateway) = default_lan_gateway() else {
+                return (
+                    "unknown".to_string(),
+                    "No default local gateway found — connect to Wi-Fi or Ethernet and try again."
+                        .to_string(),
+                );
+            };
+
+            let mut saw_denied = false;
+            for port in [53u16, 80, 443] {
+                let addr = std::net::SocketAddr::new(gateway, port);
+                match std::net::TcpStream::connect_timeout(&addr, Duration::from_millis(1200)) {
+                    Ok(_) => {
+                        return (
+                            "allowed".to_string(),
+                            format!("Verified — reached local gateway {gateway}:{port}"),
+                        );
+                    }
+                    Err(err) if err.kind() == std::io::ErrorKind::ConnectionRefused => {
+                        return (
+                            "allowed".to_string(),
+                            format!("Verified — local gateway {gateway} responded"),
+                        );
+                    }
+                    Err(err) => {
+                        // macOS Local Network privacy blocks with EHOSTUNREACH (65), ENETDOWN (50), or EPERM (1).
+                        if matches!(err.raw_os_error(), Some(1 | 50 | 65)) {
+                            saw_denied = true;
+                        }
+                    }
+                }
+            }
+
+            if saw_denied {
+                (
+                    "denied".to_string(),
+                    format!(
+                        "Blocked by macOS reaching {gateway} — enable Hearth Vault in System Settings → Privacy & Security → Local Network, then re-check."
+                    ),
+                )
+            } else {
+                (
+                    "unknown".to_string(),
+                    format!("Local gateway {gateway} did not respond on ports 53/80/443."),
+                )
+            }
+        })
+        .await
+        .unwrap_or_else(|_| ("unknown".to_string(), "Local network probe failed.".to_string()));
+
+        #[cfg(not(target_os = "macos"))]
+        let (status, detail) = (
+            "allowed".to_string(),
+            "Local network access is available.".to_string(),
+        );
+
+        let _ = proxy.send_event(GuiEvent::LocalNetworkChecked {
+            status,
+            detail,
+            silent,
+        });
+    });
 }
 
 fn open_local_network_settings() {
@@ -906,6 +1003,12 @@ pub fn run_gui(paths: VaultPaths, server_override: Option<String>) -> Result<()>
         connected_since_epoch: None,
         latency_ms: None,
         auto_update: false,
+        local_network_status: if cfg!(target_os = "macos") {
+            "checking".to_string()
+        } else {
+            "allowed".to_string()
+        },
+        local_network_detail: None,
         storage_summary: StorageSummary {
             root: String::new(),
             db_exists: false,
@@ -1033,6 +1136,8 @@ pub fn run_gui(paths: VaultPaths, server_override: Option<String>) -> Result<()>
                 } else {
                     app.ensure_window(target, &proxy);
                 }
+                #[cfg(target_os = "macos")]
+                spawn_local_network_probe(&rt, proxy.clone(), true);
                 items.sync(&app, &tray_icon);
             }
             Event::Reopen { .. } => {
@@ -1092,6 +1197,36 @@ pub fn run_gui(paths: VaultPaths, server_override: Option<String>) -> Result<()>
                 }
                 app.tunnel_state = state;
                 items.sync(&app, &tray_icon);
+                app.push_state();
+            }
+            Event::UserEvent(GuiEvent::LocalNetworkChecked {
+                status,
+                detail,
+                silent,
+            }) => {
+                let level = match status.as_str() {
+                    "allowed" => "ok",
+                    "denied" => "warn",
+                    _ => "info",
+                };
+                app.local_network_status = status.clone();
+                app.local_network_detail = Some(detail.clone());
+                if !silent || status == "denied" {
+                    app.log("system", level, format!("Local Network: {detail}"));
+                }
+                if !silent {
+                    let toast = match status.as_str() {
+                        "allowed" => format!("Local Network access verified ({detail})"),
+                        "denied" => {
+                            "Local Network blocked — enable Hearth Vault in System Settings → Privacy & Security → Local Network".to_string()
+                        }
+                        _ => detail,
+                    };
+                    app.push_event(&serde_json::json!({
+                        "type": "toast",
+                        "message": toast,
+                    }));
+                }
                 app.push_state();
             }
             Event::UserEvent(GuiEvent::LatencyMeasured(res)) => {
@@ -1476,17 +1611,11 @@ pub fn run_gui(paths: VaultPaths, server_override: Option<String>) -> Result<()>
                         open_folder(&app.paths.root);
                     }
                     "request_local_network" => {
-                        request_local_network_permission();
-                        app.log(
-                            "system",
-                            "info",
-                            "Requested Local Network permission for LAN AI discovery",
-                        );
-                        app.push_event(&serde_json::json!({
-                            "type": "toast",
-                            "message": "Allow Hearth Vault in the macOS Local Network prompt (or System Settings)",
-                        }));
+                        app.local_network_status = "checking".to_string();
+                        app.local_network_detail =
+                            Some("Probing local gateway & requesting macOS permission…".to_string());
                         app.push_state();
+                        spawn_local_network_probe(&rt, proxy.clone(), false);
                     }
                     "open_local_network_settings" => {
                         open_local_network_settings();

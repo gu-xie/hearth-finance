@@ -183,9 +183,19 @@ impl Release {
         let previous = stage.path().join("previous");
         let result = replace(target, &candidate, &previous, || {
             if restart {
-                Command::new(&exe)
-                    .args(std::env::args_os().skip(1))
-                    .spawn()?;
+                if mac {
+                    let mut cmd = Command::new("/usr/bin/open");
+                    cmd.args(["-n", "-a"]).arg(target);
+                    let extra: Vec<_> = std::env::args_os().skip(1).collect();
+                    if !extra.is_empty() {
+                        cmd.arg("--args").args(extra);
+                    }
+                    cmd.spawn()?;
+                } else {
+                    Command::new(&exe)
+                        .args(std::env::args_os().skip(1))
+                        .spawn()?;
+                }
             }
             Ok(())
         });

@@ -499,10 +499,13 @@
               </div>
               <div id="obLanRow" style="display:flex;align-items:center;justify-content:space-between;gap:12px;">
                 <div>
-                  <div class="v-row-title">Local Network Access</div>
-                  <div class="v-row-sub">Allows scanning &amp; connecting to LAN AI servers (Ollama, llama.cpp, LM Studio).</div>
+                  <div style="display:flex;align-items:center;gap:6px;">
+                    <span class="v-row-title">Local Network Access</span>
+                    <span class="v-badge v-badge-neutral" id="obLanBadge">Not checked</span>
+                  </div>
+                  <div class="v-row-sub" id="obLanSub">Allows scanning &amp; connecting to LAN AI servers (Ollama, llama.cpp, LM Studio).</div>
                 </div>
-                <button class="v-btn v-btn-sm" type="button" onclick="send('request_local_network')">Request Access</button>
+                <button class="v-btn v-btn-sm" type="button" id="obLanBtn" onclick="send('request_local_network')">Request &amp; Verify</button>
               </div>
             </div>
             <details style="font-size:11.5px;color:var(--v-muted);border-top:1px solid var(--v-hairline);padding-top:8px;">
@@ -781,11 +784,14 @@
           </div>
           <div class="v-row" id="setLanRow">
             <div>
-              <div class="v-row-title">Local Network Access</div>
-              <div class="v-row-sub">Required on macOS to reach AI servers on your LAN.</div>
+              <div style="display:flex;align-items:center;gap:6px;">
+                <span class="v-row-title">Local Network Access</span>
+                <span class="v-badge v-badge-neutral" id="setLanBadge">Not checked</span>
+              </div>
+              <div class="v-row-sub" id="setLanSub">Required on macOS to reach AI servers on your LAN.</div>
             </div>
             <div style="display:flex;gap:6px;flex-wrap:wrap;">
-              <button class="v-btn v-btn-sm" type="button" onclick="send('request_local_network')">Request Access</button>
+              <button class="v-btn v-btn-sm" type="button" id="setLanBtn" onclick="send('request_local_network')">Request &amp; Verify</button>
               <button class="v-btn v-btn-sm" type="button" onclick="send('open_local_network_settings')">System Settings</button>
             </div>
           </div>
@@ -1306,6 +1312,25 @@
       : "Deletes the encrypted database, master key, Keychain entries, config, and LaunchAgent.";
     document.getElementById("obLanRow").classList.toggle("hidden", isWin);
     document.getElementById("setLanRow").classList.toggle("hidden", isWin);
+    const lanStatus = s.local_network_status || "unknown";
+    const [lanLabel, lanCls] =
+      lanStatus === "allowed" ? ["✓ Granted", "v-badge-green"] :
+      lanStatus === "denied" ? ["Blocked", "v-badge-amber"] :
+      lanStatus === "checking" ? ["Checking…", "v-badge-neutral"] :
+      ["Not checked", "v-badge-neutral"];
+    for (const id of ["obLanBadge", "setLanBadge"]) {
+      const el = document.getElementById(id);
+      if (el) { el.textContent = lanLabel; el.className = `v-badge ${lanCls}`; }
+    }
+    if (s.local_network_detail) {
+      document.getElementById("obLanSub").textContent = s.local_network_detail;
+      document.getElementById("setLanSub").textContent = s.local_network_detail;
+    }
+    const lanBtnText = lanStatus === "checking" ? "Checking…" : lanStatus === "allowed" ? "Re-check" : "Request & Verify";
+    for (const id of ["obLanBtn", "setLanBtn"]) {
+      const el = document.getElementById(id);
+      if (el) { el.textContent = lanBtnText; el.disabled = lanStatus === "checking"; }
+    }
 
     // Onboarding details
     document.getElementById("obDataDir").textContent = s.storage.root;
