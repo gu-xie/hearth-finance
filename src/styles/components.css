@@ -1575,6 +1575,28 @@ button.mobile-menu-btn,
   word-break: break-all;
 }
 
+.vault-connecting-box {
+  padding: 14px;
+  border-radius: var(--radius-md);
+  background: var(--bg-canvas);
+  border: 1px solid rgba(74, 222, 154, 0.35);
+}
+
+.vault-pulse-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--green);
+  display: inline-block;
+  flex-shrink: 0;
+  animation: vault-pulse 1.4s ease-in-out infinite;
+}
+
+@keyframes vault-pulse {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: 0.4; transform: scale(0.82); }
+}
+
 .vault-offline-box {
   padding: 14px;
   border-radius: var(--radius-md);

@@ -222,4 +222,131 @@ describe("SaaS Landing Page, Legal Pages & Vault Pairing", () => {
     fireEvent.click(screen.getByRole("button", { name: "Windows (x64)" }));
     expect(screen.getByText(/hearth-vault pair --server/)).toBeInTheDocument();
   });
+
+  it("keeps pairing alive in the background if the user clicks out to Dashboard before tunnel connects", async () => {
+    setDemoAdapterMode(false);
+    window.location.hash = "#/vault/pair?code=WXYZ-6789";
+    let paired = false;
+    let vaultOnline = false;
+    let vaultPollsAfterPair = 0;
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        if (url.endsWith("/auth/status")) {
+          return jsonResponse({
+            edition: "saas",
+            auth_mode: "google_oauth",
+            setup_required: false,
+            vault_locked: false,
+            demo_mode: false,
+            current_user: {
+              id: "u1",
+              email: "alex@example.com",
+              display_name: "Alex",
+              role: "admin",
+              platform_role: "user",
+              created_at: "2026-12-01T00:00:00Z",
+              updated_at: "2026-12-01T00:00:00Z",
+            },
+          });
+        }
+        if (url.endsWith("/vaults/pair/confirm") && init?.method === "POST") {
+          paired = true;
+          return jsonResponse({
+            ok: true,
+            vault: {
+              id: "v-1",
+              household_id: "hh-1",
+              device_name: "Home Mac Mini",
+              os: "macos",
+              app_version: "0.3.0",
+              is_primary: true,
+              last_seen_at: null,
+              revoked_at: null,
+              created_at: "2026-12-17T00:00:00Z",
+            },
+          });
+        }
+        if (url.endsWith("/vaults")) {
+          if (paired) {
+            vaultPollsAfterPair += 1;
+            if (vaultPollsAfterPair >= 2) {
+              vaultOnline = true;
+            }
+          }
+          return jsonResponse({
+            connected: vaultOnline,
+            vaults: paired
+              ? [
+                  {
+                    id: "v-1",
+                    household_id: "hh-1",
+                    device_name: "Home Mac Mini",
+                    os: "macos",
+                    app_version: "0.3.0",
+                    is_primary: true,
+                    last_seen_at: null,
+                    revoked_at: null,
+                    created_at: "2026-12-17T00:00:00Z",
+                  },
+                ]
+              : [],
+          });
+        }
+        if (!vaultOnline) {
+          return jsonResponse(
+            {
+              error: paired ? "Vault is offline." : "No Privacy Vault is paired yet.",
+              code: paired ? "vault_offline" : "vault_not_paired",
+            },
+            503,
+          );
+        }
+        if (url.endsWith("/accounts")) return jsonResponse([]);
+        if (url.includes("/net-worth")) return jsonResponse([]);
+        if (url.endsWith("/connections")) return jsonResponse([]);
+        if (url.includes("/cash-flow")) {
+          return jsonResponse({
+            month: "2026-12",
+            income_cents: 0,
+            expenses_cents: 0,
+            net_savings_cents: 0,
+            savings_rate_pct: 0,
+            income_sources: [],
+            expense_groups: [],
+          });
+        }
+        if (url.endsWith("/recurring")) return jsonResponse([]);
+        if (url.endsWith("/ai/status")) {
+          return jsonResponse({
+            insights_profile: { privacy_scope: "on_this_host", host: "localhost" },
+          });
+        }
+        if (url.endsWith("/household/users")) return jsonResponse([]);
+        if (url.includes("/transactions")) return jsonResponse([]);
+        if (url.endsWith("/sandbox/status")) return jsonResponse({ has_sample_data: false });
+        return jsonResponse({});
+      }),
+    );
+
+    render(<App />);
+
+    expect(await screen.findByTestId("instant-pair-card")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Confirm & Pair Vault" }));
+    expect(await screen.findByTestId("vault-connecting-box")).toBeInTheDocument();
+
+    // User clicks away to Dashboard while tunnel is still establishing
+    fireEvent.click(screen.getByRole("button", { name: "Dashboard" }));
+    expect(await screen.findByText(/Connecting to Home Mac Mini/)).toBeInTheDocument();
+
+    // Global AppContext poller finishes connecting and refreshes Dashboard automatically
+    await waitFor(
+      () => {
+        expect(screen.getByText(/Welcome to Hearth Money — Get Started/)).toBeInTheDocument();
+      },
+      { timeout: 4000 },
+    );
+  });
 });

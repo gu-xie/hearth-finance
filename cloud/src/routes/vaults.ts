@@ -78,7 +78,7 @@ export function createVaultsRouter() {
         poll_token: pollToken,
         verification_url: `${publicUrl}/#/vault/pair?code=${encodeURIComponent(code)}`,
         expires_at: expiresAt,
-        poll_interval_seconds: 3,
+        poll_interval_seconds: 1,
       },
       201,
     );

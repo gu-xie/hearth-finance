@@ -6,6 +6,7 @@ import { Icon } from "../shared/Icon";
 
 import { NetWorthChart, type NetWorthTimeframe } from "../shared/NetWorthChart";
 import { formatCents } from "../shared/MoneyCell";
+import { readPendingPairCode } from "../../utils/pairing";
 
 const sample = [98420, 102300, 101600, 108900, 110500, 108200, 114600, 116700, 115400, 121900, 123100, 128640]
   .map((amount, i) => ({
@@ -228,6 +229,7 @@ export const LandingPage: React.FC<{ onNavigateLegal: (page: "privacy" | "terms"
   onNavigateLegal,
 }) => {
   const initial = useMemo(() => readQueryParams(), []);
+  const pendingPairCode = useMemo(() => readPendingPairCode(), []);
   const authBanner = describeAuthError(initial.authError, initial.email);
 
   const [email, setEmail] = useState(initial.email);
@@ -278,6 +280,31 @@ export const LandingPage: React.FC<{ onNavigateLegal: (page: "privacy" | "terms"
         <a className="btn" href="/api/v1/auth/google/start">Continue with Google</a>
       </header>
       <main>
+        {pendingPairCode && !authBanner && (
+          <div
+            className="auth-alert"
+            role="status"
+            data-testid="landing-pair-banner"
+            style={{
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "space-between",
+              flexWrap: "wrap",
+              gap: 12,
+              borderColor: "rgba(27, 100, 76, 0.35)",
+              background: "rgba(27, 100, 76, 0.08)",
+              color: "#15181e",
+            }}
+          >
+            <span>
+              <strong>Hearth Vault is ready to pair</strong> (code <code>{pendingPairCode}</code>).
+              Sign in with Google to finish connecting your computer.
+            </span>
+            <a className="btn btn-primary btn-sm" href="/api/v1/auth/google/start">
+              Continue with Google →
+            </a>
+          </div>
+        )}
         {authBanner && (
           <div className="auth-alert" role="alert" data-testid="landing-auth-error">{authBanner}</div>
         )}
