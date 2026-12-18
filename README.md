@@ -4,15 +4,20 @@
 
 # Hearth Money
 
-**Zero-subscription, self-hosted, privacy-first personal & household finance** · [hearthmoney.app](https://hearthmoney.app)
+**Privacy-first personal & household finance** · [hearthmoney.app](https://hearthmoney.app)
 
-Hearth Money is a single-server Rust + React web application designed to run on your own hardware (such as a Mac Mini over LAN or Tailscale) with all financial data encrypted at rest (`SQLCipher` AES-256 + `XChaCha20-Poly1305` envelope-encrypted credential vault) and zero external telemetry or webfonts.
+Hearth Money is a Rust + React personal and household finance application that keeps your ledger encrypted at rest (`SQLCipher` AES-256 + `XChaCha20-Poly1305` envelope-encrypted credential vault) with zero external telemetry or webfonts.
+
+## Editions
+
+- **Self-Hosted Docker Edition:** Free and open source under **AGPL-3.0-only**, with no subscription and no relay. Run the full single-container server directly on your own hardware (such as a Mac Mini or Linux host over LAN or Tailscale).
+- **Invite-Only Hosted Privacy Vault Beta ([hearthmoney.app](https://hearthmoney.app)):** Available by invite for technical founding members running the local `hearth-vault` CLI agent on Mac or Windows, starting with a 14-day free trial (no credit card required). Your SQLCipher ledger stays on your own machine and is not stored at rest on our servers. The hosted Cloudflare relay processes traffic in transit (TLS terminates at Cloudflare), and end-to-end encryption (E2EE) is not yet available. Managed Plaid and Cloud Vault are not available in the Phase 1 beta.
 
 ---
 
 ## Key Capabilities
 
-- **Zero Subscription & Zero Cloud Lock-In**: Self-hosted Rust (`axum`, `rusqlite`/SQLCipher) backend + React 19 SPA with multi-user household support (`Shared` and `Private` account visibility), keyboard-first triage (`J/K`, `V`, `C`, `T`, `S`, `X`, `Z`, `⌘K`, `P` Privacy Blur), and full `op_log` undo.
+- **Local-First Architecture & Household Support**: Single-binary Rust (`axum`, `rusqlite`/SQLCipher) backend + React 19 SPA with multi-user household support (`Shared` and `Private` account visibility), keyboard-first triage (`J/K`, `V`, `C`, `T`, `S`, `X`, `Z`, `⌘K`, `P` Privacy Blur), and full `op_log` undo.
 - **Spend Pulse — Consumption & Variance**: Replaces static guilt-driven budget targets with selectable rolling consumption baselines (`vs Last Month`, `vs 3-Mo Avg`, `vs 6-Mo Avg`, `vs Last Year`), day-of-month pace adjustment, inline 6-month SVG sparklines, and merchant-level variance drivers.
 - **Resilient Bank Sync & Monarch Migration**: Unified read-only `FinanceConnector` trait supporting **SimpleFIN Bridge**, **Teller BYO (mTLS)**, **Plaid BYO**, **CSV / OFX / QFX / QIF**, and a dedicated **Monarch Money Migration Importer** — backed by multi-stage pending-to-posted deduplication and a Connection Health dashboard.
 - **Deterministic Rules + Own AI (Decision Models & Insights)**:
@@ -183,7 +188,7 @@ Supported `bump` inputs are `auto` (publishes the current `Cargo.toml` version i
 | **#4** (Phase 3) | Rules engine, Spend Pulse variance analytics, recurring/transfers, `crates/classify` Decision Models, `crates/insights` Q&A | Complete |
 | **#5** (Phase 4) | React 19 + TypeScript SPA implementing the Hearth Design System (Dashboard, Triage, Spend Pulse, Accounts, Rules, Reports, Recurring, Import, Privacy/AI Settings) | Complete |
 | **#6** (Phase 5) | Multi-stage `Dockerfile`, `docker-compose.yml`, `./scripts/demo.sh`, GitHub Actions CI, and full end-to-end browser verification | Complete ([walkthrough](./docs/WALKTHROUGH.md)) |
-| **#35–#54** (SaaS Phase 1 & 2) | **Hearth Money** rename, Cloudflare Worker + `VaultRelayDO`, Google OAuth allowlist/waitlist, 14-day trial & Admin Console, `hearth-vault` agent, landing/legal/vault UX, Postgres `FORCE RLS` schema + HKDF + SSRF guard, Stripe + Resend, and Managed Plaid Link | Complete ([spec](./docs/SAAS_ARCHITECTURE_PLAN.md)) |
+| **#35–#54** (SaaS Phase 1 & 2) | **Hearth Money** rename, Cloudflare Worker + `VaultRelayDO`, Google OAuth allowlist/waitlist, 14-day trial & Admin Console, `hearth-vault` agent, landing/legal/vault UX, plus Phase 2 backend groundwork (Postgres `FORCE RLS` schema + HKDF + SSRF guard, Stripe + Resend, and Managed Plaid Link scaffolding — not enabled in the Phase 1 beta) | Complete ([spec](./docs/SAAS_ARCHITECTURE_PLAN.md)) |
 
 ---
 
