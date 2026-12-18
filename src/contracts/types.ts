@@ -405,6 +405,30 @@ export interface AiDiscoveryResult {
   servers: DiscoveredAiServer[];
 }
 
+export interface CheckAiProviderInput {
+  role: "decision" | "insights";
+  endpoint: string;
+  api_key?: string;
+  mode?: DecisionRouterMode;
+  model?: string;
+  provider_id?: string;
+  run_decision?: boolean;
+}
+
+export interface AiConnectivityResult {
+  ok: boolean;
+  host: string;
+  privacy_scope: PrivacyScope;
+  endpoint: string;
+  models_url: string | null;
+  http_status: number | null;
+  latency_ms: number;
+  models: string[];
+  models_error: string | null;
+  decision: DecisionResponse | null;
+  error: string | null;
+}
+
 export interface UpdateAiConfig {
   decision_mode?: DecisionRouterMode;
   decision_endpoint?: string;

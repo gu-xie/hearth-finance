@@ -254,4 +254,127 @@ describe("Issue #25 UX Polish: Triage, Spend Pulse, Rules, Recurring, Reports, I
       expect(sandboxCard).toHaveTextContent("600 sample transactions");
     });
   });
+
+  it("updates AI privacy badges from live draft, requires Jev endpoint, and tests draft connectivity without saving", async () => {
+    setDemoAdapterMode(false);
+    const checkCalls: Array<Record<string, unknown>> = [];
+    const adminUser: User = {
+      id: "u1",
+      email: "admin@hearth.local",
+      display_name: "Admin",
+      role: "admin",
+      created_at: "2026-01-01T00:00:00Z",
+      updated_at: "2026-01-01T00:00:00Z",
+    };
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = typeof input === "string" ? input : input.toString();
+        const path = new URL(url, "http://localhost").pathname;
+        if (path === "/api/v1/auth/status") {
+          return jsonResponse({
+            edition: "saas",
+            auth_mode: "google_oauth",
+            setup_required: false,
+            vault_locked: false,
+            demo_mode: false,
+            current_user: adminUser,
+            household: null,
+            entitlement: null,
+          });
+        }
+        if (path === "/api/v1/ai/status") {
+          return jsonResponse({
+            local_only_mode: false,
+            decision_profile: {
+              id: "off",
+              role: "decision",
+              name: "Disabled",
+              kind: "off",
+              endpoint: "",
+              host: "127.0.0.1",
+              model: "",
+              privacy_scope: "on_this_host",
+              enabled: false,
+              auto_apply_threshold: 0.85,
+            },
+            insights_profile: {
+              id: "mock-insights",
+              role: "insights",
+              name: "Local Grounded Insights",
+              kind: "local_grounded",
+              endpoint: "http://127.0.0.1:11434/v1",
+              host: "127.0.0.1",
+              model: "",
+              privacy_scope: "on_this_host",
+              enabled: true,
+            },
+            shadow_profile: null,
+          });
+        }
+        if (path === "/api/v1/household/users") return jsonResponse([adminUser]);
+        if (path === "/api/v1/transactions" || path === "/api/v1/privacy/network-log") {
+          return jsonResponse([]);
+        }
+        if (path === "/api/v1/sandbox/status") {
+          return jsonResponse({ has_sample_data: false, sample_accounts: 0, sample_transactions: 0, sample_connections: 0 });
+        }
+        if (path === "/api/v1/ai/check" && init?.method === "POST") {
+          const body = JSON.parse(String(init.body)) as Record<string, unknown>;
+          checkCalls.push(body);
+          return jsonResponse({
+            ok: true,
+            host: "generativelanguage.googleapis.com",
+            privacy_scope: "external_host",
+            endpoint: body.endpoint,
+            models_url: "https://generativelanguage.googleapis.com/v1beta/models",
+            http_status: 200,
+            latency_ms: 42,
+            models: ["gemini-decision-2", "gemini-2.5-flash"],
+            models_error: null,
+            decision:
+              body.role === "decision"
+                ? { label: "Coffee & Cafes", confidence: 0.94, latency_ms: 88, provider_id: "gemini-decision", privacy_scope: "external_host", scores: {} }
+                : null,
+            error: null,
+          });
+        }
+        return jsonResponse({}, 200);
+      }),
+    );
+
+    render(<App initialRoute="settings" />);
+    await screen.findByTestId("external-cloud-policy-card");
+
+    // Picking Jev prefills the official TypeSafe System One endpoint and updates live privacy scope
+    fireEvent.click(screen.getByRole("button", { name: "Jev" }));
+    expect(
+      screen.getAllByText(/Sends summary to api\.typesafe\.ai/i).length,
+    ).toBeGreaterThanOrEqual(1);
+    const epInput = screen.getByDisplayValue("https://api.typesafe.ai/v1/systemone");
+    expect(epInput).toBeInTheDocument();
+
+    // Clearing the endpoint auto-flags it as required
+    fireEvent.change(epInput, { target: { value: "" } });
+    expect(screen.getByText("Endpoint required")).toBeInTheDocument();
+    expect(screen.getByText("Endpoint URL required")).toBeInTheDocument();
+
+    // Picking Gemini Decision 2 updates live privacy scope and SaaS vault trust copy
+    fireEvent.click(screen.getByRole("button", { name: "Gemini Decision 2" }));
+    expect(
+      screen.getAllByText(/Sends summary to generativelanguage\.googleapis\.com/i).length,
+    ).toBeGreaterThanOrEqual(1);
+    expect(screen.getByText(/Keys stay in Privacy Vault/i)).toBeInTheDocument();
+
+    // Clicking Test Decision Provider tests the live draft without saving first
+    fireEvent.click(screen.getByRole("button", { name: /Test Decision Provider/i }));
+    await waitFor(() => {
+      expect(checkCalls).toHaveLength(1);
+    });
+    expect(checkCalls[0].mode).toBe("gemini");
+    expect(checkCalls[0].run_decision).toBe(true);
+    const checkBox = await screen.findByTestId("ai-connectivity-result");
+    expect(checkBox).toHaveTextContent(/Coffee & Cafes/);
+    expect(checkBox).toHaveTextContent(/HTTP 200/);
+  });
 });

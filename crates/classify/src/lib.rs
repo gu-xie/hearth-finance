@@ -30,13 +30,13 @@ use std::time::Duration;
 use thiserror::Error;
 
 pub use discovery::{
-    fetch_provider_models, models_url_for_endpoint, parse_scan_target, scan_ai_servers,
-    AiDiscoveryResult, AiServerKind, DiscoveredAiServer,
+    fetch_provider_models, models_url_for_endpoint, parse_scan_target, probe_provider_models,
+    scan_ai_servers, AiDiscoveryResult, AiServerKind, DiscoveredAiServer, ModelProbeResult,
 };
 pub use gemini::{
     GeminiDecisionProvider, DEFAULT_GEMINI_DECISIONS_ENDPOINT, DEFAULT_GEMINI_DECISION_MODEL,
 };
-pub use jev::JevProvider;
+pub use jev::{JevProvider, DEFAULT_JEV_ENDPOINT, DEFAULT_JEV_MODEL};
 pub use logprob::LogprobProvider;
 pub use mock::MockDecisionProvider;
 pub use router::{

@@ -379,15 +379,182 @@ pub fn models_url_for_endpoint(endpoint: &str) -> Result<String, String> {
     }
 }
 
-/// Fetches available model IDs from a configured provider endpoint using either the supplied
-/// API key or none (for local servers). Enforces `local_only_mode`, disables redirects, and
-/// records the request in `network_log` without ever logging the API key.
-pub async fn fetch_provider_models(
+/// Structured result of probing a provider's model-listing endpoint.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ModelProbeResult {
+    pub host: String,
+    pub privacy_scope: PrivacyScope,
+    pub models_url: String,
+    pub http_status: Option<u16>,
+    pub latency_ms: u64,
+    pub models: Vec<String>,
+    pub error: Option<String>,
+}
+
+fn normalize_provider_models(host_lower: &str, mut models: Vec<String>) -> Vec<String> {
+    // Both native Gemini (/v1beta/models) and Gemini's OpenAI-compatible
+    // (/v1beta/openai/models) endpoints return IDs prefixed with "models/".
+    if host_lower.contains("generativelanguage.googleapis.com") {
+        models = models
+            .into_iter()
+            .map(|m| m.strip_prefix("models/").unwrap_or(&m).to_string())
+            .collect();
+        models.sort();
+        models.dedup();
+    }
+    models
+}
+
+struct SingleModelsAttempt {
+    url: String,
+    http_status: Option<u16>,
+    latency_ms: u64,
+    models: Option<Vec<String>>,
+    error: Option<String>,
+}
+
+async fn attempt_models_get(
+    client: &reqwest::Client,
+    url: &str,
+    host_lower: &str,
+    use_native_gemini_auth: bool,
+    api_key: Option<&str>,
+    audit: Option<&Arc<dyn NetworkAuditSink>>,
+) -> SingleModelsAttempt {
+    let is_anthropic = host_lower.contains("api.anthropic.com");
+    let mut req = client.get(url);
+    if let Some(key) = api_key.map(str::trim).filter(|k| !k.is_empty()) {
+        if use_native_gemini_auth {
+            req = req.header("x-goog-api-key", key);
+        } else if is_anthropic {
+            req = req
+                .header("x-api-key", key)
+                .header("anthropic-version", "2023-06-01");
+        } else {
+            req = req.bearer_auth(key);
+        }
+    }
+
+    let started = Instant::now();
+    match req.send().await {
+        Err(err) => {
+            let elapsed_ms = started.elapsed().as_millis() as u64;
+            let msg = if err.is_timeout() {
+                "request timed out (8s)".to_string()
+            } else if err.is_connect() {
+                format!("could not connect to {host_lower}")
+            } else {
+                err.to_string()
+            };
+            if let Some(sink) = audit {
+                sink.record(RecordNetworkRequest {
+                    purpose: NetworkPurpose::HealthCheck,
+                    provider_id: "ai-models".to_string(),
+                    method: "GET".to_string(),
+                    raw_url: url.to_string(),
+                    status_code: None,
+                    bytes_sent: 0,
+                    bytes_received: 0,
+                    duration_ms: elapsed_ms as i64,
+                    blocked: false,
+                    error: Some(msg.clone()),
+                });
+            }
+            SingleModelsAttempt {
+                url: url.to_string(),
+                http_status: None,
+                latency_ms: elapsed_ms,
+                models: None,
+                error: Some(msg),
+            }
+        }
+        Ok(resp) => {
+            let status = resp.status();
+            let bytes = match resp.bytes().await {
+                Ok(b) => b,
+                Err(err) => {
+                    let elapsed_ms = started.elapsed().as_millis() as u64;
+                    return SingleModelsAttempt {
+                        url: url.to_string(),
+                        http_status: Some(status.as_u16()),
+                        latency_ms: elapsed_ms,
+                        models: None,
+                        error: Some(err.to_string()),
+                    };
+                }
+            };
+            let elapsed_ms = started.elapsed().as_millis() as u64;
+            if let Some(sink) = audit {
+                sink.record(RecordNetworkRequest {
+                    purpose: NetworkPurpose::HealthCheck,
+                    provider_id: "ai-models".to_string(),
+                    method: "GET".to_string(),
+                    raw_url: url.to_string(),
+                    status_code: Some(status.as_u16() as i32),
+                    bytes_sent: 0,
+                    bytes_received: bytes.len() as i64,
+                    duration_ms: elapsed_ms as i64,
+                    blocked: false,
+                    error: if status.is_success() {
+                        None
+                    } else {
+                        Some(format!("HTTP {}", status.as_u16()))
+                    },
+                });
+            }
+            if !status.is_success() {
+                let body_text: String = String::from_utf8_lossy(&bytes).chars().take(200).collect();
+                let suffix = if body_text.trim().is_empty() {
+                    String::new()
+                } else {
+                    format!(": {}", body_text.trim())
+                };
+                return SingleModelsAttempt {
+                    url: url.to_string(),
+                    http_status: Some(status.as_u16()),
+                    latency_ms: elapsed_ms,
+                    models: None,
+                    error: Some(format!("HTTP {}{}", status.as_u16(), suffix)),
+                };
+            }
+            match serde_json::from_slice::<Value>(&bytes) {
+                Err(err) => SingleModelsAttempt {
+                    url: url.to_string(),
+                    http_status: Some(status.as_u16()),
+                    latency_ms: elapsed_ms,
+                    models: None,
+                    error: Some(format!("invalid JSON response: {err}")),
+                },
+                Ok(parsed) => match parse_model_list(&parsed) {
+                    Some(raw_models) => SingleModelsAttempt {
+                        url: url.to_string(),
+                        http_status: Some(status.as_u16()),
+                        latency_ms: elapsed_ms,
+                        models: Some(normalize_provider_models(host_lower, raw_models)),
+                        error: None,
+                    },
+                    None => SingleModelsAttempt {
+                        url: url.to_string(),
+                        http_status: Some(status.as_u16()),
+                        latency_ms: elapsed_ms,
+                        models: None,
+                        error: Some("response missing models list".to_string()),
+                    },
+                },
+            }
+        }
+    }
+}
+
+/// Probes a provider's model-listing endpoint and returns structured connectivity diagnostics
+/// (HTTP status, latency, privacy scope, models, or error). Enforces `local_only_mode`, disables
+/// redirects, and records every attempt in `network_log` without ever logging the API key.
+pub async fn probe_provider_models(
     endpoint: &str,
     api_key: Option<&str>,
     local_only_mode: bool,
     audit: Option<&Arc<dyn NetworkAuditSink>>,
-) -> Result<Vec<String>, ClassifyError> {
+) -> Result<ModelProbeResult, ClassifyError> {
     let models_url =
         models_url_for_endpoint(endpoint).map_err(ClassifyError::InvalidEndpoint)?;
     let classified = enforce_outbound_policy(
@@ -401,75 +568,55 @@ pub async fn fetch_provider_models(
 
     let client = build_no_redirect_client(8_000)?;
     let host_lower = classified.host.to_ascii_lowercase();
-    let is_native_gemini =
-        host_lower.contains("generativelanguage.googleapis.com") && !models_url.contains("/openai");
-    let is_anthropic = host_lower.contains("api.anthropic.com");
+    let is_gemini = host_lower.contains("generativelanguage.googleapis.com");
+    let is_gemini_openai = is_gemini && models_url.contains("/openai");
+    let use_native_gemini = is_gemini && !is_gemini_openai;
 
-    let send_get = |url: &str| {
-        let mut req = client.get(url);
-        if let Some(key) = api_key.map(str::trim).filter(|k| !k.is_empty()) {
-            if is_native_gemini {
-                req = req.header("x-goog-api-key", key);
-            } else if is_anthropic {
-                req = req
-                    .header("x-api-key", key)
-                    .header("anthropic-version", "2023-06-01");
-            } else {
-                req = req.bearer_auth(key);
+    let mut attempt =
+        attempt_models_get(&client, &models_url, &host_lower, use_native_gemini, api_key, audit)
+            .await;
+
+    // Gemini's /v1beta/openai/models can reject or differ from the native /v1beta/models
+    // endpoint; fall back once to native Gemini auth with `x-goog-api-key`.
+    if attempt.models.is_none() && is_gemini_openai {
+        if let Some(native_prefix) = models_url.split("/openai").next() {
+            let native_url = format!("{}/models", native_prefix.trim_end_matches('/'));
+            let fallback =
+                attempt_models_get(&client, &native_url, &host_lower, true, api_key, audit).await;
+            if fallback.models.is_some() {
+                attempt = fallback;
             }
         }
-        req
-    };
+    }
 
-    let started = Instant::now();
-    let resp = send_get(&models_url).send().await?;
-    let status = resp.status();
-    let bytes = resp.bytes().await?;
-    let elapsed_ms = started.elapsed().as_millis() as i64;
+    Ok(ModelProbeResult {
+        host: classified.host,
+        privacy_scope: classified.scope,
+        models_url: attempt.url,
+        http_status: attempt.http_status,
+        latency_ms: attempt.latency_ms,
+        models: attempt.models.unwrap_or_default(),
+        error: attempt.error,
+    })
+}
 
-    if let Some(sink) = audit {
-        sink.record(RecordNetworkRequest {
-            purpose: NetworkPurpose::HealthCheck,
-            provider_id: "ai-models".to_string(),
-            method: "GET".to_string(),
-            raw_url: models_url.clone(),
-            status_code: Some(status.as_u16() as i32),
-            bytes_sent: 0,
-            bytes_received: bytes.len() as i64,
-            duration_ms: elapsed_ms,
-            blocked: false,
-            error: if status.is_success() {
-                None
-            } else {
-                Some(format!("HTTP {}", status.as_u16()))
-            },
+/// Fetches available model IDs from a configured provider endpoint using either the supplied
+/// API key or none (for local servers). Enforces `local_only_mode`, disables redirects, and
+/// records the request in `network_log` without ever logging the API key.
+pub async fn fetch_provider_models(
+    endpoint: &str,
+    api_key: Option<&str>,
+    local_only_mode: bool,
+    audit: Option<&Arc<dyn NetworkAuditSink>>,
+) -> Result<Vec<String>, ClassifyError> {
+    let probe = probe_provider_models(endpoint, api_key, local_only_mode, audit).await?;
+    if let Some(err) = probe.error {
+        return Err(match probe.http_status {
+            Some(status) => ClassifyError::HttpStatus { status, body: err },
+            None => ClassifyError::InvalidResponse(err),
         });
     }
-
-    if !status.is_success() {
-        let body_text: String = String::from_utf8_lossy(&bytes).chars().take(200).collect();
-        return Err(ClassifyError::HttpStatus {
-            status: status.as_u16(),
-            body: body_text,
-        });
-    }
-
-    let parsed: Value = serde_json::from_slice(&bytes)
-        .map_err(|e| ClassifyError::InvalidResponse(e.to_string()))?;
-    let mut models = parse_model_list(&parsed)
-        .ok_or_else(|| ClassifyError::InvalidResponse("response missing models list".to_string()))?;
-
-    // Native Gemini returns names prefixed with "models/" (e.g. "models/gemini-decision-2").
-    if is_native_gemini {
-        models = models
-            .into_iter()
-            .map(|m| m.strip_prefix("models/").unwrap_or(&m).to_string())
-            .collect();
-        models.sort();
-        models.dedup();
-    }
-
-    Ok(models)
+    Ok(probe.models)
 }
 
 #[cfg(test)]
@@ -533,5 +680,27 @@ mod tests {
             models_url_for_endpoint("http://127.0.0.1:8787/v1/decide").unwrap(),
             "http://127.0.0.1:8787/v1/models"
         );
+        assert_eq!(
+            models_url_for_endpoint("https://api.typesafe.ai/v1/systemone").unwrap(),
+            "https://api.typesafe.ai/v1/models"
+        );
+        assert_eq!(
+            models_url_for_endpoint("https://api.us.typesafe.ai/v1/systemone").unwrap(),
+            "https://api.us.typesafe.ai/v1/models"
+        );
+    }
+
+    #[test]
+    fn normalizes_gemini_models_prefix_regardless_of_path() {
+        let raw = vec![
+            "models/gemini-2.5-flash".to_string(),
+            "models/gemini-decision-2".to_string(),
+            "models/gemini-2.5-flash".to_string(),
+        ];
+        assert_eq!(
+            normalize_provider_models("generativelanguage.googleapis.com", raw.clone()),
+            vec!["gemini-2.5-flash", "gemini-decision-2"]
+        );
+        assert_eq!(normalize_provider_models("api.openai.com", raw.clone()), raw);
     }
 }

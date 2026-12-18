@@ -10,19 +10,21 @@ use axum::routing::{get, patch, post};
 use axum::{Json, Router};
 use chrono::Utc;
 use hearth_classify::{
-    fetch_provider_models, parse_scan_target, scan_ai_servers, AiDiscoveryResult,
-    DbNetworkAuditSink, NetworkAuditSink, DEFAULT_GEMINI_DECISIONS_ENDPOINT,
-    DEFAULT_GEMINI_DECISION_MODEL,
+    build_decision_router, fetch_provider_models, parse_scan_target, probe_provider_models,
+    scan_ai_servers, AiDiscoveryResult, ClassifyError, DbNetworkAuditSink, NetworkAuditSink,
+    DEFAULT_GEMINI_DECISIONS_ENDPOINT, DEFAULT_GEMINI_DECISION_MODEL, DEFAULT_JEV_ENDPOINT,
+    DEFAULT_JEV_MODEL,
 };
-use hearth_core::config::{DecisionEndpointConfig, DecisionRouterMode};
+use hearth_core::config::{DecisionConfig, DecisionEndpointConfig, DecisionRouterMode};
 use hearth_core::privacy::classify_url;
 use hearth_core::types::{
-    DecisionRequest, DecisionResponse, InsightsAnswer, PrivacyScope, RuleActions, RuleConditions,
-    RuleDryRunResult,
+    DecisionKind, DecisionRequest, DecisionResponse, InsightsAnswer, PrivacyScope, RuleActions,
+    RuleConditions, RuleDryRunResult,
 };
-use hearth_core::vault::SecretStore;
+use hearth_core::vault::{SecretStore, VaultError};
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
+use zeroize::Zeroizing;
 
 pub fn router() -> Router<AppState> {
     Router::new()
@@ -31,6 +33,7 @@ pub fn router() -> Router<AppState> {
         .route("/ai/health", get(ai_health))
         .route("/ai/discover", post(discover_ai_servers))
         .route("/ai/models", post(list_ai_models))
+        .route("/ai/check", post(check_ai_provider))
         .route("/ai/test-decision", post(test_ai_decision))
         .route("/ai/ask", post(ask_hearth))
         .route("/ai/draft-rule", post(draft_rule))
@@ -244,26 +247,37 @@ async fn update_ai_config(
                 .decision_mode
                 .or_else(|| existing.as_ref().map(|e| e.kind))
                 .unwrap_or(DecisionRouterMode::JevCompatible);
-            let default_endpoint = if resolved_kind == DecisionRouterMode::Gemini {
-                DEFAULT_GEMINI_DECISIONS_ENDPOINT
-            } else {
-                "http://127.0.0.1:8787/v1/decide"
+            let default_endpoint = match resolved_kind {
+                DecisionRouterMode::Gemini => DEFAULT_GEMINI_DECISIONS_ENDPOINT,
+                DecisionRouterMode::Jev => DEFAULT_JEV_ENDPOINT,
+                _ => "http://127.0.0.1:8787/v1/decide",
             };
-            let default_model = if resolved_kind == DecisionRouterMode::Gemini {
-                DEFAULT_GEMINI_DECISION_MODEL
-            } else {
-                "clef-finance-v1"
+            let default_model = match resolved_kind {
+                DecisionRouterMode::Gemini => DEFAULT_GEMINI_DECISION_MODEL,
+                DecisionRouterMode::Jev => DEFAULT_JEV_MODEL,
+                _ => "clef-finance-v1",
             };
+            let resolved_endpoint = req
+                .decision_endpoint
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+                .or_else(|| {
+                    existing
+                        .as_ref()
+                        .filter(|e| e.kind == resolved_kind)
+                        .map(|e| e.endpoint.trim().to_string())
+                        .filter(|s| !s.is_empty())
+                })
+                .unwrap_or_else(|| default_endpoint.to_string());
             cfg.ai.decision.primary = Some(DecisionEndpointConfig {
                 provider_id: req
                     .decision_provider_id
                     .or_else(|| existing.as_ref().map(|e| e.provider_id.clone()))
                     .unwrap_or_else(|| "custom-decision".to_string()),
                 kind: resolved_kind,
-                endpoint: req
-                    .decision_endpoint
-                    .or_else(|| existing.as_ref().map(|e| e.endpoint.clone()))
-                    .unwrap_or_else(|| default_endpoint.to_string()),
+                endpoint: resolved_endpoint,
                 model: req
                     .decision_model
                     .or_else(|| existing.as_ref().map(|e| e.model.clone()))
@@ -346,6 +360,292 @@ async fn list_ai_models(
         .await
         .map_err(|e| ApiError::bad_request(e.to_string()))?;
     Ok(Json(ListAiModelsResponse { models }))
+}
+
+/// Ephemeral read-only overlay so connectivity checks can test a typed (unsaved) API key
+/// without mutating or persisting anything to the SQLCipher vault.
+struct OverlaySecretStore {
+    inner: Arc<dyn SecretStore>,
+    override_key: String,
+    override_value: Option<Zeroizing<String>>,
+}
+
+impl SecretStore for OverlaySecretStore {
+    fn get(&self, key: &str) -> Result<Option<Zeroizing<String>>, VaultError> {
+        if key == self.override_key {
+            if let Some(ref val) = self.override_value {
+                return Ok(Some(Zeroizing::new(val.as_str().to_string())));
+            }
+        }
+        self.inner.get(key)
+    }
+
+    fn set(&self, _key: &str, _value: &str) -> Result<(), VaultError> {
+        Err(VaultError::EmptyKey)
+    }
+
+    fn delete(&self, _key: &str) -> Result<bool, VaultError> {
+        Ok(false)
+    }
+
+    fn list_keys(&self) -> Result<Vec<String>, VaultError> {
+        self.inner.list_keys()
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct CheckAiProviderRequest {
+    role: String,
+    endpoint: String,
+    api_key: Option<String>,
+    mode: Option<DecisionRouterMode>,
+    model: Option<String>,
+    provider_id: Option<String>,
+    run_decision: Option<bool>,
+}
+
+#[derive(Debug, Serialize)]
+struct CheckAiProviderResponse {
+    ok: bool,
+    host: String,
+    privacy_scope: PrivacyScope,
+    endpoint: String,
+    models_url: Option<String>,
+    http_status: Option<u16>,
+    latency_ms: u64,
+    models: Vec<String>,
+    models_error: Option<String>,
+    decision: Option<DecisionResponse>,
+    error: Option<String>,
+}
+
+async fn check_ai_provider(
+    State(state): State<AppState>,
+    AuthUser(user): AuthUser,
+    Json(req): Json<CheckAiProviderRequest>,
+) -> ApiResult<Json<CheckAiProviderResponse>> {
+    require_admin(&user)?;
+    let local_only = state.local_only_mode();
+    let endpoint = req.endpoint.trim().to_string();
+    let is_decision = req.role != "insights";
+
+    if is_decision && req.mode == Some(DecisionRouterMode::Off) {
+        return Ok(Json(CheckAiProviderResponse {
+            ok: false,
+            host: "127.0.0.1".to_string(),
+            privacy_scope: PrivacyScope::OnThisHost,
+            endpoint,
+            models_url: None,
+            http_status: None,
+            latency_ms: 0,
+            models: Vec::new(),
+            models_error: None,
+            decision: None,
+            error: Some("Decision provider is set to Off. Choose a preset above to test.".to_string()),
+        }));
+    }
+
+    if endpoint.is_empty() {
+        return Ok(Json(CheckAiProviderResponse {
+            ok: false,
+            host: String::new(),
+            privacy_scope: PrivacyScope::OnThisHost,
+            endpoint,
+            models_url: None,
+            http_status: None,
+            latency_ms: 0,
+            models: Vec::new(),
+            models_error: None,
+            decision: None,
+            error: Some("Endpoint URL is required before testing connectivity.".to_string()),
+        }));
+    }
+
+    let classified = match classify_url(&endpoint) {
+        Ok(c) => c,
+        Err(err) => {
+            return Ok(Json(CheckAiProviderResponse {
+                ok: false,
+                host: String::new(),
+                privacy_scope: PrivacyScope::OnThisHost,
+                endpoint,
+                models_url: None,
+                http_status: None,
+                latency_ms: 0,
+                models: Vec::new(),
+                models_error: None,
+                decision: None,
+                error: Some(format!("Invalid endpoint URL: {err}")),
+            }));
+        }
+    };
+
+    if local_only && classified.scope == PrivacyScope::ExternalHost {
+        return Ok(Json(CheckAiProviderResponse {
+            ok: false,
+            host: classified.host.clone(),
+            privacy_scope: PrivacyScope::Blocked,
+            endpoint,
+            models_url: None,
+            http_status: None,
+            latency_ms: 0,
+            models: Vec::new(),
+            models_error: None,
+            decision: None,
+            error: Some(format!(
+                "Blocked by Local-Only Privacy Guard (external host '{}'). Turn Local-Only OFF above to reach it.",
+                classified.host
+            )),
+        }));
+    }
+
+    let vault_key_name = if is_decision {
+        "ai.decision.primary.api_key"
+    } else {
+        "ai.insights.api_key"
+    };
+    let inline_key = req
+        .api_key
+        .as_deref()
+        .map(str::trim)
+        .filter(|k| !k.is_empty())
+        .map(|k| Zeroizing::new(k.to_string()));
+    let stored_key = if inline_key.is_none() {
+        state.vault.get(vault_key_name).ok().flatten()
+    } else {
+        None
+    };
+    let has_key = inline_key.is_some() || stored_key.is_some();
+    let effective_key = inline_key
+        .as_deref()
+        .or(stored_key.as_deref())
+        .map(String::as_str);
+
+    let audit: Arc<dyn NetworkAuditSink> = Arc::new(DbNetworkAuditSink::new(state.db.clone()));
+
+    let (models_url, http_status, latency_ms, models, models_error) =
+        match probe_provider_models(&endpoint, effective_key, local_only, Some(&audit)).await {
+            Ok(probe) => (
+                Some(probe.models_url),
+                probe.http_status,
+                probe.latency_ms,
+                probe.models,
+                probe.error,
+            ),
+            Err(ClassifyError::BlockedByLocalOnly { host }) => {
+                return Ok(Json(CheckAiProviderResponse {
+                    ok: false,
+                    host: host.clone(),
+                    privacy_scope: PrivacyScope::Blocked,
+                    endpoint,
+                    models_url: None,
+                    http_status: None,
+                    latency_ms: 0,
+                    models: Vec::new(),
+                    models_error: None,
+                    decision: None,
+                    error: Some(format!(
+                        "Blocked by Local-Only Privacy Guard (external host '{host}')."
+                    )),
+                }));
+            }
+            Err(err) => (None, None, 0, Vec::new(), Some(err.to_string())),
+        };
+
+    let mut decision = None;
+    let mut final_error = models_error.clone();
+
+    if is_decision && req.run_decision.unwrap_or(false) {
+        let mode = req.mode.unwrap_or(DecisionRouterMode::JevCompatible);
+        let model = req
+            .model
+            .as_deref()
+            .map(str::trim)
+            .filter(|m| !m.is_empty())
+            .or_else(|| models.first().map(String::as_str))
+            .unwrap_or(if mode == DecisionRouterMode::Gemini {
+                DEFAULT_GEMINI_DECISION_MODEL
+            } else {
+                "jev-latest"
+            })
+            .to_string();
+        let provider_id = req
+            .provider_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("draft-decision")
+            .to_string();
+        let draft_cfg = DecisionConfig {
+            mode,
+            primary: Some(DecisionEndpointConfig {
+                provider_id,
+                kind: mode,
+                endpoint: endpoint.clone(),
+                model,
+                secret_key_name: has_key.then(|| vault_key_name.to_string()),
+            }),
+            fallback: None,
+            shadow: None,
+            auto_apply_threshold: 0.85,
+            timeout_ms: 10_000,
+        };
+        let secrets: Arc<dyn SecretStore> = Arc::new(OverlaySecretStore {
+            inner: Arc::clone(&state.vault) as Arc<dyn SecretStore>,
+            override_key: vault_key_name.to_string(),
+            override_value: inline_key,
+        });
+        match build_decision_router(&draft_cfg, local_only, Some(secrets), Some(audit)) {
+            Ok(router) => {
+                let sample = DecisionRequest {
+                    task: "categorize_transaction".to_string(),
+                    kind: DecisionKind::Choice,
+                    prompt: "Merchant: BLUE BOTTLE COFFEE | Raw: SQ *BLUE BOTTLE | Amount: -$6.75"
+                        .to_string(),
+                    labels: vec![
+                        "Coffee & Cafes".to_string(),
+                        "Dining".to_string(),
+                        "Groceries".to_string(),
+                        "Shopping".to_string(),
+                    ],
+                    context: serde_json::json!({}),
+                };
+                match router.decide(&sample).await {
+                    Ok(resp) => {
+                        decision = Some(resp);
+                        // A passing decision overrides a missing/404 /models endpoint.
+                        final_error = None;
+                    }
+                    Err(err) => {
+                        final_error = Some(err.to_string());
+                    }
+                }
+            }
+            Err(err) => {
+                final_error = Some(err.to_string());
+            }
+        }
+    }
+
+    let ok = if is_decision && req.run_decision.unwrap_or(false) {
+        decision.is_some()
+    } else {
+        models_error.is_none()
+    };
+
+    Ok(Json(CheckAiProviderResponse {
+        ok,
+        host: classified.host,
+        privacy_scope: classified.scope,
+        endpoint,
+        models_url,
+        http_status,
+        latency_ms,
+        models,
+        models_error,
+        decision,
+        error: if ok { None } else { final_error },
+    }))
 }
 
 async fn ai_health(
