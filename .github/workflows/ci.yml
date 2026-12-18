@@ -16,6 +16,18 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  vault-update:
+    name: Vault updater (${{ matrix.os }})
+    strategy:
+      matrix:
+        os: [macos-15, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo test --locked -p hearth-vault --features keychain,gui update::tests
+
   hygiene:
     name: Hygiene
     runs-on: ubuntu-latest

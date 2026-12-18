@@ -195,3 +195,15 @@ Supported `bump` inputs are `auto` (publishes the current `Cargo.toml` version i
 ## License
 
 Licensed under **AGPL-3.0-only**. See [LICENSE](./LICENSE) for details.
+## Hearth Vault updates
+
+Install the first updater-enabled release from [GitHub Releases](https://github.com/gu-xie/hearth-money/releases/latest). Keep the app in a writable location. Existing versions without the updater require this one manual upgrade.
+
+Vault checks GitHub for stable releases on startup and every 24 hours. Checks send no ledger, pairing, or account data. Set `HEARTH_DISABLE_UPDATE_CHECKS=1` to disable background checks. Explicit checks still work.
+
+- **macOS (Apple Silicon)** — Move Hearth Vault.app off the disk image. Choose **Release Notes** for the full notes or **Check for Updates…** to review and install. Installing restarts Vault and briefly disconnects the relay.
+- **Windows (x64)** — Run `hearth-vault check-update` for the latest notes. Stop the agent, run `hearth-vault update`, then restart it. For unattended installation and restart, use `hearth-vault run --auto-update`. The default run mode only announces available updates.
+
+Vault checks an Ed25519 signature over the version, platform and payload before extraction or execution. macOS also checks code signing and Gatekeeper. Vault smoke-tests the candidate version before swapping files and restores the previous installation if launching fails. The updater leaves the vault data directory alone.
+
+Release maintainers must keep the Actions secret `VAULT_UPDATE_SIGNING_KEY` paired with the public key in `crates/vault-agent/update.pub`. Changing the public key without a transition release requires clients to reinstall manually. The two `.update` assets are for the updater. Use the DMG or ZIP for manual installs.

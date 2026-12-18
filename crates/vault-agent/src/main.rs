@@ -7,6 +7,7 @@ use hearth_vault::pairing::{
 use hearth_vault::protocol::PairPollResponse;
 use hearth_vault::storage::{default_data_dir, VaultPaths};
 use hearth_vault::tunnel::run_tunnel_forever;
+use hearth_vault::update;
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -16,7 +17,9 @@ fn print_usage() {
 
 USAGE:
   hearth-vault pair [--server https://hearthmoney.app] [--name \"My Mac\"] [--data-dir PATH]
-  hearth-vault run [--headless] [--server https://hearthmoney.app] [--data-dir PATH]
+  hearth-vault run [--auto-update] [--headless] [--server https://hearthmoney.app] [--data-dir PATH]
+  hearth-vault check-update
+  hearth-vault update
   hearth-vault status [--data-dir PATH]
   hearth-vault export-recovery-key [--data-dir PATH]
   hearth-vault --gui [--server https://hearthmoney.app] [--data-dir PATH]
@@ -26,6 +29,7 @@ USAGE:
 }
 
 struct CliOpts {
+    auto_update: bool,
     command: String,
     server: Option<String>,
     name: Option<String>,
@@ -62,6 +66,7 @@ fn parse_args() -> Result<CliOpts> {
         }
         Some("-h" | "--help") => {
             return Ok(CliOpts {
+                auto_update: false,
                 command: "help".to_string(),
                 server: None,
                 name: None,
@@ -71,6 +76,7 @@ fn parse_args() -> Result<CliOpts> {
         Some(_) => args.next().unwrap_or_else(default_command),
     };
 
+    let mut auto_update = false;
     let mut server = None;
     let mut name = None;
     let mut data_dir = None;
@@ -85,8 +91,10 @@ fn parse_args() -> Result<CliOpts> {
                 ))
             }
             "--headless" => {}
+            "--auto-update" => auto_update = true,
             "-h" | "--help" => {
                 return Ok(CliOpts {
+                    auto_update: false,
                     command: "help".to_string(),
                     server: None,
                     name: None,
@@ -98,6 +106,7 @@ fn parse_args() -> Result<CliOpts> {
     }
 
     Ok(CliOpts {
+        auto_update,
         command,
         server,
         name,
@@ -147,16 +156,56 @@ async fn cmd_pair(
     }
 }
 
-async fn cmd_run(paths: &VaultPaths, server_override: Option<String>) -> Result<()> {
+async fn monitor_updates(automatic: bool) {
+    loop {
+        let result: Result<bool> = async {
+            let release = update::check().await?;
+            if release.newer()? {
+                eprintln!(
+                    "Hearth Vault {} available.\n{}",
+                    release.tag(),
+                    release.notes()
+                );
+                if automatic {
+                    release.install(true).await?;
+                    return Ok(true);
+                }
+            }
+            Ok(false)
+        }
+        .await;
+        match result {
+            Ok(true) => return,
+            Err(error) => tracing::warn!(%error, "Vault update failed"),
+            Ok(false) => {}
+        }
+        tokio::time::sleep(update::INTERVAL).await;
+    }
+}
+
+async fn cmd_run(
+    paths: &VaultPaths,
+    server_override: Option<String>,
+    automatic: bool,
+) -> Result<()> {
     let runtime = open_vault_runtime(paths, server_override.as_deref())?;
-    run_tunnel_forever(
+    let tunnel = run_tunnel_forever(
         runtime.tunnel_url,
         runtime.vault_token,
         runtime.tunnel_auth_secret,
         runtime.router,
         runtime.events_tx,
-    )
-    .await;
+    );
+    if std::env::var_os("HEARTH_DISABLE_UPDATE_CHECKS").is_some()
+        || !cfg!(any(target_os = "windows", target_os = "macos"))
+    {
+        tunnel.await;
+    } else {
+        tokio::select! {
+            _ = tunnel => (),
+            _ = monitor_updates(automatic) => (),
+        }
+    }
     Ok(())
 }
 
@@ -193,7 +242,23 @@ fn main() -> Result<()> {
             }
         }
         "pair" => build_tokio_runtime()?.block_on(cmd_pair(&paths, opts.server, opts.name)),
-        "run" => build_tokio_runtime()?.block_on(cmd_run(&paths, opts.server)),
+        "run" => build_tokio_runtime()?.block_on(cmd_run(&paths, opts.server, opts.auto_update)),
+        "check-update" | "update" => build_tokio_runtime()?.block_on(async {
+            let release = update::check().await?;
+            println!(
+                "Installed {} · Latest {}\n{}",
+                env!("CARGO_PKG_VERSION"),
+                release.tag(),
+                release.notes()
+            );
+            if !release.newer()? {
+                println!("Already up to date.");
+            } else if opts.command == "update" {
+                release.install(false).await?;
+                println!("Update installed. Restart Hearth Vault.");
+            }
+            Ok(())
+        }),
         "status" => {
             let cfg = paths.load_config()?;
             let paired = paths.load_vault_token()?.is_some();

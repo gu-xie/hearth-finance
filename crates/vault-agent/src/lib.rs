@@ -7,6 +7,7 @@ pub mod pairing;
 pub mod protocol;
 pub mod storage;
 pub mod tunnel;
+pub mod update;
 
 #[cfg(test)]
 mod tests {

@@ -31,14 +31,12 @@ static TRAY_ICON_PNG: &[u8] = include_bytes!("../assets/tray-icon.png");
 #[derive(Debug)]
 enum GuiEvent {
     Menu(MenuEvent),
+    UpdateAvailable(String),
+    UpdateFinished(Result<bool, String>),
     Tunnel(TunnelState),
-    PairStarted {
-        code: String,
-    },
+    PairStarted { code: String },
     PairFailed(String),
-    PairSucceeded {
-        device_name: String,
-    },
+    PairSucceeded { device_name: String },
 }
 
 struct RunningTunnel {
@@ -104,8 +102,7 @@ fn is_launch_at_login_enabled() -> bool {
 }
 
 fn set_launch_at_login(enabled: bool) -> Result<()> {
-    let plist_path =
-        launch_agent_plist_path().context("HOME environment variable is not set")?;
+    let plist_path = launch_agent_plist_path().context("HOME environment variable is not set")?;
     if enabled {
         let exe = std::env::current_exe().context("resolving current executable path")?;
         if let Some(parent) = plist_path.parent() {
@@ -257,7 +254,24 @@ pub fn run_gui(paths: VaultPaths, server_override: Option<String>) -> Result<()>
     );
     let copy_key_item = MenuItem::new("Copy Recovery Key", true, None);
     let open_data_item = MenuItem::new("Open Data Folder", true, None);
-    let login_item = CheckMenuItem::new("Launch at Login", true, is_launch_at_login_enabled(), None);
+    let login_item =
+        CheckMenuItem::new("Launch at Login", true, is_launch_at_login_enabled(), None);
+    let update_item = MenuItem::new("Check for Updates…", true, None);
+    let notes_item = MenuItem::new("Release Notes", true, None);
+    if std::env::var_os("HEARTH_DISABLE_UPDATE_CHECKS").is_none() {
+        let updates = proxy.clone();
+        rt.spawn(async move {
+            loop {
+                if let Ok(release) = crate::update::check().await {
+                    if release.newer().unwrap_or(false) {
+                        let _ =
+                            updates.send_event(GuiEvent::UpdateAvailable(release.tag().to_owned()));
+                    }
+                }
+                tokio::time::sleep(crate::update::INTERVAL).await;
+            }
+        });
+    }
     let quit_item = MenuItem::new("Quit Hearth Vault", true, None);
 
     let menu = Menu::new();
@@ -273,6 +287,8 @@ pub fn run_gui(paths: VaultPaths, server_override: Option<String>) -> Result<()>
     let _ = menu.append(&open_data_item);
     let _ = menu.append(&login_item);
     let _ = menu.append(&PredefinedMenuItem::separator());
+    let _ = menu.append(&update_item);
+    let _ = menu.append(&notes_item);
     let _ = menu.append(&quit_item);
 
     let mut tray_icon: Option<TrayIcon> = None;
@@ -391,9 +407,35 @@ pub fn run_gui(paths: VaultPaths, server_override: Option<String>) -> Result<()>
                 }
                 notify_macos("Hearth Vault", "Paired and connecting to Hearth Money.");
             }
+            Event::UserEvent(GuiEvent::UpdateAvailable(tag)) => {
+                update_item.set_text(format!("Review Update {tag}…"));
+            }
+            Event::UserEvent(GuiEvent::UpdateFinished(result)) => {
+                update_item.set_enabled(true);
+                quit_item.set_enabled(true);
+                match result {
+                    Ok(true) => {
+                        if let Some(t) = running_tunnel.take() { t.stop(); }
+                        tray_icon.take();
+                        *control_flow = ControlFlow::Exit;
+                    }
+                    Ok(false) => {}
+                    Err(error) => notify_macos("Update failed", &error),
+                }
+            }
             Event::UserEvent(GuiEvent::Menu(menu_event)) => {
                 let id = menu_event.id();
-                if id == open_web_item.id() {
+                if id == notes_item.id() {
+                    open_in_browser("https://github.com/gu-xie/hearth-money/releases/latest");
+                } else if id == update_item.id() {
+                    update_item.set_enabled(false);
+                    quit_item.set_enabled(false);
+                    let updates = proxy.clone();
+                    rt.spawn(async move {
+                        let result = review_update().await.map_err(|err| err.to_string());
+                        let _ = updates.send_event(GuiEvent::UpdateFinished(result));
+                    });
+                } else if id == open_web_item.id() {
                     open_in_browser(&server_url);
                 } else if id == pair_item.id() {
                     if let Some(handle) = pairing_handle.take() {
@@ -473,4 +515,31 @@ pub fn run_gui(paths: VaultPaths, server_override: Option<String>) -> Result<()>
             _ => {}
         }
     });
+}
+
+async fn review_update() -> Result<bool> {
+    let release = crate::update::check().await?;
+    if !release.newer()? {
+        notify_macos("Hearth Vault", "You’re up to date.");
+        return Ok(false);
+    }
+    // Pass remote text as an argument, never as AppleScript source.
+    let prompt = format!(
+        "Hearth Vault {}\n\n{}",
+        release.tag(),
+        release.notes().chars().take(900).collect::<String>()
+    );
+    let answer = Command::new("/usr/bin/osascript")
+        .args(["-e", r#"on run argv
+            display dialog (item 1 of argv) with title "Hearth Vault" buttons {"Later", "Install and Restart"} default button "Later"
+            return button returned of result
+        end run"#, "--", &prompt])
+        .output()?;
+    if answer.status.success()
+        && String::from_utf8_lossy(&answer.stdout).trim() == "Install and Restart"
+    {
+        release.install(true).await?;
+        return Ok(true);
+    }
+    Ok(false)
 }

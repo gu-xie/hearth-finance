@@ -191,6 +191,7 @@ jobs:
           grep -q "source=Notarized Developer ID" <<<"${SPCTL_OUT}" || { echo "::error::Expected Notarized Developer ID" >&2; exit 1; }
           echo "Gatekeeper check passed (Notarized Developer ID)."
 
+          ditto -c -k --keepParent "${STAPLED_APP}" dist-vault/macos-arm64.update
           DMG_PATH="dist-vault/Hearth-Vault-${VERSION}-${ARCH}.dmg"
           scripts/package-macos-vault.sh dmg --app "${STAPLED_APP}" --out "${DMG_PATH}"
           codesign --force --timestamp --sign "${SIGN_ID}" "${DMG_PATH}"
@@ -215,7 +216,15 @@ jobs:
           New-Item -ItemType Directory -Force -Path dist-vault-stage, dist-vault | Out-Null
           $targetRoot = if ($env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR } else { "target" }
           Copy-Item "$targetRoot/${{ matrix.target }}/release/hearth-vault.exe" dist-vault-stage/
+          Copy-Item dist-vault-stage/hearth-vault.exe dist-vault/windows-x64.update
           Compress-Archive -Path dist-vault-stage/hearth-vault.exe -DestinationPath "dist-vault/hearth-vault-${{ inputs.tag }}-${{ matrix.target }}.zip"
+
+      - name: Sign update payload with the pinned Vault key
+        shell: bash
+        env:
+          VAULT_UPDATE_SIGNING_KEY: ${{ secrets.VAULT_UPDATE_SIGNING_KEY }}
+          TAG: ${{ inputs.tag }}
+        run: node scripts/sign-vault-update.mjs
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4

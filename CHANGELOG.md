@@ -5,6 +5,15 @@ All notable changes to Hearth Money are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.0]
+
+### What’s new
+
+- The new dashboard gives net worth, upcoming bills, and cash flow more space. Bank connections move to the top when they need attention.
+- Explore a sample household on the beta site and switch between three months, six months, and a year.
+- Hearth Vault now checks for signed updates and shows release notes on Apple Silicon and Windows x64. Install this release manually once to enable future updates.
+- On macOS, choose **Check for Updates…** from the menu bar. On Windows, run `hearth-vault check-update` to read the notes or `hearth-vault run --auto-update` to enable unattended updates.
+
 ## [0.1.0] - 2026-12-17
 
 Initial self-hosted release of **Hearth Money** — zero-subscription, privacy-first personal & household finance built with Rust (`axum`, `rusqlite`/SQLCipher) and React 19.

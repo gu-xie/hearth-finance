@@ -24,6 +24,8 @@ http.workspace = true
 http-body-util = "0.1"
 keyring = { version = "3", features = ["apple-native", "windows-native"], optional = true }
 rand.workspace = true
+ring = "0.17"
+tempfile.workspace = true
 reqwest.workspace = true
 serde.workspace = true
 serde_json.workspace = true
@@ -39,6 +41,3 @@ zeroize.workspace = true
 tao = { version = "0.38", optional = true }
 tray-icon = { version = "0.27", optional = true }
 image = { version = "0.25", default-features = false, features = ["png"], optional = true }
-
-[dev-dependencies]
-tempfile.workspace = true
