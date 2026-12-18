@@ -270,6 +270,7 @@ impl VaultPaths {
                 return entry
                     .get_password()
                     .ok()
+                    .map(Zeroizing::new)
                     .is_some_and(|v| !v.trim().is_empty());
             }
         }
@@ -349,28 +350,38 @@ impl VaultPaths {
 
     /// Validates and persists a user-supplied 64-character hex master key.
     pub fn import_master_key(&self, hex_input: &str) -> Result<()> {
-        let normalized: String = hex_input
-            .chars()
-            .filter(|c| !c.is_whitespace() && *c != '-')
-            .collect::<String>()
-            .to_lowercase();
-        let _ = MasterKey::from_hex(&normalized)
+        let normalized = Zeroizing::new(
+            hex_input
+                .chars()
+                .filter(|c| !c.is_whitespace() && *c != '-')
+                .collect::<String>()
+                .to_lowercase(),
+        );
+        let _ = MasterKey::from_hex(normalized.as_str())
             .context("recovery key must be 64 hexadecimal characters (32 bytes)")?;
 
         #[cfg(feature = "keychain")]
         {
             if let Ok(entry) = keyring::Entry::new(KEYCHAIN_SERVICE, KEYCHAIN_MASTER_KEY_USER) {
-                if entry.set_password(&normalized).is_ok() {
-                    if self.master_key_path.exists() {
-                        let _ = fs::remove_file(&self.master_key_path);
+                match entry.set_password(normalized.as_str()) {
+                    Ok(()) => {
+                        if self.master_key_path.exists() {
+                            let _ = fs::remove_file(&self.master_key_path);
+                        }
+                        return Ok(());
                     }
-                    return Ok(());
+                    Err(err) if self.has_keychain_secret(KEYCHAIN_MASTER_KEY_USER) => {
+                        anyhow::bail!(
+                            "failed to overwrite existing master key in OS keychain: {err}"
+                        );
+                    }
+                    Err(_) => {}
                 }
             }
         }
 
         self.ensure_dir()?;
-        write_secret_file(&self.master_key_path, &normalized)
+        write_secret_file(&self.master_key_path, normalized.as_str())
     }
 
     /// Backs up the encrypted SQLCipher ledger (`hearth.db` + `-wal`) and `agent.json`.
@@ -468,7 +479,11 @@ pub fn launch_agent_plist_path() -> Option<PathBuf> {
 }
 
 pub fn default_backup_dir() -> Option<PathBuf> {
-    let home = std::env::var_os("HOME")?;
+    let home = if cfg!(target_os = "windows") {
+        std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME"))?
+    } else {
+        std::env::var_os("HOME")?
+    };
     let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S");
     Some(
         PathBuf::from(home)

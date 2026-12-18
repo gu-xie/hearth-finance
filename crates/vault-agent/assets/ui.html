@@ -3,6 +3,7 @@
 <head>
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline';" />
 <title>Hearth Vault</title>
 <style>
   :root, [data-theme="dark"] {
@@ -998,14 +999,14 @@
 
   function renderObKey() {
     const box = document.getElementById("obKeyBox");
-    if (!obKeyHex) {
+    if (!obKeyHex || obKeyMasked) {
       box.innerHTML = Array.from({length:16}, () => `<div class="key-chunk v-mono masked">••••</div>`).join("");
       return;
     }
     const upper = obKeyHex.toUpperCase();
     const chunks = [];
     for (let i = 0; i < upper.length; i += 4) chunks.push(upper.slice(i, i + 4));
-    box.innerHTML = chunks.map(c => `<div class="key-chunk v-mono ${obKeyMasked ? 'masked' : 'selectable'}">${esc(c)}</div>`).join("");
+    box.innerHTML = chunks.map(c => `<div class="key-chunk v-mono selectable">${esc(c)}</div>`).join("");
   }
 
   function toggleObKeyMask() { obKeyMasked = !obKeyMasked; renderObKey(); }
@@ -1013,7 +1014,7 @@
 
   function goObStep(n) {
     obStep = Math.max(0, Math.min(4, n));
-    if (obStep !== 2) { obKeyHex = null; }
+    if (obStep !== 2) { obKeyHex = null; renderObKey(); }
     document.querySelectorAll(".ob-pane").forEach(p => p.classList.toggle("hidden", Number(p.dataset.ob) !== obStep));
     document.querySelectorAll(".ob-step-pill").forEach(p => {
       const s = Number(p.dataset.step);
@@ -1340,6 +1341,13 @@
 
   window.__HEARTH_EVENT__ = function(evt) {
     if (evt.type === "toast") { showToast(evt.message); }
+    else if (evt.type === "clear_secrets") {
+      obKeyHex = null;
+      renderObKey();
+      secKeyHex = null;
+      document.getElementById("secKeyPreview").textContent = "•••• •••• •••• •••• •••• ••••";
+      document.getElementById("secRevealBtn").textContent = "Reveal";
+    }
     else if (evt.type === "recovery_key") {
       if (evt.target === "onboarding") { obKeyHex = evt.hex; renderObKey(); }
       else {

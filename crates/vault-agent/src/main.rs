@@ -364,7 +364,9 @@ fn main() -> Result<()> {
             }
             let backup_dir = match opts.backup {
                 Some(Some(p)) => Some(p),
-                Some(None) => default_backup_dir(),
+                Some(None) => Some(default_backup_dir().context(
+                    "could not determine default backup directory (HOME/USERPROFILE unset); pass `--backup PATH` explicitly",
+                )?),
                 None => None,
             };
             let report = paths.reset(&ResetOptions {

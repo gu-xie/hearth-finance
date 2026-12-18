@@ -37,7 +37,9 @@ use tokio::sync::watch;
 use tokio::task::JoinHandle;
 use tray_icon::menu::{CheckMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem};
 use tray_icon::{Icon, TrayIcon, TrayIconBuilder};
-use wry::{WebView, WebViewBuilder};
+use url::Url;
+use wry::{NewWindowResponse, WebView, WebViewBuilder};
+use zeroize::Zeroizing;
 
 static TRAY_TEMPLATE_PNG: &[u8] = include_bytes!("../assets/tray-icon-template.png");
 static UI_HTML: &str = include_str!("../assets/ui.html");
@@ -135,6 +137,18 @@ impl RunningTunnel {
         let _ = self.shutdown_tx.send(true);
         self.handle.abort();
     }
+
+    async fn stop_and_wait(self) {
+        let _ = self.shutdown_tx.send(true);
+        let mut handle = self.handle;
+        if tokio::time::timeout(Duration::from_secs(2), &mut handle)
+            .await
+            .is_err()
+        {
+            handle.abort();
+            let _ = handle.await;
+        }
+    }
 }
 
 struct UiWindow {
@@ -159,6 +173,7 @@ struct AppController {
     connected_since_epoch: Option<i64>,
     latency_ms: Option<u64>,
     auto_update: bool,
+    storage_summary: StorageSummary,
     pairing: PairingSnapshot,
     update: UpdateSnapshot,
     available_release: Option<Release>,
@@ -200,6 +215,11 @@ impl AppController {
             "dark".to_string()
         };
         self.auto_update = cfg.auto_update;
+        self.storage_summary = self.paths.summary();
+    }
+
+    fn refresh_storage(&mut self) {
+        self.storage_summary = self.paths.summary();
     }
 
     fn snapshot(&self) -> UiSnapshot {
@@ -230,7 +250,7 @@ impl AppController {
             latency_ms: self.latency_ms,
             launch_at_login: is_launch_at_login_enabled(),
             auto_update: self.auto_update,
-            storage: self.paths.summary(),
+            storage: self.storage_summary.clone(),
             pairing: self.pairing.clone(),
             update: self.update.clone(),
             logs: self.logs.iter().cloned().collect(),
@@ -256,9 +276,12 @@ impl AppController {
         }
         if let Some(ref ui) = self.ui_window {
             if let Ok(json) = serde_json::to_string(value) {
-                let script =
-                    format!("window.__HEARTH_EVENT__ && window.__HEARTH_EVENT__({json});");
-                let _ = ui.webview.evaluate_script(&script);
+                let json = Zeroizing::new(json);
+                let script = Zeroizing::new(format!(
+                    "window.__HEARTH_EVENT__ && window.__HEARTH_EVENT__({});",
+                    json.as_str()
+                ));
+                let _ = ui.webview.evaluate_script(script.as_str());
             }
         }
     }
@@ -321,6 +344,9 @@ impl AppController {
         let ipc_proxy = proxy.clone();
         let Ok(webview) = WebViewBuilder::new()
             .with_html(UI_HTML)
+            .with_navigation_handler(|url| url == "about:blank")
+            .with_new_window_req_handler(|_, _| NewWindowResponse::Deny)
+            .with_drag_drop_handler(|_| true)
             .with_ipc_handler(move |req| {
                 let _ = ipc_proxy.send_event(GuiEvent::Ipc(req.into_body()));
             })
@@ -377,11 +403,15 @@ fn load_tray_icon() -> Result<Icon> {
 }
 
 fn open_in_browser(url: &str) {
-    if !url.starts_with("https://") && !url.starts_with("http://") {
-        tracing::warn!(%url, "refusing to open non-http URL");
+    let Ok(parsed) = Url::parse(url) else {
+        tracing::warn!(%url, "refusing to open malformed URL");
+        return;
+    };
+    if !matches!(parsed.scheme(), "https" | "http") || parsed.host_str().is_none() {
+        tracing::warn!(%url, "refusing to open non-http(s) URL");
         return;
     }
-    let _ = Command::new("open").arg(url).spawn();
+    let _ = Command::new("open").arg(parsed.as_str()).spawn();
 }
 
 fn copy_to_clipboard(value: &str) -> Result<()> {
@@ -670,6 +700,17 @@ pub fn run_gui(paths: VaultPaths, server_override: Option<String>) -> Result<()>
         connected_since_epoch: None,
         latency_ms: None,
         auto_update: false,
+        storage_summary: StorageSummary {
+            root: String::new(),
+            db_exists: false,
+            db_size_bytes: 0,
+            has_config: false,
+            has_master_key: false,
+            master_key_backend: crate::storage::SecretBackend::None,
+            has_vault_token: false,
+            vault_token_backend: crate::storage::SecretBackend::None,
+            keychain_compiled: cfg!(feature = "keychain"),
+        },
         pairing: PairingSnapshot {
             status: "idle".to_string(),
             ..Default::default()
@@ -798,6 +839,7 @@ pub fn run_gui(paths: VaultPaths, server_override: Option<String>) -> Result<()>
                 event: WindowEvent::CloseRequested,
                 ..
             } => {
+                app.push_event(&serde_json::json!({ "type": "clear_secrets" }));
                 if let Some(ref ui) = app.ui_window {
                     ui.window.set_visible(false);
                 }
@@ -1091,6 +1133,7 @@ pub fn run_gui(paths: VaultPaths, server_override: Option<String>) -> Result<()>
                         let target_view = env.payload["target"].as_str().unwrap_or("security");
                         match app.paths.load_or_create_master_key() {
                             Ok((_k, hex_key)) => {
+                                app.refresh_storage();
                                 app.push_state();
                                 app.push_event(&serde_json::json!({
                                     "type": "recovery_key",
@@ -1110,6 +1153,7 @@ pub fn run_gui(paths: VaultPaths, server_override: Option<String>) -> Result<()>
                         let hex = env.payload["hex"].as_str().unwrap_or("");
                         match app.paths.import_master_key(hex) {
                             Ok(()) => {
+                                app.refresh_storage();
                                 app.log("system", "ok", "Imported recovery key");
                                 app.push_state();
                                 app.push_event(&serde_json::json!({
@@ -1177,7 +1221,19 @@ pub fn run_gui(paths: VaultPaths, server_override: Option<String>) -> Result<()>
                     }
                     "open_url" => {
                         if let Some(url) = env.payload["url"].as_str() {
-                            open_in_browser(url);
+                            let same_origin = Url::parse(url)
+                                .ok()
+                                .zip(Url::parse(&app.server_url).ok())
+                                .is_some_and(|(u, s)| u.origin() == s.origin());
+                            if same_origin {
+                                open_in_browser(url);
+                            } else {
+                                tracing::warn!(%url, "refusing to open verification URL on mismatched origin");
+                                app.push_event(&serde_json::json!({
+                                    "type": "toast",
+                                    "message": "Blocked verification URL on unexpected host",
+                                }));
+                            }
                         }
                     }
                     "open_web_app" => open_in_browser(&app.server_url),
@@ -1260,17 +1316,35 @@ pub fn run_gui(paths: VaultPaths, server_override: Option<String>) -> Result<()>
                         let full = env.payload["full"].as_bool().unwrap_or(false);
                         let backup = env.payload["backup"].as_bool().unwrap_or(false);
                         let revoke = env.payload["revoke"].as_bool().unwrap_or(false);
+                        let backup_dir = if backup {
+                            match default_backup_dir() {
+                                Some(dir) => Some(dir),
+                                None => {
+                                    app.push_event(&serde_json::json!({
+                                        "type": "reset_done",
+                                        "ok": false,
+                                        "full": full,
+                                        "warning": serde_json::Value::Null,
+                                        "error": "Could not determine backup folder (HOME unset); reset aborted.",
+                                    }));
+                                    return;
+                                }
+                            }
+                        } else {
+                            None
+                        };
                         if let Some(h) = app.pairing_handle.take() {
                             h.abort();
                         }
-                        if let Some(t) = app.running_tunnel.take() {
-                            t.stop();
-                        }
+                        let tunnel_to_stop = app.running_tunnel.take();
                         app.tunnel_state = TunnelState::Stopped;
                         let paths = app.paths.clone();
                         let server_url = app.server_url.clone();
                         let reset_proxy = proxy.clone();
                         rt.spawn(async move {
+                            if let Some(t) = tunnel_to_stop {
+                                t.stop_and_wait().await;
+                            }
                             let mut warning = None;
                             if revoke {
                                 if let Ok(Some(token)) = paths.load_vault_token() {
@@ -1290,7 +1364,7 @@ pub fn run_gui(paths: VaultPaths, server_override: Option<String>) -> Result<()>
                             }
                             let opts = ResetOptions {
                                 full,
-                                backup_dir: if backup { default_backup_dir() } else { None },
+                                backup_dir,
                                 remove_launch_agent: true,
                                 clear_keychain: true,
                             };
