@@ -415,6 +415,7 @@ export const api = {
     setup_token: string;
     display_name?: string;
     sync_now?: boolean;
+    replace_connection_id?: string;
   }): Promise<ConnectionWithSyncResponse> =>
     withFallback(
       () =>

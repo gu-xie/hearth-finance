@@ -26,6 +26,7 @@ USAGE:
   hearth-vault check-update
   hearth-vault update
   hearth-vault status [--data-dir PATH]
+  hearth-vault diagnostics [--data-dir PATH]
   hearth-vault export-recovery-key [--data-dir PATH]
   hearth-vault reset [--full] [--backup [PATH]] [--revoke] [--keep-launch-agent] [--yes] [--data-dir PATH]
   hearth-vault --gui [--server https://hearthmoney.app] [--data-dir PATH]
@@ -283,6 +284,149 @@ async fn cmd_run(
     Ok(())
 }
 
+fn redact_claim_path(path: &str) -> String {
+    let mut out = Vec::new();
+    let mut redact_next = false;
+    for seg in path.split('/') {
+        if redact_next && !seg.is_empty() {
+            out.push("redacted");
+            redact_next = false;
+            continue;
+        }
+        out.push(seg);
+        if seg.eq_ignore_ascii_case("claim") {
+            redact_next = true;
+        }
+    }
+    out.join("/")
+}
+
+fn sanitize_server_host(raw: &str) -> String {
+    url::Url::parse(raw)
+        .ok()
+        .and_then(|u| u.host_str().map(String::from))
+        .unwrap_or_else(|| "(invalid server url)".to_string())
+}
+
+fn format_diagnostics_report(db: &hearth_core::db::Database) -> Result<String> {
+    use hearth_core::privacy::{NetworkLogFilter, NetworkLogger};
+    use hearth_core::types::PrivacyScope;
+    use std::fmt::Write as _;
+
+    let conn = db.conn();
+    let mut out = String::new();
+    let _ = writeln!(out, "\nConnections:");
+    let mut cstmt = conn.prepare(
+        "SELECT connector_kind, status, last_sync_at, last_error, config_json
+         FROM connections ORDER BY created_at ASC",
+    )?;
+    let mut has_conns = false;
+    let rows = cstmt.query_map([], |r| {
+        Ok((
+            r.get::<_, String>(0)?,
+            r.get::<_, String>(1)?,
+            r.get::<_, Option<String>>(2)?,
+            r.get::<_, Option<String>>(3)?,
+            r.get::<_, String>(4)?,
+        ))
+    })?;
+    for row in rows {
+        has_conns = true;
+        let (kind, status, last_sync, last_err, cfg_json): (
+            String,
+            String,
+            Option<String>,
+            Option<String>,
+            String,
+        ) = row?;
+        let bridge_host = serde_json::from_str::<serde_json::Value>(&cfg_json)
+            .ok()
+            .and_then(|v| v.get("bridge_host").and_then(|h| h.as_str()).map(String::from));
+        let _ = writeln!(
+            out,
+            "  - [{}] status={}{}{}{}",
+            kind,
+            status,
+            bridge_host
+                .map(|h| format!(" · host={h}"))
+                .unwrap_or_default(),
+            last_sync
+                .map(|s| format!(" · last_sync={s}"))
+                .unwrap_or_default(),
+            if last_err.is_some() {
+                " · has_error=yes"
+            } else {
+                ""
+            }
+        );
+    }
+    if !has_conns {
+        let _ = writeln!(out, "  (none)");
+    }
+
+    let _ = writeln!(out, "\nRecent Outbound Network Telemetry (last 20):");
+    let entries = NetworkLogger::list(
+        conn,
+        &NetworkLogFilter {
+            limit: Some(20),
+            ..Default::default()
+        },
+    )?;
+    if entries.is_empty() {
+        let _ = writeln!(out, "  (none)");
+    } else {
+        for entry in entries {
+            let status_label = if entry.privacy_scope == PrivacyScope::Blocked {
+                "BLOCKED".to_string()
+            } else {
+                entry
+                    .status_code
+                    .map(|s| s.to_string())
+                    .unwrap_or_else(|| "ERR".to_string())
+            };
+            let safe_path = redact_claim_path(&entry.path);
+            let _ = writeln!(
+                out,
+                "  - {} [{}] {} {}{} -> {} ({}ms) scope={}",
+                entry.created_at,
+                entry.purpose.as_str(),
+                entry.method,
+                entry.host,
+                safe_path,
+                status_label,
+                entry.duration_ms,
+                entry.privacy_scope.as_str(),
+            );
+        }
+    }
+
+    Ok(out)
+}
+
+fn cmd_diagnostics(paths: &VaultPaths) -> Result<()> {
+    let cfg = paths.load_config()?;
+    let paired = paths.load_vault_token()?.is_some();
+    println!(
+        "Hearth Vault {} Diagnostics (sanitized — no secrets, paths, account names, or balances)",
+        env!("CARGO_PKG_VERSION")
+    );
+    println!("  Server:   {}", sanitize_server_host(&cfg.server_url));
+    println!("  Paired:   {}", if paired { "yes" } else { "no" });
+
+    let db_path = &paths.db_path;
+    if !db_path.exists() {
+        println!("  Database: not initialized yet");
+        return Ok(());
+    }
+    println!("  Database: initialized");
+
+    let (master_key, _) = paths.load_or_create_master_key()?;
+    let db = hearth_core::db::Database::open_file(db_path, &master_key)
+        .context("failed to open encrypted vault database")?;
+    print!("{}", format_diagnostics_report(&db)?);
+    Ok(())
+}
+
 fn build_tokio_runtime() -> Result<tokio::runtime::Runtime> {
     Ok(tokio::runtime::Builder::new_multi_thread()
         .enable_all()
@@ -346,6 +490,7 @@ fn main() -> Result<()> {
             println!("  Paired:   {}", if paired { "yes" } else { "no" });
             Ok(())
         }
+        "diagnostics" => cmd_diagnostics(&paths),
         "export-recovery-key" => {
             let (_key, hex_key) = paths.load_or_create_master_key()?;
             println!("Store this 64-character recovery key offline (e.g. password manager):");
@@ -411,5 +556,41 @@ fn main() -> Result<()> {
             print_usage();
             Ok(())
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn diagnostics_report_queries_schema_and_redacts_claim_tokens() {
+        use hearth_core::db::{Database, MasterKey};
+        use hearth_core::privacy::{NetworkLogger, RecordNetworkRequest};
+        use hearth_core::types::NetworkPurpose;
+
+        let db = Database::open_in_memory(&MasterKey::from_bytes([3u8; 32])).unwrap();
+        NetworkLogger::record(
+            db.conn(),
+            RecordNetworkRequest {
+                purpose: NetworkPurpose::BankSync,
+                provider_id: "simplefin-test".to_string(),
+                method: "POST".to_string(),
+                raw_url: "https://beta-bridge.simplefin.org/simplefin/claim/SECRET_TOKEN_XYZ"
+                    .to_string(),
+                status_code: Some(307),
+                bytes_sent: 0,
+                bytes_received: 0,
+                duration_ms: 42,
+                blocked: false,
+                error: Some("redirect HTTP 307".to_string()),
+            },
+        )
+        .unwrap();
+
+        let report = format_diagnostics_report(&db).unwrap();
+        assert!(report.contains("beta-bridge.simplefin.org/simplefin/claim/redacted"));
+        assert!(!report.contains("SECRET_TOKEN_XYZ"));
+        assert!(report.contains("-> 307 (42ms)"));
     }
 }

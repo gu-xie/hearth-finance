@@ -16,10 +16,106 @@ use chrono::{DateTime, Duration, Utc};
 use hearth_core::types::{AccountType, ConnectionStatus, ConnectorKind, NetworkPurpose};
 use hearth_core::vault::SecretStore;
 use reqwest::Method;
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 use std::sync::Arc;
 use url::Url;
 use zeroize::Zeroizing;
+
+const SIMPLEFIN_MAX_LOOKBACK_DAYS: i64 = 60;
+
+fn deserialize_null_default<'de, D, T>(deserializer: D) -> Result<T, D::Error>
+where
+    T: Default + Deserialize<'de>,
+    D: Deserializer<'de>,
+{
+    Ok(Option::<T>::deserialize(deserializer)?.unwrap_or_default())
+}
+
+fn decode_setup_token_bytes(raw: &str) -> Result<Vec<u8>, ConnectorError> {
+    let compact: String = raw.chars().filter(|c| !c.is_whitespace()).collect();
+    if compact.is_empty() {
+        return Err(ConnectorError::InvalidConfig(
+            "SimpleFIN setup token is empty".to_string(),
+        ));
+    }
+    base64::engine::general_purpose::STANDARD
+        .decode(&compact)
+        .or_else(|_| base64::engine::general_purpose::STANDARD_NO_PAD.decode(&compact))
+        .or_else(|_| base64::engine::general_purpose::URL_SAFE.decode(&compact))
+        .or_else(|_| base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(&compact))
+        .map_err(|e| {
+            ConnectorError::InvalidConfig(format!("invalid SimpleFIN setup token base64: {e}"))
+        })
+}
+
+fn percent_decode_userinfo(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            if let (Some(hi), Some(lo)) = (hex_val(bytes[i + 1]), hex_val(bytes[i + 2])) {
+                out.push((hi << 4) | lo);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn hex_val(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
+    }
+}
+
+pub type BasicAuthCredentials = (Zeroizing<String>, Option<Zeroizing<String>>);
+
+/// Normalizes a claimed SimpleFIN access URL path so it points to the base bridge path
+/// without duplicating `/accounts`.
+pub fn normalize_simplefin_accounts_url(
+    access_url: &str,
+) -> Result<(Url, Option<BasicAuthCredentials>), ConnectorError> {
+    let mut parsed = Url::parse(access_url.trim())?;
+    if !matches!(parsed.scheme(), "https" | "http") {
+        return Err(ConnectorError::InvalidConfig(
+            "SimpleFIN access URL must use https or http".to_string(),
+        ));
+    }
+    if parsed.host_str().is_none() {
+        return Err(ConnectorError::InvalidConfig(
+            "SimpleFIN access URL is missing a hostname".to_string(),
+        ));
+    }
+
+    let raw_user = parsed.username().to_string();
+    let raw_pass = parsed.password().map(String::from);
+    let _ = parsed.set_username("");
+    let _ = parsed.set_password(None);
+    parsed.set_query(None);
+    parsed.set_fragment(None);
+
+    let trimmed_path = parsed.path().trim_end_matches('/');
+    let base_path = trimmed_path.strip_suffix("/accounts").unwrap_or(trimmed_path);
+    parsed.set_path(&format!("{base_path}/accounts"));
+
+    let auth = if raw_user.is_empty() && raw_pass.is_none() {
+        None
+    } else {
+        Some((
+            Zeroizing::new(percent_decode_userinfo(&raw_user)),
+            raw_pass.map(|p| Zeroizing::new(percent_decode_userinfo(&p))),
+        ))
+    };
+
+    Ok((parsed, auth))
+}
 
 /// Configuration for a SimpleFIN Bridge connection (references only the vault secret key).
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -50,9 +146,7 @@ pub async fn claim_setup_token(
     access_url_secret_key: &str,
     http: &AuditedHttpClient,
 ) -> Result<String, ConnectorError> {
-    let decoded_bytes = base64::engine::general_purpose::STANDARD
-        .decode(setup_token.trim())
-        .map_err(|e| ConnectorError::InvalidConfig(format!("invalid SimpleFIN setup token base64: {e}")))?;
+    let decoded_bytes = decode_setup_token_bytes(setup_token)?;
     let claim_url = Zeroizing::new(
         String::from_utf8(decoded_bytes)
             .map_err(|e| ConnectorError::InvalidConfig(format!("invalid SimpleFIN claim URL UTF-8: {e}")))?,
@@ -65,7 +159,7 @@ pub async fn claim_setup_token(
     }
 
     let resp = http
-        .execute(
+        .execute_with_safe_redirects(
             NetworkPurpose::BankSync,
             Method::POST,
             claim_url.trim(),
@@ -75,15 +169,33 @@ pub async fn claim_setup_token(
         )
         .await?;
 
+    if resp.status == 402 {
+        return Err(ConnectorError::NeedsReauth(
+            "SimpleFIN Bridge subscription required (HTTP 402) — check billing at beta-bridge.simplefin.org".to_string(),
+        ));
+    }
     if resp.status == 403 || resp.status == 401 {
         return Err(ConnectorError::NeedsReauth(
-            "SimpleFIN setup token is invalid or already claimed".to_string(),
+            "SimpleFIN setup token is invalid or already claimed — generate a new Setup Token in SimpleFIN Bridge".to_string(),
         ));
     }
     if resp.status == 429 {
         return Err(ConnectorError::RateLimited(
             "SimpleFIN Bridge rate limit reached".to_string(),
         ));
+    }
+    if (300..400).contains(&resp.status) {
+        let target = resp
+            .location
+            .as_deref()
+            .map(|l| format!(" to {l}"))
+            .unwrap_or_default();
+        return Err(ConnectorError::UpstreamStatus {
+            status: resp.status,
+            message: format!(
+                "SimpleFIN setup token claim redirected{target} and was blocked by host policy"
+            ),
+        });
     }
     if !(200..300).contains(&resp.status) {
         return Err(ConnectorError::UpstreamStatus {
@@ -93,7 +205,12 @@ pub async fn claim_setup_token(
     }
 
     let access_url = Zeroizing::new(resp.body.trim().to_string());
-    let parsed_access = Url::parse(&access_url)?;
+    let (parsed_access, auth) = normalize_simplefin_accounts_url(&access_url)?;
+    if auth.is_none() {
+        return Err(ConnectorError::InvalidConfig(
+            "claimed SimpleFIN URL is missing embedded credentials".to_string(),
+        ));
+    }
     let host = parsed_access
         .host_str()
         .ok_or_else(|| ConnectorError::InvalidConfig("claimed SimpleFIN URL missing host".to_string()))?
@@ -136,15 +253,7 @@ impl SimpleFinConnector {
         balances_only: bool,
     ) -> Result<(SimpleFinResponse, u64), ConnectorError> {
         let access_url = self.load_access_url()?;
-        let mut parsed = Url::parse(access_url.trim())?;
-
-        let username = Zeroizing::new(parsed.username().to_string());
-        let password = parsed.password().map(|p| Zeroizing::new(p.to_string()));
-        let _ = parsed.set_username("");
-        let _ = parsed.set_password(None);
-
-        let base_path = parsed.path().trim_end_matches('/');
-        parsed.set_path(&format!("{base_path}/accounts"));
+        let (mut parsed, auth) = normalize_simplefin_accounts_url(access_url.as_str())?;
 
         {
             let mut qp = parsed.query_pairs_mut();
@@ -158,26 +267,49 @@ impl SimpleFinConnector {
             }
         }
 
-        let basic_auth = if username.is_empty() {
-            None
-        } else {
-            Some((username.as_str(), password.as_deref().map(String::as_str)))
-        };
+        let basic_auth = auth
+            .as_ref()
+            .map(|(u, p)| (u.as_str(), p.as_deref().map(String::as_str)));
 
         let resp = self
             .http
-            .execute(purpose, Method::GET, parsed.as_str(), basic_auth, None, None)
+            .execute_with_safe_redirects(
+                purpose,
+                Method::GET,
+                parsed.as_str(),
+                basic_auth,
+                None,
+                None,
+            )
             .await?;
 
+        if resp.status == 402 {
+            return Err(ConnectorError::NeedsReauth(
+                "SimpleFIN Bridge subscription required (HTTP 402) — check billing at beta-bridge.simplefin.org".to_string(),
+            ));
+        }
         if resp.status == 401 || resp.status == 403 {
             return Err(ConnectorError::NeedsReauth(
-                "SimpleFIN Bridge rejected credentials (re-link required)".to_string(),
+                "SimpleFIN Bridge rejected credentials — generate a fresh Setup Token in SimpleFIN Bridge and reconnect".to_string(),
             ));
         }
         if resp.status == 429 {
             return Err(ConnectorError::RateLimited(
-                "SimpleFIN Bridge rate limit exceeded".to_string(),
+                "SimpleFIN Bridge rate limit exceeded — SimpleFIN allows ~24 syncs/day; try again later".to_string(),
             ));
+        }
+        if (300..400).contains(&resp.status) {
+            let target = resp
+                .location
+                .as_deref()
+                .map(|l| format!(" to {l}"))
+                .unwrap_or_default();
+            return Err(ConnectorError::UpstreamStatus {
+                status: resp.status,
+                message: format!(
+                    "SimpleFIN Bridge /accounts redirected{target} and was blocked by host policy"
+                ),
+            });
         }
         if !(200..300).contains(&resp.status) {
             return Err(ConnectorError::UpstreamStatus {
@@ -224,14 +356,20 @@ impl FinanceConnector for SimpleFinConnector {
         &self,
         cursor: Option<&str>,
     ) -> Result<ConnectorSyncBatch, ConnectorError> {
+        let min_allowed_ts = (Utc::now() - Duration::days(SIMPLEFIN_MAX_LOOKBACK_DAYS)).timestamp();
         let start_date_unix = cursor
             .and_then(|c| serde_json::from_str::<SimpleFinCursor>(c).ok())
             .map(|c| {
-                // Overlap by 7 days to capture pending-to-posted settlements safely.
-                c.last_sync_unix.saturating_sub(7 * 86_400)
+                // Overlap by 7 days to capture pending-to-posted settlements safely,
+                // while respecting SimpleFIN's 60-day maximum lookback ceiling.
+                c.last_sync_unix.saturating_sub(7 * 86_400).max(min_allowed_ts)
             })
             .unwrap_or_else(|| {
-                (Utc::now() - Duration::days(self.config.default_lookback_days.max(1))).timestamp()
+                let lookback = self
+                    .config
+                    .default_lookback_days
+                    .clamp(1, SIMPLEFIN_MAX_LOOKBACK_DAYS);
+                (Utc::now() - Duration::days(lookback)).timestamp()
             });
 
         let (payload, _) = self
@@ -253,9 +391,9 @@ impl FinanceConnector for SimpleFinConnector {
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct SimpleFinResponse {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub errors: Vec<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub accounts: Vec<SimpleFinAccount>,
 }
 
@@ -272,8 +410,9 @@ pub struct SimpleFinOrg {
 #[derive(Debug, Clone, Deserialize)]
 pub struct SimpleFinAccount {
     pub id: String,
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub name: String,
-    #[serde(default = "default_usd")]
+    #[serde(default = "default_usd", deserialize_with = "deserialize_null_default")]
     pub currency: String,
     pub balance: String,
     #[serde(rename = "available-balance", default)]
@@ -282,17 +421,17 @@ pub struct SimpleFinAccount {
     pub balance_date: Option<i64>,
     #[serde(default)]
     pub org: Option<SimpleFinOrg>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub transactions: Vec<SimpleFinTransaction>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct SimpleFinTransaction {
     pub id: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub posted: i64,
     pub amount: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub description: String,
     #[serde(default)]
     pub payee: Option<String>,
@@ -334,7 +473,12 @@ pub fn map_simplefin_batch(payload: SimpleFinResponse) -> Result<ConnectorSyncBa
             .and_then(|o| o.name.clone().or_else(|| o.domain.clone()))
             .unwrap_or_else(|| "SimpleFIN Institution".to_string());
 
-        let account_type = infer_account_type(&acct.name, balance_cents);
+        let account_name = if acct.name.trim().is_empty() {
+            "SimpleFIN Account".to_string()
+        } else {
+            acct.name.trim().to_string()
+        };
+        let account_type = infer_account_type(&account_name, balance_cents);
         let currency = if acct.currency.trim().is_empty() {
             "USD".to_string()
         } else {
@@ -343,8 +487,8 @@ pub fn map_simplefin_batch(payload: SimpleFinResponse) -> Result<ConnectorSyncBa
 
         accounts.push(ConnectorAccount {
             external_id: acct.id.clone(),
-            name: acct.name.clone(),
-            mask: extract_mask_from_name(&acct.name),
+            name: account_name.clone(),
+            mask: extract_mask_from_name(&account_name),
             institution_name,
             account_type,
             account_subtype: None,
@@ -523,5 +667,223 @@ mod tests {
         assert_eq!(batch.transactions[1].external_id.as_deref(), Some("TRN-101"));
         assert_eq!(batch.transactions[1].amount_cents, -8400);
         assert!(batch.transactions[1].is_pending);
+    }
+
+    #[test]
+    fn normalizes_trailing_accounts_path_and_decodes_userinfo_and_null_json() {
+        let (url, auth) = normalize_simplefin_accounts_url(
+            "https://user%2B1:p%40ss%2F2@beta-bridge.simplefin.org/simplefin/accounts/",
+        )
+        .unwrap();
+        assert_eq!(url.as_str(), "https://beta-bridge.simplefin.org/simplefin/accounts");
+        let (u, p) = auth.unwrap();
+        assert_eq!(u.as_str(), "user+1");
+        assert_eq!(p.as_deref().map(String::as_str), Some("p@ss/2"));
+
+        let null_json = r#"{
+            "errors": null,
+            "accounts": [
+                {
+                    "id": "ACT-null-1",
+                    "name": null,
+                    "currency": null,
+                    "balance": "425.00",
+                    "transactions": [
+                        {
+                            "id": "TRN-null-1",
+                            "posted": null,
+                            "amount": "-12.50",
+                            "description": null,
+                            "payee": "Corner Shop"
+                        }
+                    ]
+                }
+            ]
+        }"#;
+        let parsed = parse_simplefin_payload(null_json).unwrap();
+        let batch = map_simplefin_batch(parsed).unwrap();
+        assert_eq!(batch.accounts.len(), 1);
+        assert_eq!(batch.accounts[0].name, "SimpleFIN Account");
+        assert_eq!(batch.accounts[0].current_balance_cents, 42_500);
+        assert_eq!(batch.accounts[0].currency, "USD");
+        assert_eq!(batch.transactions.len(), 1);
+        assert_eq!(batch.transactions[0].merchant_name, "Corner Shop");
+
+        // Null balance must be rejected rather than silently overwriting with zero.
+        let null_balance_json = r#"{"errors":[],"accounts":[{"id":"ACT-bad","name":"Checking","balance":null}]}"#;
+        assert!(parse_simplefin_payload(null_balance_json).is_err());
+    }
+
+    async fn spawn_mock_http(
+        responses: Vec<(&'static str, String)>,
+    ) -> (std::net::SocketAddr, tokio::task::JoinHandle<Vec<String>>) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let handle = tokio::spawn(async move {
+            let mut recorded = Vec::new();
+            for (_label, raw_resp) in responses {
+                let (mut sock, _) = listener.accept().await.unwrap();
+                let mut buf = vec![0u8; 4096];
+                let n = sock.read(&mut buf).await.unwrap();
+                recorded.push(String::from_utf8_lossy(&buf[..n]).to_string());
+                sock.write_all(raw_resp.as_bytes()).await.unwrap();
+                let _ = sock.shutdown().await;
+            }
+            recorded
+        });
+        (addr, handle)
+    }
+
+    #[tokio::test]
+    async fn follows_same_host_307_redirects_for_claim_and_accounts_with_audit_log() {
+        use hearth_core::db::{Database, MasterKey};
+        use hearth_core::privacy::{NetworkLogFilter, NetworkLogger};
+        use hearth_core::vault::InMemorySecretStore;
+        use std::sync::Mutex;
+
+        let master_key = MasterKey::from_bytes([7u8; 32]);
+        let db = Arc::new(Mutex::new(Database::open_in_memory(&master_key).unwrap()));
+        let secrets = Arc::new(InMemorySecretStore::new());
+
+        let accounts_json = r#"{"errors":[],"accounts":[{"id":"ACT-1","name":"Main Checking (...1234)","currency":"USD","balance":"1250.00","transactions":[]}]}"#;
+
+        // Bind first so we know exact addr to put in the claimed access URL response.
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let access_url = format!("http://user%2B1:p%40ss%2F2@{addr}/simplefin");
+        let access_body = access_url.clone();
+        let server_task = tokio::spawn(async move {
+            let responses = vec![
+                "HTTP/1.1 307 Temporary Redirect\r\nLocation: /simplefin/v2/claim/ok\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_string(),
+                format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    access_body.len(),
+                    access_body
+                ),
+                "HTTP/1.1 307 Temporary Redirect\r\nLocation: /simplefin/v2/accounts?pending=1\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_string(),
+                format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    accounts_json.len(),
+                    accounts_json
+                ),
+            ];
+            let mut captured = Vec::new();
+            for raw_resp in responses {
+                let (mut sock, _) = listener.accept().await.unwrap();
+                let mut buf = vec![0u8; 4096];
+                let n = sock.read(&mut buf).await.unwrap();
+                captured.push(String::from_utf8_lossy(&buf[..n]).to_string());
+                sock.write_all(raw_resp.as_bytes()).await.unwrap();
+                let _ = sock.shutdown().await;
+            }
+            captured
+        });
+
+        let http = AuditedHttpClient::new("simplefin-test", false, Some(Arc::clone(&db))).unwrap();
+        let claim_url = format!("http://{addr}/simplefin/claim/token123");
+        let setup_token = base64::engine::general_purpose::STANDARD.encode(claim_url.as_bytes());
+        let host = claim_setup_token(&setup_token, secrets.as_ref(), "sfin.url", &http)
+            .await
+            .unwrap();
+        assert_eq!(host, "127.0.0.1");
+
+        let connector = SimpleFinConnector::new(
+            SimpleFinConfig {
+                access_url_secret_key: "sfin.url".to_string(),
+                default_lookback_days: 30,
+            },
+            secrets,
+            http,
+        );
+        let batch = connector.sync_transactions(None).await.unwrap();
+        assert_eq!(batch.accounts.len(), 1);
+        assert_eq!(batch.accounts[0].current_balance_cents, 125_000);
+
+        let captured = server_task.await.unwrap();
+        assert!(captured[0].starts_with("POST /simplefin/claim/token123 "));
+        assert!(captured[1].starts_with("POST /simplefin/v2/claim/ok "));
+        assert!(captured[2].starts_with("GET /simplefin/accounts?"));
+        assert!(captured[3].starts_with("GET /simplefin/v2/accounts?pending=1 "));
+        let expected_auth = base64::engine::general_purpose::STANDARD.encode("user+1:p@ss/2");
+        assert!(
+            captured[3].contains(&format!("authorization: Basic {expected_auth}"))
+                || captured[3].contains(&format!("Authorization: Basic {expected_auth}")),
+            "expected decoded basic auth preserved on same-host 307 redirect"
+        );
+
+        let logs = {
+            let guard = db.lock().unwrap();
+            NetworkLogger::list(guard.conn(), &NetworkLogFilter::default()).unwrap()
+        };
+        assert_eq!(logs.len(), 4);
+        assert!(logs.iter().all(|l| !l.path.contains("pending=1")));
+        assert!(logs.iter().all(|l| !l.path.contains("token123")));
+        assert!(logs.iter().any(|l| l.path == "/simplefin/claim/redacted"));
+    }
+
+    #[tokio::test]
+    async fn blocks_cross_domain_307_redirect_and_maps_http_402() {
+        use hearth_core::db::{Database, MasterKey};
+        use hearth_core::privacy::{NetworkLogFilter, NetworkLogger};
+        use hearth_core::vault::InMemorySecretStore;
+        use std::sync::Mutex;
+
+        let master_key = MasterKey::from_bytes([8u8; 32]);
+        let db = Arc::new(Mutex::new(Database::open_in_memory(&master_key).unwrap()));
+        let secrets = Arc::new(InMemorySecretStore::new());
+
+        let (addr, server_task) = spawn_mock_http(vec![
+            (
+                "evil_redirect",
+                "HTTP/1.1 307 Temporary Redirect\r\nLocation: https://evil.example.com/steal?token=secret\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_string(),
+            ),
+            (
+                "payment_required",
+                "HTTP/1.1 402 Payment Required\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_string(),
+            ),
+        ])
+        .await;
+
+        secrets
+            .set("sfin.url", &format!("http://u:p@{addr}/simplefin"))
+            .unwrap();
+        let http = AuditedHttpClient::new("simplefin-sec", false, Some(Arc::clone(&db))).unwrap();
+        let connector = SimpleFinConnector::new(
+            SimpleFinConfig {
+                access_url_secret_key: "sfin.url".to_string(),
+                default_lookback_days: 30,
+            },
+            secrets,
+            http,
+        );
+
+        let err = connector.sync_transactions(None).await.unwrap_err();
+        match err {
+            ConnectorError::UpstreamStatus { status, message } => {
+                assert_eq!(status, 307);
+                assert!(message.contains("https://evil.example.com/steal"));
+                assert!(!message.contains("token=secret"));
+            }
+            other => panic!("expected blocked 307 UpstreamStatus, got {other:?}"),
+        }
+
+        let err_402 = connector.sync_transactions(None).await.unwrap_err();
+        assert!(matches!(err_402, ConnectorError::NeedsReauth(_)));
+        assert!(err_402.to_string().contains("402"));
+
+        let _ = server_task.await.unwrap();
+        let logs = {
+            let guard = db.lock().unwrap();
+            NetworkLogger::list(guard.conn(), &NetworkLogFilter::default()).unwrap()
+        };
+        assert!(logs.iter().any(|l| {
+            l.privacy_scope == hearth_core::types::PrivacyScope::Blocked
+                && l.host == "evil.example.com"
+        }));
     }
 }

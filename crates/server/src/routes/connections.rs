@@ -473,6 +473,8 @@ pub struct SyncResult {
     pub synced_connections: usize,
     pub failed: usize,
     pub skipped_local_only: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<String>,
 }
 
 fn serialize_top_ai_scores(scores: &BTreeMap<String, f64>) -> Option<String> {
@@ -537,6 +539,7 @@ async fn run_connection_sync(
         synced_connections: 1,
         failed: 0,
         skipped_local_only: false,
+        warnings: batch.warnings.clone(),
     };
 
     let mut newly_synced_account_ids: Vec<String> = Vec::new();
@@ -657,12 +660,17 @@ async fn run_connection_sync(
             result.promoted_pending += summary.promoted_pending;
         }
 
+        let warning_summary = if batch.warnings.is_empty() {
+            None
+        } else {
+            Some(batch.warnings.join("; "))
+        };
         conn.execute(
             "UPDATE connections
-             SET status = 'healthy', last_sync_at = ?1, last_error = NULL,
-                 cursor_json = COALESCE(?2, cursor_json), updated_at = ?1
-             WHERE id = ?3",
-            rusqlite::params![now_str, batch.next_cursor, record.id],
+             SET status = 'healthy', last_sync_at = ?1, last_error = ?2,
+                 cursor_json = COALESCE(?3, cursor_json), updated_at = ?1
+             WHERE id = ?4",
+            rusqlite::params![now_str, warning_summary, batch.next_cursor, record.id],
         )?;
     }
 
@@ -884,6 +892,7 @@ struct ClaimSimpleFinRequest {
     setup_token: String,
     display_name: Option<String>,
     sync_now: Option<bool>,
+    replace_connection_id: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -916,27 +925,136 @@ async fn claim_simplefin(
         .take(80)
         .collect::<String>();
 
-    let conn_id = format!("conn-{}", Uuid::new_v4());
+    let replacing_existing = if let Some(replace_id) = req
+        .replace_connection_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        let existing = load_connection_by_id(&state, replace_id)?;
+        ensure_connection_access(&existing, &user)?;
+        if existing.connector_kind != ConnectorKind::Simplefin {
+            return Err(ApiError::bad_request(
+                "replace_connection_id must refer to an existing SimpleFIN connection",
+            ));
+        }
+        Some(existing)
+    } else {
+        None
+    };
+
+    let conn_id = replacing_existing
+        .as_ref()
+        .map(|c| c.id.clone())
+        .unwrap_or_else(|| format!("conn-{}", Uuid::new_v4()));
     let access_url_key = format!("connector.{conn_id}.access_url");
+    // Preserve previous secret when replacing so a failed DB update never destroys working credentials.
+    let previous_secret = if replacing_existing.is_some() {
+        state.vault.get(&access_url_key)?
+    } else {
+        None
+    };
 
     // Accept either a raw base64 SimpleFIN setup token or an already-claimed access URL.
-    let claimed_host = if raw_token.starts_with("http://") || raw_token.starts_with("https://") {
-        let parsed = Url::parse(raw_token)
-            .map_err(|_| ApiError::bad_request("invalid SimpleFIN access URL"))?;
-        state.vault.set(&access_url_key, raw_token)?;
-        parsed.host_str().unwrap_or("simplefin").to_string()
+    // Stage into an ephemeral store and validate before touching the live vault so a failed
+    // reconnect never destroys existing working credentials.
+    let (claimed_host, staged_access_url) = if raw_token.starts_with("http://")
+        || raw_token.starts_with("https://")
+    {
+        let (parsed, auth) =
+            hearth_connectors::simplefin::normalize_simplefin_accounts_url(raw_token)?;
+        let host = parsed
+            .host_str()
+            .filter(|h| !h.is_empty())
+            .ok_or_else(|| ApiError::bad_request("SimpleFIN access URL is missing a hostname"))?
+            .to_string();
+        if auth.is_none() && !state.demo_mode {
+            return Err(ApiError::bad_request(
+                "SimpleFIN access URL must include embedded credentials (or paste a base64 Setup Token)",
+            ));
+        }
+        if !state.demo_mode {
+            let temp_vault = Arc::new(hearth_core::vault::InMemorySecretStore::new());
+            temp_vault.set(&access_url_key, raw_token)?;
+            let http = AuditedHttpClient::new(
+                format!("simplefin-validate-{conn_id}"),
+                state.local_only_mode(),
+                Some(Arc::clone(&state.db)),
+            )?;
+            let probe = SimpleFinConnector::new(
+                SimpleFinConfig {
+                    access_url_secret_key: access_url_key.clone(),
+                    default_lookback_days: 90,
+                },
+                temp_vault,
+                http,
+            );
+            probe.health_check().await?;
+        }
+        (host, zeroize::Zeroizing::new(raw_token.to_string()))
     } else if state.demo_mode {
-        state
-            .vault
-            .set(&access_url_key, "https://demo:demo@beta-bridge.simplefin.org/simplefin")?;
-        "beta-bridge.simplefin.org".to_string()
+        (
+            "beta-bridge.simplefin.org".to_string(),
+            zeroize::Zeroizing::new(
+                "https://demo:demo@beta-bridge.simplefin.org/simplefin".to_string(),
+            ),
+        )
     } else {
+        let temp_vault: Arc<dyn hearth_core::vault::SecretStore> =
+            Arc::new(hearth_core::vault::InMemorySecretStore::new());
         let http = AuditedHttpClient::new(
             format!("simplefin-claim-{conn_id}"),
             state.local_only_mode(),
             Some(Arc::clone(&state.db)),
         )?;
-        claim_setup_token(raw_token, state.vault.as_ref(), &access_url_key, &http).await?
+        let host = claim_setup_token(raw_token, temp_vault.as_ref(), &access_url_key, &http).await?;
+        if replacing_existing.is_some() {
+            let probe_http = AuditedHttpClient::new(
+                format!("simplefin-validate-{conn_id}"),
+                state.local_only_mode(),
+                Some(Arc::clone(&state.db)),
+            )?;
+            let probe = SimpleFinConnector::new(
+                SimpleFinConfig {
+                    access_url_secret_key: access_url_key.clone(),
+                    default_lookback_days: 90,
+                },
+                Arc::clone(&temp_vault),
+                probe_http,
+            );
+            probe.health_check().await?;
+        }
+        let claimed = temp_vault
+            .get(&access_url_key)?
+            .ok_or_else(|| ApiError::internal("claimed SimpleFIN access URL missing from staging store"))?;
+        (host, claimed)
+    };
+
+    state.vault.set(&access_url_key, &staged_access_url)?;
+
+    let rollback_vault = |vault: &dyn hearth_core::vault::SecretStore,
+                          key: &str,
+                          prev: Option<&str>| {
+        match prev {
+            Some(secret) => {
+                if let Err(restore_err) = vault.set(key, secret) {
+                    tracing::error!(
+                        secret_key = key,
+                        error = %restore_err,
+                        "failed to restore previous SimpleFIN vault secret after DB rollback"
+                    );
+                }
+            }
+            None => {
+                if let Err(delete_err) = vault.delete(key) {
+                    tracing::error!(
+                        secret_key = key,
+                        error = %delete_err,
+                        "failed to remove staged SimpleFIN vault secret after DB rollback"
+                    );
+                }
+            }
+        }
     };
 
     let config_json = serde_json::json!({
@@ -946,39 +1064,85 @@ async fn claim_simplefin(
     .to_string();
 
     let now = Utc::now().to_rfc3339();
-    let mut record = HearthConnection {
-        id: conn_id,
-        owner_user_id: user.id.clone(),
-        connector_kind: ConnectorKind::Simplefin,
-        display_name,
-        status: ConnectionStatus::Healthy,
-        last_sync_at: None,
-        last_error: None,
-        cursor_json: None,
-        config_json,
-        created_at: now.clone(),
-        updated_at: now,
+    let mut record = if let Some(mut existing) = replacing_existing {
+        existing.display_name = display_name;
+        existing.status = ConnectionStatus::Healthy;
+        existing.last_sync_at = None;
+        existing.last_error = None;
+        existing.cursor_json = None;
+        existing.config_json = config_json;
+        existing.updated_at = now.clone();
+        let db_res = (|| -> ApiResult<()> {
+            let db = state.lock_db()?;
+            let updated = db.conn().execute(
+                "UPDATE connections
+                 SET display_name = ?1, status = 'healthy', last_sync_at = NULL,
+                     last_error = NULL, cursor_json = NULL, config_json = ?2, updated_at = ?3
+                 WHERE id = ?4",
+                rusqlite::params![
+                    existing.display_name,
+                    existing.config_json,
+                    existing.updated_at,
+                    existing.id,
+                ],
+            )?;
+            if updated != 1 {
+                return Err(ApiError::not_found(format!(
+                    "connection '{}' no longer exists",
+                    existing.id
+                )));
+            }
+            Ok(())
+        })();
+        if let Err(err) = db_res {
+            rollback_vault(
+                state.vault.as_ref(),
+                &access_url_key,
+                previous_secret.as_deref().map(String::as_str),
+            );
+            return Err(err);
+        }
+        existing
+    } else {
+        let created = HearthConnection {
+            id: conn_id,
+            owner_user_id: user.id.clone(),
+            connector_kind: ConnectorKind::Simplefin,
+            display_name,
+            status: ConnectionStatus::Healthy,
+            last_sync_at: None,
+            last_error: None,
+            cursor_json: None,
+            config_json,
+            created_at: now.clone(),
+            updated_at: now,
+        };
+        let db_res = (|| -> ApiResult<()> {
+            let db = state.lock_db()?;
+            db.conn().execute(
+                "INSERT INTO connections (
+                    id, owner_user_id, connector_kind, display_name, status,
+                    last_sync_at, last_error, cursor_json, config_json, created_at, updated_at
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, NULL, NULL, NULL, ?6, ?7, ?8)",
+                rusqlite::params![
+                    created.id,
+                    created.owner_user_id,
+                    created.connector_kind.as_str(),
+                    created.display_name,
+                    created.status.as_str(),
+                    created.config_json,
+                    created.created_at,
+                    created.updated_at,
+                ],
+            )?;
+            Ok(())
+        })();
+        if let Err(err) = db_res {
+            rollback_vault(state.vault.as_ref(), &access_url_key, None);
+            return Err(err);
+        }
+        created
     };
-
-    {
-        let db = state.lock_db()?;
-        db.conn().execute(
-            "INSERT INTO connections (
-                id, owner_user_id, connector_kind, display_name, status,
-                last_sync_at, last_error, cursor_json, config_json, created_at, updated_at
-             ) VALUES (?1, ?2, ?3, ?4, ?5, NULL, NULL, NULL, ?6, ?7, ?8)",
-            rusqlite::params![
-                record.id,
-                record.owner_user_id,
-                record.connector_kind.as_str(),
-                record.display_name,
-                record.status.as_str(),
-                record.config_json,
-                record.created_at,
-                record.updated_at,
-            ],
-        )?;
-    }
 
     // SimpleFIN setup tokens are single-use: keep the persisted connection even if the
     // initial sync hits a transient error.

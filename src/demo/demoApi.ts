@@ -2061,15 +2061,34 @@ export const demoApi = {
     setup_token: string;
     display_name?: string;
     sync_now?: boolean;
+    replace_connection_id?: string;
   }): Promise<ConnectionWithSyncResponse> {
     if (!input.setup_token.trim()) {
       throw new Error("setup_token is required");
     }
-    const conn = await this.addConnection({
-      connector_kind: "simplefin",
-      display_name: input.display_name?.trim() || "SimpleFIN Bridge",
-      config: { bridge_host: "beta-bridge.simplefin.org" },
-    });
+    let conn: Connection;
+    const replaceId = input.replace_connection_id?.trim();
+    if (replaceId) {
+      const existing = state.connections.find((c) => c.id === replaceId);
+      if (!existing) {
+        throw new Error(`connection '${replaceId}' not found`);
+      }
+      if (existing.connector_kind !== "simplefin") {
+        throw new Error("replace_connection_id must refer to an existing SimpleFIN connection");
+      }
+      existing.display_name = input.display_name?.trim() || existing.display_name;
+      existing.status = "healthy";
+      existing.last_sync_at = null;
+      existing.last_error = null;
+      existing.updated_at = new Date().toISOString();
+      conn = { ...existing };
+    } else {
+      conn = await this.addConnection({
+        connector_kind: "simplefin",
+        display_name: input.display_name?.trim() || "SimpleFIN Bridge",
+        config: { bridge_host: "beta-bridge.simplefin.org" },
+      });
+    }
     const sync = input.sync_now
       ? { added: 0, promoted_pending: 0, updated_accounts: 1, connection_id: conn.id, synced_connections: 1, failed: 0, skipped_local_only: false }
       : undefined;

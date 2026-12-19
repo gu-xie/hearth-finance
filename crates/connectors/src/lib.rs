@@ -163,7 +163,12 @@ pub struct AuditedHttpResponse {
     pub status: u16,
     pub body: String,
     pub duration_ms: u64,
+    /// Sanitized `Location` header target when a 3xx redirect response was received
+    /// (query string and URL userinfo stripped).
+    pub location: Option<String>,
 }
+
+const MAX_SAFE_REDIRECTS: usize = 5;
 
 /// Read-only HTTP client wrapper that enforces:
 /// 1. `reqwest::redirect::Policy::none()` (no automatic redirects).
@@ -186,8 +191,9 @@ impl AuditedHttpClient {
     ) -> Result<Self, ConnectorError> {
         let client = Client::builder()
             .redirect(reqwest::redirect::Policy::none())
-            .timeout(Duration::from_secs(30))
-            .user_agent("hearth-money/0.1 (read-only)")
+            .connect_timeout(Duration::from_secs(15))
+            .timeout(Duration::from_secs(90))
+            .user_agent("hearth-money/0.9 (read-only)")
             .build()
             .map_err(|e| ConnectorError::Http(format!("failed to build HTTP client: {e}")))?;
 
@@ -214,8 +220,9 @@ impl AuditedHttpClient {
 
         let client = Client::builder()
             .redirect(reqwest::redirect::Policy::none())
-            .timeout(Duration::from_secs(30))
-            .user_agent("hearth-money/0.1 (read-only)")
+            .connect_timeout(Duration::from_secs(15))
+            .timeout(Duration::from_secs(90))
+            .user_agent("hearth-money/0.9 (read-only)")
             .identity(identity)
             .build()
             .map_err(|e| ConnectorError::Http(format!("failed to build mTLS HTTP client: {e}")))?;
@@ -245,7 +252,8 @@ impl AuditedHttpClient {
         }
     }
 
-    /// Sends an HTTP request after verifying `local_only_mode` and records it in `network_log`.
+    /// Sends a single HTTP request after verifying `local_only_mode` and records it in `network_log`.
+    /// Does not follow redirects automatically.
     #[allow(clippy::too_many_arguments)]
     pub async fn execute(
         &self,
@@ -256,8 +264,118 @@ impl AuditedHttpClient {
         headers: Option<HeaderMap>,
         body: Option<String>,
     ) -> Result<AuditedHttpResponse, ConnectorError> {
+        let (resp, _raw_loc) = self
+            .execute_once(purpose, method, raw_url, basic_auth, headers, body, false)
+            .await?;
+        Ok(resp)
+    }
+
+    /// Sends an HTTP request and follows safe **same-origin** redirects
+    /// (`301`/`302`/`303`/`307`/`308`) up to [`MAX_SAFE_REDIRECTS`] hops, strictly enforcing:
+    /// - Exact same host and port (or default-port HTTP -> HTTPS upgrade on the same host),
+    /// - No cross-host credential or header forwarding,
+    /// - No HTTPS -> HTTP downgrades,
+    /// - No embedded credentials in `Location`,
+    /// - Method/body preservation for `307`/`308` (`POST` -> `GET` on `301`/`302`/`303`),
+    /// - Full sanitized audit logging of every hop in `network_log` (with claim tokens redacted).
+    #[allow(clippy::too_many_arguments)]
+    pub async fn execute_with_safe_redirects(
+        &self,
+        purpose: NetworkPurpose,
+        mut method: Method,
+        raw_url: &str,
+        basic_auth: Option<(&str, Option<&str>)>,
+        headers: Option<HeaderMap>,
+        mut body: Option<String>,
+    ) -> Result<AuditedHttpResponse, ConnectorError> {
+        let mut current_url = url::Url::parse(raw_url)?;
+        let origin_url = current_url.clone();
+        let mut total_duration_ms: u64 = 0;
+
+        for hop in 0..=MAX_SAFE_REDIRECTS {
+            let (mut resp, raw_location) = self
+                .execute_once(
+                    purpose,
+                    method.clone(),
+                    current_url.as_str(),
+                    basic_auth,
+                    headers.clone(),
+                    body.clone(),
+                    true,
+                )
+                .await?;
+            total_duration_ms = total_duration_ms.saturating_add(resp.duration_ms);
+            resp.duration_ms = total_duration_ms;
+
+            if !matches!(resp.status, 301 | 302 | 303 | 307 | 308) {
+                return Ok(resp);
+            }
+
+            let Some(loc_header) = raw_location else {
+                return Ok(resp);
+            };
+            if hop == MAX_SAFE_REDIRECTS {
+                return Err(ConnectorError::UpstreamStatus {
+                    status: resp.status,
+                    message: format!(
+                        "too many redirects (max {MAX_SAFE_REDIRECTS}) while contacting {}",
+                        origin_url.host_str().unwrap_or("upstream")
+                    ),
+                });
+            }
+
+            let next_url = match current_url.join(loc_header.trim()) {
+                Ok(u) => u,
+                Err(_) => return Ok(resp),
+            };
+
+            if !is_safe_same_origin_redirect(&origin_url, &current_url, &next_url) {
+                let safe_target = sanitize_url_for_log(&next_url);
+                self.record_audit(RecordNetworkRequest {
+                    purpose,
+                    provider_id: self.provider_id.clone(),
+                    method: method.as_str().to_string(),
+                    raw_url: safe_target.clone(),
+                    status_code: Some(i32::from(resp.status)),
+                    bytes_sent: 0,
+                    bytes_received: 0,
+                    duration_ms: 0,
+                    blocked: true,
+                    error: Some(format!(
+                        "redirect HTTP {} blocked by same-origin policy -> {}",
+                        resp.status, safe_target
+                    )),
+                });
+                return Ok(resp);
+            }
+
+            // Preserve HTTP method and body for 307/308; per RFC 9110 switch POST -> GET for 301/302/303.
+            if matches!(resp.status, 301..=303) && method == Method::POST {
+                method = Method::GET;
+                body = None;
+            }
+            current_url = next_url;
+        }
+
+        Err(ConnectorError::Http("redirect loop terminated unexpectedly".to_string()))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn execute_once(
+        &self,
+        purpose: NetworkPurpose,
+        method: Method,
+        raw_url: &str,
+        basic_auth: Option<(&str, Option<&str>)>,
+        headers: Option<HeaderMap>,
+        body: Option<String>,
+        allow_safe_redirects: bool,
+    ) -> Result<(AuditedHttpResponse, Option<String>), ConnectorError> {
         let method_str = method.as_str().to_string();
         let bytes_sent = body.as_ref().map_or(0, |b| b.len() as i64);
+        let audit_url = url::Url::parse(raw_url)
+            .map(|u| sanitize_url_for_log(&u))
+            .unwrap_or_else(|_| raw_url.to_string());
 
         if let Err(err) = check_outbound_allowed(raw_url, self.local_only_mode) {
             if matches!(err, PrivacyError::BlockedByLocalOnly { .. }) {
@@ -265,7 +383,7 @@ impl AuditedHttpClient {
                     purpose,
                     provider_id: self.provider_id.clone(),
                     method: method_str,
-                    raw_url: raw_url.to_string(),
+                    raw_url: audit_url,
                     status_code: None,
                     bytes_sent: 0,
                     bytes_received: 0,
@@ -278,6 +396,7 @@ impl AuditedHttpClient {
         }
 
         let start = Instant::now();
+        let is_post = method == Method::POST;
         let mut req_builder = self.client.request(method, raw_url);
         if let Some((user, pass)) = basic_auth {
             req_builder = req_builder.basic_auth(user, pass);
@@ -289,6 +408,9 @@ impl AuditedHttpClient {
             req_builder = req_builder
                 .header(reqwest::header::CONTENT_TYPE, "application/json")
                 .body(payload);
+        } else if is_post {
+            // SimpleFIN and strict proxies expect explicit Content-Length: 0 on empty POSTs.
+            req_builder = req_builder.header(reqwest::header::CONTENT_LENGTH, "0");
         }
 
         let response = match req_builder.send().await {
@@ -301,7 +423,7 @@ impl AuditedHttpClient {
                     purpose,
                     provider_id: self.provider_id.clone(),
                     method: method_str,
-                    raw_url: raw_url.to_string(),
+                    raw_url: audit_url,
                     status_code: None,
                     bytes_sent,
                     bytes_received: 0,
@@ -314,6 +436,20 @@ impl AuditedHttpClient {
         };
 
         let status = response.status().as_u16();
+        let raw_location = response
+            .headers()
+            .get(reqwest::header::LOCATION)
+            .and_then(|v| v.to_str().ok())
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+        let sanitized_location = raw_location.as_deref().map(|loc| {
+            url::Url::parse(raw_url)
+                .ok()
+                .and_then(|base| base.join(loc).ok())
+                .map(|u| sanitize_url_for_log(&u))
+                .unwrap_or_else(|| "(unparseable Location header)".to_string())
+        });
+
         let text = match response.text().await {
             Ok(t) => t,
             Err(err) => {
@@ -323,7 +459,7 @@ impl AuditedHttpClient {
                     purpose,
                     provider_id: self.provider_id.clone(),
                     method: method_str,
-                    raw_url: raw_url.to_string(),
+                    raw_url: audit_url,
                     status_code: Some(i32::from(status)),
                     bytes_sent,
                     bytes_received: 0,
@@ -338,7 +474,17 @@ impl AuditedHttpClient {
         let duration_ms = start.elapsed().as_millis() as u64;
         let bytes_received = text.len() as i64;
         let audit_error = if (300..400).contains(&status) {
-            Some(format!("redirect HTTP {status} blocked (Policy::none)"))
+            if allow_safe_redirects {
+                Some(match &sanitized_location {
+                    Some(loc) => format!("redirect HTTP {status} -> {loc}"),
+                    None => format!("redirect HTTP {status} (no Location header)"),
+                })
+            } else {
+                Some(match &sanitized_location {
+                    Some(loc) => format!("redirect HTTP {status} blocked (Policy::none) -> {loc}"),
+                    None => format!("redirect HTTP {status} blocked (Policy::none)"),
+                })
+            }
         } else if status >= 400 {
             Some(format!("HTTP {status}"))
         } else {
@@ -349,7 +495,7 @@ impl AuditedHttpClient {
             purpose,
             provider_id: self.provider_id.clone(),
             method: method_str,
-            raw_url: raw_url.to_string(),
+            raw_url: audit_url,
             status_code: Some(i32::from(status)),
             bytes_sent,
             bytes_received,
@@ -358,27 +504,96 @@ impl AuditedHttpClient {
             error: audit_error,
         });
 
-        Ok(AuditedHttpResponse {
-            status,
-            body: text,
-            duration_ms,
-        })
+        Ok((
+            AuditedHttpResponse {
+                status,
+                body: text,
+                duration_ms,
+                location: sanitized_location,
+            },
+            raw_location,
+        ))
     }
 }
 
-/// Strips query strings and userinfo from any URLs that might appear in transport errors.
+fn redact_sensitive_path(path: &str) -> String {
+    let mut out = Vec::new();
+    let mut redact_next = false;
+    for seg in path.split('/') {
+        if redact_next && !seg.is_empty() {
+            out.push("redacted");
+            redact_next = false;
+            continue;
+        }
+        out.push(seg);
+        if seg.eq_ignore_ascii_case("claim") {
+            redact_next = true;
+        }
+    }
+    out.join("/")
+}
+
+fn sanitize_url_for_log(parsed: &url::Url) -> String {
+    let mut clean = parsed.clone();
+    let _ = clean.set_username("");
+    let _ = clean.set_password(None);
+    clean.set_query(None);
+    clean.set_fragment(None);
+    let redacted_path = redact_sensitive_path(clean.path());
+    clean.set_path(&redacted_path);
+    clean.to_string()
+}
+
+fn is_safe_same_origin_redirect(
+    origin: &url::Url,
+    current: &url::Url,
+    target: &url::Url,
+) -> bool {
+    if !matches!(target.scheme(), "http" | "https") {
+        return false;
+    }
+    // Never downgrade HTTPS to HTTP.
+    if (origin.scheme() == "https" || current.scheme() == "https") && target.scheme() != "https" {
+        return false;
+    }
+    // Never follow redirects that embed userinfo credentials in the Location URL.
+    if !target.username().is_empty() || target.password().is_some() {
+        return false;
+    }
+
+    let Some(orig_host) = origin.host_str().map(|h| h.trim_end_matches('.').to_ascii_lowercase()) else {
+        return false;
+    };
+    let Some(target_host) = target.host_str().map(|h| h.trim_end_matches('.').to_ascii_lowercase()) else {
+        return false;
+    };
+
+    // Strict same-origin policy: exact host match and either identical port or
+    // default-port HTTP -> HTTPS upgrade on the exact same host.
+    if target_host != orig_host {
+        return false;
+    }
+    let same_port = target.port_or_known_default() == origin.port_or_known_default();
+    let http_to_https_upgrade = origin.scheme() == "http"
+        && target.scheme() == "https"
+        && origin.port().is_none()
+        && target.port().is_none();
+    same_port || http_to_https_upgrade
+}
+
+/// Strips credentials, query strings, fragments, and sensitive path segments (like `/claim/<token>`)
+/// from any URLs that might appear in transport errors.
 fn sanitize_error_message(msg: &str) -> String {
     msg.split_whitespace()
         .map(|token| {
-            let trimmed = token.trim_matches(|c| c == '(' || c == ')' || c == '\'' || c == '"');
+            let trimmed = token.trim_matches(|c: char| {
+                matches!(c, '(' | ')' | '\'' | '"' | ':' | ',' | ';' | '[' | ']')
+            });
             if trimmed.starts_with("http://") || trimmed.starts_with("https://") {
-                if let Ok(mut parsed) = url::Url::parse(trimmed) {
-                    let _ = parsed.set_username("");
-                    let _ = parsed.set_password(None);
-                    parsed.set_query(None);
-                    parsed.set_fragment(None);
-                    return parsed.to_string();
+                if let Ok(parsed) = url::Url::parse(trimmed) {
+                    return sanitize_url_for_log(&parsed);
                 }
+                return "(redacted-url)".to_string();
             }
             token.to_string()
         })
@@ -557,6 +772,17 @@ mod tests {
             parse_flexible_date("2026-11-15T18:30:00Z").unwrap(),
             "2026-11-15"
         );
+    }
+
+    #[test]
+    fn sanitize_error_message_redacts_claim_tokens_and_credentials() {
+        let raw = "error sending request for url (https://user:pass@beta-bridge.simplefin.org/simplefin/claim/SECRET_TOKEN_123?foo=bar): connection reset";
+        let sanitized = sanitize_error_message(raw);
+        assert!(sanitized.contains("https://beta-bridge.simplefin.org/simplefin/claim/redacted"));
+        assert!(!sanitized.contains("SECRET_TOKEN_123"));
+        assert!(!sanitized.contains("user"));
+        assert!(!sanitized.contains("pass"));
+        assert!(!sanitized.contains("foo=bar"));
     }
 
     #[tokio::test]

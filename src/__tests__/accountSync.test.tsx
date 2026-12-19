@@ -493,4 +493,66 @@ describe("Streamlined financial account syncing UX", () => {
     fireEvent.click(within(dialog).getByRole("button", { name: /Import 10 Transactions/i }));
     await within(dialog).findByText("statement.csv is connected");
   });
+
+  it("offers Update Token on a failing SimpleFIN connection and submits replace_connection_id", async () => {
+    setDemoAdapterMode(false);
+    const claimBodies: unknown[] = [];
+    const failedSimpleFin: Connection = {
+      id: "conn-sfin-err",
+      owner_user_id: ADMIN_USER.id,
+      connector_kind: "simplefin",
+      display_name: "SimpleFIN Bridge",
+      status: "error",
+      last_sync_at: null,
+      last_error: "upstream HTTP 307: SimpleFIN Bridge /accounts request failed",
+      cursor_json: null,
+      config_json: JSON.stringify({ bridge_host: "beta-bridge.simplefin.org" }),
+      created_at: "2026-12-18T00:00:00Z",
+      updated_at: "2026-12-18T00:00:00Z",
+    };
+
+    vi.stubGlobal(
+      "fetch",
+      makeBaseFetch((path, method, body) => {
+        if (path === "/api/v1/connections") return jsonResponse([failedSimpleFin]);
+        if (path === "/api/v1/plaid/status") {
+          return jsonResponse({ code: "managed_plaid_disabled" }, 403);
+        }
+        if (path === "/api/v1/connections/simplefin/claim" && method === "POST") {
+          claimBodies.push(body);
+          return jsonResponse({
+            connection: { ...failedSimpleFin, status: "healthy", last_error: null },
+            sync: {
+              added: 4,
+              promoted_pending: 0,
+              updated_accounts: 2,
+              synced_connections: 1,
+              failed: 0,
+              skipped_local_only: false,
+            },
+          });
+        }
+        return null;
+      }),
+    );
+
+    render(<App initialRoute="accounts" />);
+    const updateBtn = await screen.findByRole("button", { name: /Update Token/i });
+    fireEvent.click(updateBtn);
+
+    const dialog = await screen.findByRole("dialog", { name: "Add Bank Connection" });
+    expect(within(dialog).getByText("Reconnect SimpleFIN Bridge")).toBeInTheDocument();
+    fireEvent.change(within(dialog).getByLabelText(/Paste Setup Token/i), {
+      target: { value: "aHR0cHM6Ly9iZXRhLWJyaWRnZS5zaW1wbGVmaW4ub3JnL3NpbXBsZWZpbi9jbGFpbS9mcmVzaA==" },
+    });
+    fireEvent.click(within(dialog).getByRole("button", { name: /Connect & Sync/i }));
+
+    await within(dialog).findByText("SimpleFIN Bridge is connected");
+    expect(claimBodies[0]).toEqual({
+      setup_token: "aHR0cHM6Ly9iZXRhLWJyaWRnZS5zaW1wbGVmaW4ub3JnL3NpbXBsZWZpbi9jbGFpbS9mcmVzaA==",
+      display_name: "SimpleFIN Bridge",
+      sync_now: true,
+      replace_connection_id: "conn-sfin-err",
+    });
+  });
 });
