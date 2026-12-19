@@ -280,12 +280,11 @@ describe("10x UX: Optimistic Triage, SWR Cache, Bulk Merchant Apply & Live Demo"
     });
     fireEvent.change(searchInput, { target: { value: "Solar Bakery" } });
     await waitFor(() => {
-      expect(screen.getByTestId("tx-row-0")).toHaveTextContent("Solar Bakery");
+      const row = screen.getByTestId("tx-row-0");
+      expect(row).toHaveTextContent("Solar Bakery");
+      // Drawer was already expanded on the previous row and auto-syncs to the newly focused row
+      expect(row).toHaveAttribute("aria-expanded", "true");
     });
-    const solarRow = screen.getByTestId("tx-row-0");
-    if (solarRow.getAttribute("aria-expanded") !== "true") {
-      fireEvent.click(solarRow);
-    }
     fireEvent.click(await screen.findByRole("button", { name: "Create Rule" }));
 
     // Both Solar Bakery rows should now be categorized and marked reviewed (removed from Triage)
