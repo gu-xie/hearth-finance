@@ -1826,3 +1826,109 @@ async fn streamlined_account_sync_simplefin_claim_managed_plaid_relay_and_byo_co
 
     server_task.abort();
 }
+
+#[tokio::test]
+async fn bulk_merchant_rename_and_undo_reverts_cleanly() {
+    let state = AppState::new_in_memory_fresh().unwrap();
+    let app = build_router(state);
+
+    let (status, headers, _) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/auth/setup",
+        None,
+        Some(json!({
+            "email": "admin@hearth.local",
+            "display_name": "Admin",
+            "password": "correct-horse-battery"
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let cookie = extract_session_cookie(&headers);
+
+    let (status, _, acct) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/accounts",
+        Some(&cookie),
+        Some(json!({
+            "name": "Checking",
+            "institution_name": "Local Bank",
+            "account_type": "checking",
+            "visibility": "shared",
+            "current_balance_cents": 100000,
+            "is_manual": true
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let acct_id = acct["id"].as_str().unwrap().to_string();
+
+    let mut ids = Vec::new();
+    for day in ["2026-12-10", "2026-12-11"] {
+        let (st, _, tx) = send_json(
+            &app,
+            Method::POST,
+            "/api/v1/transactions",
+            Some(&cookie),
+            Some(json!({
+                "account_id": acct_id,
+                "posted_date": day,
+                "amount_cents": -750,
+                "merchant_name": "SQ *CORNER CAFE"
+            })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        ids.push(tx["id"].as_str().unwrap().to_string());
+    }
+
+    // Bulk rename merchant + set category
+    let (status, _, count) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/transactions/bulk",
+        Some(&cookie),
+        Some(json!({
+            "ids": ids,
+            "merchant_name": "Corner Cafe",
+            "category_id": "cat-dining"
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(count, json!(2));
+
+    let (status, _, list) = send_json(
+        &app,
+        Method::GET,
+        "/api/v1/transactions",
+        Some(&cookie),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let rows = list.as_array().unwrap();
+    assert_eq!(rows.len(), 2);
+    assert!(rows.iter().all(|r| r["merchant_name"] == "Corner Cafe"));
+    assert!(rows.iter().all(|r| r["category_id"] == "cat-dining"));
+
+    // Undo reverts both merchant_name and category_id
+    let (status, _, undo) = send_json(&app, Method::POST, "/api/v1/undo", Some(&cookie), None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(undo["undone"], json!(true));
+
+    let (status, _, list_after) = send_json(
+        &app,
+        Method::GET,
+        "/api/v1/transactions",
+        Some(&cookie),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let rows_after = list_after.as_array().unwrap();
+    assert!(rows_after.iter().all(|r| r["merchant_name"] == "SQ *CORNER CAFE"));
+    assert!(rows_after.iter().all(|r| r["category_id"].is_null()));
+}

@@ -9,6 +9,7 @@ import type {
   RecurringSeries,
 } from "../../contracts/types";
 import { useApp } from "../../state/AppContext";
+import { CACHE_KEYS, getCached, setCached } from "../../state/dataCache";
 import { formatYearMonth, getCurrentYearMonth } from "../../utils/date";
 import { Icon } from "../shared/Icon";
 import { MoneyCell } from "../shared/MoneyCell";
@@ -29,6 +30,7 @@ export const DashboardPage: React.FC = () => {
     currentUser,
     edition,
     demoMode,
+    enterInteractiveDemo,
     sandboxBusy,
     loadSampleData,
     navigateToTransactions,
@@ -39,17 +41,24 @@ export const DashboardPage: React.FC = () => {
     beginVaultConnectionWatch,
   } = useApp();
 
-  const [accounts, setAccounts] = useState<Account[]>([]);
-  const [netWorth, setNetWorth] = useState<NetWorthPoint[]>([]);
-  const [connections, setConnections] = useState<Connection[]>([]);
-  const [cashFlow, setCashFlow] = useState<CashFlowReport | null>(null);
-  const [recurring, setRecurring] = useState<RecurringSeries[]>([]);
+  const currentMonth = getCurrentYearMonth();
+  const cachedAccounts = getCached<Account[]>(CACHE_KEYS.accounts);
+  const cachedNetWorth = getCached<NetWorthPoint[]>(CACHE_KEYS.netWorth(12));
+  const cachedConnections = getCached<Connection[]>(CACHE_KEYS.connections);
+  const cachedCashFlow = getCached<CashFlowReport>(CACHE_KEYS.cashFlow(currentMonth));
+  const cachedRecurring = getCached<RecurringSeries[]>(CACHE_KEYS.recurring);
+  const hasWarmCache = cachedAccounts !== undefined && cachedNetWorth !== undefined;
+
+  const [accounts, setAccounts] = useState<Account[]>(() => cachedAccounts ?? []);
+  const [netWorth, setNetWorth] = useState<NetWorthPoint[]>(() => cachedNetWorth ?? []);
+  const [connections, setConnections] = useState<Connection[]>(() => cachedConnections ?? []);
+  const [cashFlow, setCashFlow] = useState<CashFlowReport | null>(() => cachedCashFlow ?? null);
+  const [recurring, setRecurring] = useState<RecurringSeries[]>(() => cachedRecurring ?? []);
   const [vaultState, setVaultState] = useState<VaultConnectionState>("ready");
   const [vaultMessage, setVaultMessage] = useState<string | null>(null);
-  const [loaded, setLoaded] = useState(false);
+  const [loaded, setLoaded] = useState(() => hasWarmCache);
 
   const [timeframe, setTimeframe] = useState<NetWorthTimeframe>("1Y");
-  const currentMonth = getCurrentYearMonth();
 
   useEffect(() => {
     let cancelled = false;
@@ -63,6 +72,11 @@ export const DashboardPage: React.FC = () => {
           api.getRecurring(),
         ]);
         if (cancelled) return;
+        setCached(CACHE_KEYS.accounts, accts);
+        setCached(CACHE_KEYS.netWorth(12), nw);
+        setCached(CACHE_KEYS.connections, conns);
+        setCached(CACHE_KEYS.cashFlow(currentMonth), cf);
+        setCached(CACHE_KEYS.recurring, rec);
         setAccounts(accts);
         setNetWorth(nw);
         setConnections(conns);
@@ -385,6 +399,16 @@ export const DashboardPage: React.FC = () => {
                   }}
                 >
                   <Icon name="refresh" size={12} /> Retry Connection
+                </button>
+              )}
+              {!isVaultConnecting && vaultState === "not_paired" && (
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  data-testid="vault-try-demo-btn"
+                  onClick={enterInteractiveDemo}
+                >
+                  <Icon name="sparkles" size={12} /> Try Interactive Demo
                 </button>
               )}
               <button

@@ -67,6 +67,8 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
     edition,
     entitlement,
     demoMode,
+    interactiveDemo,
+    exitInteractiveDemo,
     users,
     unreviewedCount,
     switchUser,
@@ -432,6 +434,16 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
             <button type="button" className="btn btn-sm btn-ghost" onClick={() => void resetDemo()}>
               Reset Demo
             </button>
+            {interactiveDemo && (
+              <button
+                type="button"
+                className="btn btn-sm btn-primary"
+                data-testid="exit-interactive-demo-btn"
+                onClick={exitInteractiveDemo}
+              >
+                Exit Demo
+              </button>
+            )}
           </div>
         </div>
       )}

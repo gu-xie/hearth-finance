@@ -10,6 +10,7 @@ import type {
   RuleDryRunResult,
 } from "../../contracts/types";
 import { useApp } from "../../state/AppContext";
+import { CACHE_KEYS, getCached, invalidateCache, setCached } from "../../state/dataCache";
 import { Icon } from "../shared/Icon";
 import { formatCents, MoneyCell } from "../shared/MoneyCell";
 import { PrivacyBadge } from "../shared/PrivacyBadge";
@@ -42,9 +43,13 @@ function parseOptionalDollarsToCents(val: string): number | null {
 
 export const RulesPage: React.FC = () => {
   const { refreshTick, triggerRefresh, pushToast } = useApp();
-  const [rules, setRules] = useState<Rule[]>([]);
-  const [categories, setCategories] = useState<Category[]>([]);
-  const [aiStatus, setAiStatus] = useState<AiStatus | null>(null);
+  const cachedRules = getCached<Rule[]>(CACHE_KEYS.rules);
+  const cachedCategories = getCached<Category[]>(CACHE_KEYS.categories);
+  const cachedAiStatus = getCached<AiStatus>(CACHE_KEYS.aiStatus);
+
+  const [rules, setRules] = useState<Rule[]>(() => cachedRules ?? []);
+  const [categories, setCategories] = useState<Category[]>(() => cachedCategories ?? []);
+  const [aiStatus, setAiStatus] = useState<AiStatus | null>(() => cachedAiStatus ?? null);
   const [exampleMerchants, setExampleMerchants] = useState<string[]>([]);
 
   // Full deterministic rule builder state (clean empty default — P1-4)
@@ -55,7 +60,7 @@ export const RulesPage: React.FC = () => {
   const [amountMaxStr, setAmountMaxStr] = useState("");
   const [direction, setDirection] = useState<RuleDirection>("outflow");
   const [renameMerchant, setRenameMerchant] = useState("");
-  const [categoryId, setCategoryId] = useState("");
+  const [categoryId, setCategoryId] = useState(() => cachedCategories?.[0]?.id ?? "");
   const [markReviewed, setMarkReviewed] = useState(true);
   const [dryRun, setDryRun] = useState<RuleDryRunResult | null>(null);
   const [applyingAll, setApplyingAll] = useState(false);
@@ -77,6 +82,10 @@ export const RulesPage: React.FC = () => {
           api.getTransactions(),
         ]);
         if (cancelled) return;
+        setCached(CACHE_KEYS.rules, rs);
+        setCached(CACHE_KEYS.categories, cats);
+        setCached(CACHE_KEYS.aiStatus, ai);
+        setCached(CACHE_KEYS.transactions("all", ""), txs);
         setRules(rs);
         setCategories(cats);
         setAiStatus(ai);
@@ -125,30 +134,33 @@ export const RulesPage: React.FC = () => {
       currentConditions.amount_max_cents != null,
   );
 
-  // Live dry-run preview whenever builder fields change
+  // Debounced live dry-run preview whenever builder fields change
   useEffect(() => {
     let cancelled = false;
     if (!hasMatchCriteria) {
       setDryRun({ matched_count: 0, previews: [] });
       return;
     }
-    (async () => {
-      try {
-        const res = await api.dryRunRule({
-          conditions: currentConditions,
-          actions: {
-            set_category_id: categoryId || null,
-            rename_merchant: renameMerchant.trim() || null,
-            mark_reviewed: markReviewed,
-          },
-        });
-        if (!cancelled) setDryRun(res);
-      } catch {
-        if (!cancelled) setDryRun(null);
-      }
-    })();
+    const timer = window.setTimeout(() => {
+      void (async () => {
+        try {
+          const res = await api.dryRunRule({
+            conditions: currentConditions,
+            actions: {
+              set_category_id: categoryId || null,
+              rename_merchant: renameMerchant.trim() || null,
+              mark_reviewed: markReviewed,
+            },
+          });
+          if (!cancelled) setDryRun(res);
+        } catch {
+          if (!cancelled) setDryRun(null);
+        }
+      })();
+    }, 150);
     return () => {
       cancelled = true;
+      window.clearTimeout(timer);
     };
   }, [hasMatchCriteria, currentConditions, categoryId, renameMerchant, markReviewed, refreshTick]);
 
@@ -217,10 +229,18 @@ export const RulesPage: React.FC = () => {
   };
 
   const toggleRule = async (rule: Rule) => {
+    const prevRules = rules;
+    const optimistic = prevRules.map((r) =>
+      r.id === rule.id ? { ...r, is_enabled: !r.is_enabled } : r,
+    );
+    setRules(optimistic);
+    setCached(CACHE_KEYS.rules, optimistic);
     try {
       await api.updateRule(rule.id, { is_enabled: !rule.is_enabled });
-      triggerRefresh();
+      invalidateCache(CACHE_KEYS.rules);
     } catch (err) {
+      setRules(prevRules);
+      setCached(CACHE_KEYS.rules, prevRules);
       pushToast(err instanceof Error ? err.message : "Failed to update rule");
     }
   };

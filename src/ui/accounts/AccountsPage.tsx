@@ -9,6 +9,7 @@ import type {
   SyncSettings,
 } from "../../contracts/types";
 import { useApp } from "../../state/AppContext";
+import { CACHE_KEYS, getCached, invalidateCache, setCached } from "../../state/dataCache";
 import {
   clearPendingPlaidOAuth,
   getPlaidOAuthRedirectUri,
@@ -73,8 +74,12 @@ export const AccountsPage: React.FC = () => {
     setConnectionModalOpen,
   } = useApp();
 
-  const [accounts, setAccounts] = useState<Account[]>([]);
-  const [connections, setConnections] = useState<Connection[]>([]);
+  const [accounts, setAccounts] = useState<Account[]>(
+    () => getCached<Account[]>(CACHE_KEYS.accounts) ?? [],
+  );
+  const [connections, setConnections] = useState<Connection[]>(
+    () => getCached<Connection[]>(CACHE_KEYS.connections) ?? [],
+  );
   const [showHidden, setShowHidden] = useState(false);
 
   // Connect modal initial step & auto-sync settings
@@ -110,6 +115,8 @@ export const AccountsPage: React.FC = () => {
           api.getSyncSettings().catch(() => null),
         ]);
         if (!cancelled) {
+          setCached(CACHE_KEYS.accounts, accts);
+          setCached(CACHE_KEYS.connections, conns);
           setAccounts(accts);
           setConnections(conns);
           if (settings && typeof settings.enabled === "boolean") {
@@ -235,23 +242,35 @@ export const AccountsPage: React.FC = () => {
   const liabilitiesPct = Math.max(0, 100 - assetsPct);
 
   const toggleVisibility = async (acct: Account) => {
-    const next = acct.visibility === "shared" ? "private" : "shared";
+    const next: AccountVisibility = acct.visibility === "shared" ? "private" : "shared";
+    const prevAccounts = accounts;
+    const optimistic = prevAccounts.map((a) => (a.id === acct.id ? { ...a, visibility: next } : a));
+    setAccounts(optimistic);
+    setCached(CACHE_KEYS.accounts, optimistic);
+    pushToast(`${acct.name} is now ${next}`);
     try {
       await api.updateAccount(acct.id, { visibility: next });
-      triggerRefresh();
-      pushToast(`${acct.name} is now ${next}`);
+      invalidateCache(["net-worth:", "cash-flow:", "spend-pulse:"]);
     } catch (err) {
+      setAccounts(prevAccounts);
+      setCached(CACHE_KEYS.accounts, prevAccounts);
       pushToast(err instanceof Error ? err.message : "Failed to update account visibility");
     }
   };
 
   const toggleHidden = async (acct: Account) => {
     const next = !acct.is_hidden;
+    const prevAccounts = accounts;
+    const optimistic = prevAccounts.map((a) => (a.id === acct.id ? { ...a, is_hidden: next } : a));
+    setAccounts(optimistic);
+    setCached(CACHE_KEYS.accounts, optimistic);
+    pushToast(next ? `Hid ${acct.name} from net worth` : `Restored ${acct.name}`);
     try {
       await api.updateAccount(acct.id, { is_hidden: next });
-      triggerRefresh();
-      pushToast(next ? `Hid ${acct.name} from net worth` : `Restored ${acct.name}`);
+      invalidateCache(["net-worth:", "cash-flow:", "spend-pulse:"]);
     } catch (err) {
+      setAccounts(prevAccounts);
+      setCached(CACHE_KEYS.accounts, prevAccounts);
       pushToast(err instanceof Error ? err.message : "Failed to update account");
     }
   };

@@ -2,6 +2,7 @@ import React, { useEffect, useState } from "react";
 import { api } from "../../contracts/api";
 import type { Category, RecurringSeries } from "../../contracts/types";
 import { useApp } from "../../state/AppContext";
+import { CACHE_KEYS, getCached, setCached } from "../../state/dataCache";
 import { formatYearMonth, getCurrentYearMonth } from "../../utils/date";
 import { Icon } from "../shared/Icon";
 import { formatCents, MoneyCell } from "../shared/MoneyCell";
@@ -20,8 +21,12 @@ function formatPriceHikeBadge(r: RecurringSeries): string {
 
 export const RecurringPage: React.FC = () => {
   const { refreshTick, triggerRefresh, pushToast, navigateToTransactions } = useApp();
-  const [series, setSeries] = useState<RecurringSeries[]>([]);
-  const [categories, setCategories] = useState<Category[]>([]);
+  const [series, setSeries] = useState<RecurringSeries[]>(
+    () => getCached<RecurringSeries[]>(CACHE_KEYS.recurring) ?? [],
+  );
+  const [categories, setCategories] = useState<Category[]>(
+    () => getCached<Category[]>(CACHE_KEYS.categories) ?? [],
+  );
   const [detecting, setDetecting] = useState(false);
 
   useEffect(() => {
@@ -30,6 +35,8 @@ export const RecurringPage: React.FC = () => {
       try {
         const [rec, cats] = await Promise.all([api.getRecurring(), api.getCategories()]);
         if (!cancelled) {
+          setCached(CACHE_KEYS.recurring, rec);
+          setCached(CACHE_KEYS.categories, cats);
           setSeries(rec);
           setCategories(cats);
         }

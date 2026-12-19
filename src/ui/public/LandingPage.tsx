@@ -208,7 +208,7 @@ function describeAuthError(code: string | null, email: string): string | null {
 export const LandingPage: React.FC<{ onNavigateLegal: (page: "privacy" | "terms") => void }> = ({
   onNavigateLegal,
 }) => {
-  const { theme, themePreference, toggleTheme } = useApp();
+  const { theme, themePreference, toggleTheme, enterInteractiveDemo } = useApp();
   const initial = useMemo(() => readQueryParams(), []);
   const pendingPairCode = useMemo(() => readPendingPairCode(), []);
   const authBanner = describeAuthError(initial.authError, initial.email);
@@ -318,6 +318,14 @@ export const LandingPage: React.FC<{ onNavigateLegal: (page: "privacy" | "terms"
               <p>Track net worth, catch rising bills, and see where your household spends. Your encrypted ledger stays on your computer.</p>
               <div className="landing-hero-actions">
                 <a href="#waitlist" className="btn btn-primary">Request early access <span aria-hidden="true">↗</span></a>
+                <button
+                  type="button"
+                  className="btn"
+                  data-testid="landing-try-demo-btn"
+                  onClick={enterInteractiveDemo}
+                >
+                  <Icon name="sparkles" size={14} /> Try live demo
+                </button>
                 <a href="#tour" className="btn btn-ghost">Explore the app ↓</a>
               </div>
             </div>

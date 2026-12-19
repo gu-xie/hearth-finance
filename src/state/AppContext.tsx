@@ -1,5 +1,6 @@
 import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from "react";
-import { api, ApiError, isUsingDemoAdapter } from "../contracts/api";
+import { api, ApiError, isUsingDemoAdapter, setDemoAdapterMode } from "../contracts/api";
+import { demoApi } from "../demo/demoApi";
 import type {
   CloudHouseholdSummary,
   EntitlementSummary,
@@ -11,6 +12,13 @@ import type {
 } from "../contracts/types";
 import { readPendingPairCode } from "../utils/pairing";
 import { readPendingPlaidOAuth } from "../utils/plaidLink";
+import {
+  CACHE_KEYS,
+  clearDataCache,
+  invalidateCache,
+  setCached,
+  shouldSuppressSseEcho,
+} from "./dataCache";
 
 export type VaultConnectionPhase = "idle" | "connecting" | "online" | "offline";
 
@@ -104,11 +112,16 @@ interface AppContextValue {
   entitlement: EntitlementSummary | null;
   cloudHousehold: CloudHouseholdSummary | null;
   demoMode: boolean;
+  interactiveDemo: boolean;
+  enterInteractiveDemo: () => void;
+  exitInteractiveDemo: () => void;
   authLoading: boolean;
   setupRequired: boolean;
   authError: string | null;
   users: User[];
   unreviewedCount: number;
+  adjustUnreviewedCount: (delta: number) => void;
+  setUnreviewedCountExact: (count: number) => void;
   refreshTick: number;
   triggerRefresh: () => void;
   setupAdmin: (input: { email: string; display_name: string; password: string }) => Promise<User>;
@@ -175,11 +188,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode; initialRoute?: R
   const [entitlement, setEntitlement] = useState<EntitlementSummary | null>(null);
   const [cloudHousehold, setCloudHousehold] = useState<CloudHouseholdSummary | null>(null);
   const [demoMode, setDemoMode] = useState<boolean>(() => isUsingDemoAdapter());
+  const [interactiveDemo, setInteractiveDemo] = useState(false);
   const [authLoading, setAuthLoading] = useState(true);
   const [setupRequired, setSetupRequired] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
   const [users, setUsers] = useState<User[]>([]);
   const [unreviewedCount, setUnreviewedCount] = useState(0);
+  const [authRefreshTick, setAuthRefreshTick] = useState(0);
   const [refreshTick, setRefreshTick] = useState(0);
   const [toasts, setToasts] = useState<ToastItem[]>([]);
   const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
@@ -252,9 +267,49 @@ export const AppProvider: React.FC<{ children: React.ReactNode; initialRoute?: R
     }
   }, [theme, themePreference]);
 
+  const isAuthenticated = demoMode || currentUser !== null;
+
   const triggerRefresh = useCallback(() => {
     setRefreshTick((t) => t + 1);
+    if (!demoMode && currentUser === null) {
+      setAuthRefreshTick((t) => t + 1);
+    }
+  }, [demoMode, currentUser]);
+
+  const adjustUnreviewedCount = useCallback((delta: number) => {
+    setUnreviewedCount((c) => Math.max(0, c + delta));
   }, []);
+
+  const setUnreviewedCountExact = useCallback((count: number) => {
+    setUnreviewedCount(Math.max(0, count));
+  }, []);
+
+  const enterInteractiveDemo = useCallback(() => {
+    clearDataCache();
+    demoApi.reset();
+    setDemoAdapterMode(true);
+    setInteractiveDemo(true);
+    setDemoMode(true);
+    setAuthError(null);
+    setRoute("dashboard");
+    setAuthRefreshTick((t) => t + 1);
+    setRefreshTick((t) => t + 1);
+  }, [setRoute]);
+
+  const exitInteractiveDemo = useCallback(() => {
+    clearDataCache();
+    setDemoAdapterMode(false);
+    setInteractiveDemo(false);
+    setDemoMode(false);
+    setCurrentUser(null);
+    setUsers([]);
+    setUnreviewedCount(0);
+    setSandboxStatus(null);
+    setAuthLoading(true);
+    setRoute("dashboard");
+    setAuthRefreshTick((t) => t + 1);
+    setRefreshTick((t) => t + 1);
+  }, [setRoute]);
 
   const dismissToast = useCallback((id: string) => {
     setToasts((prev) => prev.filter((t) => t.id !== id));
@@ -294,6 +349,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode; initialRoute?: R
     setRoute("accounts");
   }, [setRoute]);
 
+  // Effect 1: Auth, edition & initial vault status (runs only on mount or explicit auth transitions,
+  // never on every transaction edit or data refresh).
   useEffect(() => {
     let cancelled = false;
     (async () => {
@@ -328,6 +385,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode; initialRoute?: R
         setUsers([]);
         setUnreviewedCount(0);
         setSandboxStatus(null);
+        setVaultOverview(null);
         return;
       }
 
@@ -360,16 +418,29 @@ export const AppProvider: React.FC<{ children: React.ReactNode; initialRoute?: R
       } else {
         setVaultOverview(null);
       }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [authRefreshTick]);
 
+  // Effect 2: Lightweight household & unreviewed badge sync (runs when authenticated or on data refresh).
+  useEffect(() => {
+    if (authLoading || !isAuthenticated) {
+      return;
+    }
+    let cancelled = false;
+    (async () => {
       try {
         const [household, unreviewed, sbStatus] = await Promise.all([
           api.getHouseholdUsers(),
           api.getTransactions({ unreviewed_only: true }),
-          !auth.demo_mode ? api.getSandboxStatus().catch(() => null) : Promise.resolve(null),
+          !demoMode ? api.getSandboxStatus().catch(() => null) : Promise.resolve(null),
         ]);
         if (cancelled) return;
         setUsers(household);
         setUnreviewedCount(unreviewed.length);
+        setCached(CACHE_KEYS.transactions("triage", ""), unreviewed);
         setSandboxStatus(sbStatus);
       } catch (err) {
         if (cancelled) return;
@@ -393,7 +464,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode; initialRoute?: R
     return () => {
       cancelled = true;
     };
-  }, [refreshTick, pushToast]);
+  }, [authLoading, isAuthenticated, demoMode, currentUser?.id, refreshTick, pushToast]);
 
   const beginVaultConnectionWatch = useCallback(
     (deviceName?: string) => {
@@ -605,10 +676,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode; initialRoute?: R
     return () => {
       vaultWatchSeqRef.current += 1;
       vaultUpdateWatchSeqRef.current += 1;
+      clearDataCache();
     };
   }, []);
-
-  const isAuthenticated = demoMode || currentUser !== null;
 
   useEffect(() => {
     if (!isAuthenticated || isUsingDemoAdapter()) {
@@ -624,11 +694,23 @@ export const AppProvider: React.FC<{ children: React.ReactNode; initialRoute?: R
       "connection_health",
       "privacy_updated",
     ]);
-    return api.subscribeEvents((eventName) => {
-      if (refreshEvents.has(eventName)) {
+    let coalesceTimer: number | null = null;
+    const unsubscribe = api.subscribeEvents((eventName) => {
+      if (!refreshEvents.has(eventName)) return;
+      if (shouldSuppressSseEcho(eventName)) return;
+      if (coalesceTimer !== null) return;
+      coalesceTimer = window.setTimeout(() => {
+        coalesceTimer = null;
+        invalidateCache();
         triggerRefresh();
-      }
+      }, 250);
     });
+    return () => {
+      if (coalesceTimer !== null) {
+        window.clearTimeout(coalesceTimer);
+      }
+      unsubscribe();
+    };
   }, [isAuthenticated, triggerRefresh]);
 
   const setThemePreference = useCallback((next: ThemePreference) => {
@@ -650,32 +732,37 @@ export const AppProvider: React.FC<{ children: React.ReactNode; initialRoute?: R
   const setupAdmin = useCallback(
     async (input: { email: string; display_name: string; password: string }) => {
       const user = await api.setupAdmin(input);
+      clearDataCache();
       setCurrentUser(user);
       setSetupRequired(false);
       setAuthError(null);
-      triggerRefresh();
+      setAuthRefreshTick((t) => t + 1);
+      setRefreshTick((t) => t + 1);
       pushToast(`Household vault initialized for ${user.display_name}`);
       return user;
     },
-    [pushToast, triggerRefresh],
+    [pushToast],
   );
 
   const login = useCallback(
     async (input: { email: string; password: string }) => {
       const user = await api.login(input);
+      clearDataCache();
       setCurrentUser(user);
       setSetupRequired(false);
       setAuthError(null);
-      triggerRefresh();
+      setAuthRefreshTick((t) => t + 1);
+      setRefreshTick((t) => t + 1);
       return user;
     },
-    [triggerRefresh],
+    [],
   );
 
   const logout = useCallback(async () => {
     try {
       await api.logout();
     } finally {
+      clearDataCache();
       setCurrentUser(null);
       setUsers([]);
       setUnreviewedCount(0);
@@ -683,23 +770,27 @@ export const AppProvider: React.FC<{ children: React.ReactNode; initialRoute?: R
       setCommandPaletteOpen(false);
       setShortcutsOpen(false);
       setNewTxModalOpen(false);
-      triggerRefresh();
+      setAuthRefreshTick((t) => t + 1);
+      setRefreshTick((t) => t + 1);
     }
-  }, [triggerRefresh]);
+  }, []);
 
   const switchUser = useCallback(
     async (userId: string) => {
       const user = await api.switchDemoUser(userId);
+      clearDataCache();
       setCurrentUser(user);
-      triggerRefresh();
+      setAuthRefreshTick((t) => t + 1);
+      setRefreshTick((t) => t + 1);
       pushToast(`Switched household view to ${user.display_name}`);
     },
-    [pushToast, triggerRefresh],
+    [pushToast],
   );
 
   const simulateSync = useCallback(async () => {
     try {
       const res = await api.syncAllConnections();
+      invalidateCache();
       triggerRefresh();
       if (
         res.skipped_local_only ||
@@ -742,6 +833,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode; initialRoute?: R
   const resetDemo = useCallback(async () => {
     try {
       await api.resetDemo();
+      clearDataCache();
       triggerRefresh();
       pushToast("Demo household dataset reset to initial state");
     } catch (err) {
@@ -759,6 +851,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode; initialRoute?: R
         sample_transactions: summary.transactions,
         sample_connections: summary.connections,
       });
+      clearDataCache();
       triggerRefresh();
       pushToast(
         `Loaded 12-month sample dataset (${summary.accounts} accounts, ${summary.transactions} transactions)`,
@@ -780,6 +873,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode; initialRoute?: R
         sample_transactions: 0,
         sample_connections: 0,
       });
+      clearDataCache();
       triggerRefresh();
       pushToast("Cleared sample dataset — real accounts untouched");
     } catch (err) {
@@ -793,6 +887,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode; initialRoute?: R
     try {
       const res = await api.undo();
       if (res.undone) {
+        invalidateCache();
         triggerRefresh();
         pushToast(`Undid: ${res.description ?? "last change"}`);
       } else {
@@ -871,11 +966,16 @@ export const AppProvider: React.FC<{ children: React.ReactNode; initialRoute?: R
         entitlement,
         cloudHousehold,
         demoMode,
+        interactiveDemo,
+        enterInteractiveDemo,
+        exitInteractiveDemo,
         authLoading,
         setupRequired,
         authError,
         users,
         unreviewedCount,
+        adjustUnreviewedCount,
+        setUnreviewedCountExact,
         refreshTick,
         triggerRefresh,
         setupAdmin,

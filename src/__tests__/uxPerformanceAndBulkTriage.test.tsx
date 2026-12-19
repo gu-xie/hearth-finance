@@ -1,0 +1,375 @@
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import App from "../App";
+import { api, setDemoAdapterMode } from "../contracts/api";
+import { demoApi } from "../demo/demoApi";
+import { clearDataCache } from "../state/dataCache";
+
+function jsonResponse(body: unknown, status = 200): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { "Content-Type": "application/json" },
+  });
+}
+
+describe("10x UX: Optimistic Triage, SWR Cache, Bulk Merchant Apply & Live Demo", () => {
+  afterEach(() => {
+    clearDataCache();
+    demoApi.reset();
+    setDemoAdapterMode(true);
+    vi.restoreAllMocks();
+    window.history.replaceState({}, "", "/");
+    window.location.hash = "";
+  });
+
+  it("updates Triage optimistically before API resolves, avoids /auth/status storms, and rolls back on failure", async () => {
+    setDemoAdapterMode(false);
+    let authStatusCalls = 0;
+    let vaultsCalls = 0;
+    let categoriesCalls = 0;
+    let resolvePatch: ((res: Response) => void) | null = null;
+    const sseListeners = new Map<string, Array<(e: MessageEvent<string>) => void>>();
+
+    class MockEventSource {
+      constructor(_url: string) {}
+      addEventListener(type: string, cb: EventListener) {
+        const list = sseListeners.get(type) ?? [];
+        list.push(cb as (e: MessageEvent<string>) => void);
+        sseListeners.set(type, list);
+      }
+      removeEventListener() {}
+      close() {}
+    }
+    vi.stubGlobal("EventSource", MockEventSource as unknown as typeof EventSource);
+
+    const tx1 = {
+      id: "tx-opt-1",
+      account_id: "acct-1",
+      external_id: null,
+      fingerprint: "fp-1",
+      posted_date: "2026-12-18",
+      authorized_date: null,
+      amount_cents: -675,
+      currency: "USD",
+      raw_name: "SQ *BLUE BOTTLE",
+      merchant_name: "Blue Bottle Coffee",
+      category_id: "cat-dining",
+      notes: "",
+      is_pending: false,
+      is_reviewed: false,
+      is_hidden: false,
+      is_transfer: false,
+      transfer_pair_id: null,
+      parent_transaction_id: null,
+      ai_confidence: 0.92,
+      ai_provider_id: "local-clef",
+      ai_suggested_category_id: "cat-dining",
+      user_locked_category: false,
+      tag_ids: [],
+      created_at: "2026-12-18T00:00:00Z",
+      updated_at: "2026-12-18T00:00:00Z",
+    };
+
+    let patchAttempts = 0;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        const method = (init?.method ?? "GET").toUpperCase();
+        if (url.endsWith("/auth/status")) {
+          authStatusCalls += 1;
+          return jsonResponse({
+            edition: "saas",
+            auth_mode: "google_oauth",
+            setup_required: false,
+            vault_locked: false,
+            demo_mode: false,
+            current_user: {
+              id: "u1",
+              email: "alex@example.com",
+              display_name: "Alex",
+              role: "admin",
+              platform_role: "user",
+              created_at: "2026-12-01T00:00:00Z",
+              updated_at: "2026-12-01T00:00:00Z",
+            },
+            household: {
+              id: "hh-1",
+              name: "Alex Household",
+              storage_mode: "privacy_vault",
+              plan_code: "beta_trial",
+              subscription_status: "trialing",
+              trial_ends_at: "2026-12-31T00:00:00Z",
+              max_members: 4,
+            },
+          });
+        }
+        if (url.endsWith("/vaults")) {
+          vaultsCalls += 1;
+          return jsonResponse({ connected: true, vaults: [] });
+        }
+        if (url.endsWith("/household/users")) return jsonResponse([]);
+        if (url.endsWith("/sandbox/status")) return jsonResponse({ has_sample_data: false });
+        if (url.endsWith("/categories")) {
+          categoriesCalls += 1;
+          return jsonResponse([
+            {
+              id: "cat-dining",
+              name: "Dining",
+              group_name: "Food",
+              is_income: false,
+              is_transfer: false,
+              color: "#4ade9a",
+            },
+          ]);
+        }
+        if (url.endsWith("/accounts")) return jsonResponse([]);
+        if (url.endsWith("/tags")) return jsonResponse([]);
+        if (url.includes("/transactions/tx-opt-1") && method === "PATCH") {
+          patchAttempts += 1;
+          if (patchAttempts === 1) {
+            return new Promise<Response>((resolve) => {
+              resolvePatch = resolve;
+            });
+          }
+          return jsonResponse({ error: "Vault temporarily busy" }, 503);
+        }
+        if (url.includes("/transactions")) {
+          return jsonResponse([tx1]);
+        }
+        return jsonResponse({});
+      }),
+    );
+
+    render(<App initialRoute="transactions" />);
+
+    const row0 = await screen.findByTestId("tx-row-0");
+    expect(row0.textContent).toContain("Blue Bottle Coffee");
+
+    const authBefore = authStatusCalls;
+    const vaultsBefore = vaultsCalls;
+    const catsBefore = categoriesCalls;
+
+    // Press V: row disappears IMMEDIATELY (0ms optimistic) while PATCH is still in-flight
+    fireEvent.keyDown(window, { key: "v" });
+    await waitFor(() => {
+      expect(screen.queryByTestId("tx-row-0")).not.toBeInTheDocument();
+    });
+    expect(resolvePatch).not.toBeNull();
+
+    // Resolve PATCH and simulate server SSE echo — neither should re-fetch /auth/status or /vaults
+    act(() => {
+      resolvePatch!(jsonResponse({ ...tx1, is_reviewed: true }));
+      for (const cb of sseListeners.get("transaction_updated") ?? []) {
+        cb(new MessageEvent("transaction_updated", { data: JSON.stringify({ id: tx1.id }) }));
+      }
+    });
+
+    await new Promise((r) => setTimeout(r, 320));
+    expect(authStatusCalls).toBe(authBefore);
+    expect(vaultsCalls).toBe(vaultsBefore);
+    expect(categoriesCalls).toBe(catsBefore);
+
+    // Search typing should NOT re-fetch categories/accounts/tags
+    const searchInput = screen.getByPlaceholderText(/Search or filter/i);
+    fireEvent.change(searchInput, { target: { value: "b" } });
+    fireEvent.change(searchInput, { target: { value: "bl" } });
+    fireEvent.change(searchInput, { target: { value: "blue" } });
+    await new Promise((r) => setTimeout(r, 180));
+    expect(categoriesCalls).toBe(catsBefore);
+
+    // Clear search to bring tx1 back, then trigger a failing PATCH to verify clean rollback
+    fireEvent.change(searchInput, { target: { value: "" } });
+    await screen.findByTestId("tx-row-0");
+    fireEvent.keyDown(window, { key: "v" });
+
+    // Rolls back after 503 error
+    await waitFor(() => {
+      expect(screen.getByTestId("tx-row-0")).toHaveTextContent("Blue Bottle Coffee");
+    });
+  });
+
+  it("prompts to apply category changes and merchant renames across matching transactions and applies Create Rule retroactively", async () => {
+    // Seed three unreviewed transactions with the same merchant in demoApi before rendering
+    const accts = await api.getAccounts();
+    const acctId = accts[0].id;
+    await api.createTransaction({
+      account_id: acctId,
+      posted_date: "2026-12-17",
+      amount_cents: -850,
+      merchant_name: "Pixel Roasters",
+      category_id: null,
+      is_reviewed: false,
+    });
+    await api.createTransaction({
+      account_id: acctId,
+      posted_date: "2026-12-16",
+      amount_cents: -925,
+      merchant_name: "Pixel Roasters",
+      category_id: null,
+      is_reviewed: false,
+    });
+    await api.createTransaction({
+      account_id: acctId,
+      posted_date: "2026-12-15",
+      amount_cents: -775,
+      merchant_name: "Pixel Roasters",
+      category_id: null,
+      is_reviewed: false,
+    });
+
+    render(<App initialRoute="transactions" />);
+
+    const searchInput = await screen.findByPlaceholderText(/Search or filter/i);
+    fireEvent.change(searchInput, { target: { value: "Pixel Roasters" } });
+
+    await waitFor(() => {
+      expect(screen.getByTestId("tx-row-0")).toHaveTextContent("Pixel Roasters");
+    });
+
+    // Expand row 0 and change its category -> smart similar banner should appear for the other 2 rows
+    fireEvent.click(screen.getByTestId("tx-row-0"));
+    const catSelect = await screen.findByLabelText("Category");
+    fireEvent.change(catSelect, { target: { value: "cat-dining" } });
+
+    const banner = await screen.findByTestId("similar-tx-banner");
+    expect(banner.textContent).toContain("2");
+    expect(banner.textContent).toContain("Pixel Roasters");
+
+    // Click "Apply ... to all 2"
+    fireEvent.click(screen.getByTestId("similar-tx-apply-btn"));
+    await waitFor(() => {
+      expect(screen.queryByTestId("similar-tx-banner")).not.toBeInTheDocument();
+    });
+
+    // Verify all 3 Pixel Roasters rows are now Dining
+    const updated = await api.getTransactions({ q: "Pixel Roasters" });
+    expect(updated.length).toBe(3);
+    expect(updated.every((t) => t.category_id === "cat-dining")).toBe(true);
+
+    // Rename merchant on row 0 -> smart similar banner offers renaming the other 2 + saving rule
+    const merchantInput = screen.getByLabelText("Edit merchant name");
+    fireEvent.change(merchantInput, { target: { value: "Pixel Coffee" } });
+    fireEvent.blur(merchantInput);
+
+    const renameBanner = await screen.findByTestId("similar-tx-banner");
+    expect(renameBanner.textContent).toContain("Pixel Roasters");
+    fireEvent.click(screen.getByTestId("similar-tx-apply-rule-btn"));
+
+    await waitFor(async () => {
+      const renamed = await api.getTransactions({ q: "Pixel Coffee" });
+      expect(renamed.length).toBe(3);
+    });
+
+    // Clear search and test Create Rule retroactive apply on a fresh merchant group
+    await api.createTransaction({
+      account_id: acctId,
+      posted_date: "2026-12-14",
+      amount_cents: -1200,
+      merchant_name: "Solar Bakery",
+      category_id: "cat-dining",
+      is_reviewed: false,
+    });
+    await api.createTransaction({
+      account_id: acctId,
+      posted_date: "2026-12-13",
+      amount_cents: -1400,
+      merchant_name: "Solar Bakery",
+      category_id: null,
+      is_reviewed: false,
+    });
+    fireEvent.change(searchInput, { target: { value: "Solar Bakery" } });
+    await waitFor(() => {
+      expect(screen.getByTestId("tx-row-0")).toHaveTextContent("Solar Bakery");
+    });
+    const solarRow = screen.getByTestId("tx-row-0");
+    if (solarRow.getAttribute("aria-expanded") !== "true") {
+      fireEvent.click(solarRow);
+    }
+    fireEvent.click(await screen.findByRole("button", { name: "Create Rule" }));
+
+    // Both Solar Bakery rows should now be categorized and marked reviewed (removed from Triage)
+    await waitFor(async () => {
+      const solarAll = await api.getTransactions({ q: "Solar Bakery" });
+      expect(solarAll.length).toBe(2);
+      expect(solarAll.every((t) => t.is_reviewed && t.category_id === "cat-dining")).toBe(true);
+    });
+  });
+
+  it("launches the interactive in-browser demo directly from SaaS LandingPage and exits cleanly", async () => {
+    setDemoAdapterMode(false);
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.endsWith("/auth/status")) {
+          return jsonResponse({
+            edition: "saas",
+            auth_mode: "google_oauth",
+            setup_required: false,
+            vault_locked: false,
+            demo_mode: false,
+            current_user: null,
+          });
+        }
+        return jsonResponse({});
+      }),
+    );
+
+    render(<App />);
+
+    const tryDemoBtn = await screen.findByTestId("landing-try-demo-btn");
+    fireEvent.click(tryDemoBtn);
+
+    // Real workspace loads with Demo Mode bar and Exit Demo control
+    expect(await screen.findByText("Household Net Worth")).toBeInTheDocument();
+    const exitBtn = await screen.findByTestId("exit-interactive-demo-btn");
+    fireEvent.click(exitBtn);
+
+    // Returns cleanly to SaaS LandingPage
+    expect(await screen.findByTestId("landing-try-demo-btn")).toBeInTheDocument();
+  });
+
+  it("lets unpaired SaaS households launch interactive demo from Dashboard onboarding card", async () => {
+    setDemoAdapterMode(false);
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.endsWith("/auth/status")) {
+          return jsonResponse({
+            edition: "saas",
+            auth_mode: "google_oauth",
+            setup_required: false,
+            vault_locked: false,
+            demo_mode: false,
+            current_user: {
+              id: "u1",
+              email: "alex@example.com",
+              display_name: "Alex",
+              role: "admin",
+              platform_role: "user",
+              created_at: "2026-12-01T00:00:00Z",
+              updated_at: "2026-12-01T00:00:00Z",
+            },
+          });
+        }
+        if (url.endsWith("/vaults")) {
+          return jsonResponse({ connected: false, vaults: [] });
+        }
+        return jsonResponse(
+          { error: "No Privacy Vault is paired yet.", code: "vault_not_paired" },
+          503,
+        );
+      }),
+    );
+
+    render(<App />);
+
+    const demoBtn = await screen.findByTestId("vault-try-demo-btn");
+    fireEvent.click(demoBtn);
+
+    expect(await screen.findByText("Household Net Worth")).toBeInTheDocument();
+    expect(screen.getByTestId("exit-interactive-demo-btn")).toBeInTheDocument();
+  });
+});
