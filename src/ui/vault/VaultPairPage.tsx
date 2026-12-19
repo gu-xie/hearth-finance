@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useRef, useState } from "react";
 import { api, ApiError } from "../../contracts/api";
 import type { CloudVaultInfo, LatestVaultRelease } from "../../contracts/types";
 import { useApp } from "../../state/AppContext";
+import { clearDataCache } from "../../state/dataCache";
 import { clearPendingPairCode, readPendingPairCode } from "../../utils/pairing";
 import { Icon } from "../shared/Icon";
 import { ReleaseNotesMarkdown } from "../shared/ReleaseNotesMarkdown";
@@ -168,6 +169,7 @@ export const VaultPage: React.FC = () => {
   const handleRevoke = async (vaultId: string) => {
     try {
       await api.revokeVault(vaultId);
+      clearDataCache();
       pushToast("Vault revoked and disconnected");
       await loadVaults(false);
       triggerRefresh();

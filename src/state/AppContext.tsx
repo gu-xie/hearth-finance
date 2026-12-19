@@ -15,9 +15,11 @@ import { readPendingPlaidOAuth } from "../utils/plaidLink";
 import {
   CACHE_KEYS,
   clearDataCache,
+  getDomainEpoch,
   invalidateCache,
   setCached,
   shouldSuppressSseEcho,
+  waitForPendingMutations,
 } from "./dataCache";
 
 export type VaultConnectionPhase = "idle" | "connecting" | "online" | "offline";
@@ -213,6 +215,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode; initialRoute?: R
   const seedNonceRef = useRef(0);
   const vaultWatchSeqRef = useRef(0);
   const vaultUpdateWatchSeqRef = useRef(0);
+  const undoInFlightRef = useRef(false);
 
   const setRoute = useCallback((next: RouteId) => {
     setRouteState(next);
@@ -290,6 +293,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode; initialRoute?: R
     setDemoAdapterMode(true);
     setInteractiveDemo(true);
     setDemoMode(true);
+    setEdition("self_hosted");
+    setEntitlement(null);
+    setCloudHousehold(null);
+    setVaultOverview(null);
     setAuthError(null);
     setRoute("dashboard");
     setAuthRefreshTick((t) => t + 1);
@@ -360,6 +367,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode; initialRoute?: R
       } catch (err) {
         if (cancelled) return;
         const msg = err instanceof Error ? err.message : "Failed to load authentication status";
+        clearDataCache();
         setAuthError(msg);
         setCurrentUser(null);
         setDemoMode(isUsingDemoAdapter());
@@ -382,6 +390,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode; initialRoute?: R
       setAuthLoading(false);
 
       if (!auth.demo_mode && auth.current_user === null) {
+        clearDataCache();
         setUsers([]);
         setUnreviewedCount(0);
         setSandboxStatus(null);
@@ -430,6 +439,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode; initialRoute?: R
       return;
     }
     let cancelled = false;
+    const startEpoch = getDomainEpoch("transactions");
     (async () => {
       try {
         const [household, unreviewed, sbStatus] = await Promise.all([
@@ -439,12 +449,16 @@ export const AppProvider: React.FC<{ children: React.ReactNode; initialRoute?: R
         ]);
         if (cancelled) return;
         setUsers(household);
-        setUnreviewedCount(unreviewed.length);
-        setCached(CACHE_KEYS.transactions("triage", ""), unreviewed);
         setSandboxStatus(sbStatus);
+        // Discard stale unreviewed list if a local optimistic mutation occurred mid-flight.
+        if (getDomainEpoch("transactions") === startEpoch) {
+          setUnreviewedCount(unreviewed.length);
+          setCached(CACHE_KEYS.transactions("triage", ""), unreviewed);
+        }
       } catch (err) {
         if (cancelled) return;
         if (err instanceof ApiError && err.status === 401) {
+          clearDataCache();
           setCurrentUser(null);
           setUsers([]);
           setUnreviewedCount(0);
@@ -453,6 +467,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode; initialRoute?: R
           err instanceof ApiError &&
           (err.code === "vault_not_paired" || err.code === "vault_offline")
         ) {
+          clearDataCache();
           setUsers([]);
           setUnreviewedCount(0);
           setSandboxStatus(null);
@@ -711,7 +726,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode; initialRoute?: R
       }
       unsubscribe();
     };
-  }, [isAuthenticated, triggerRefresh]);
+  }, [isAuthenticated, demoMode, triggerRefresh]);
 
   const setThemePreference = useCallback((next: ThemePreference) => {
     setThemePreferenceState(next);
@@ -884,7 +899,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode; initialRoute?: R
   }, [pushToast, triggerRefresh]);
 
   const performUndo = useCallback(async () => {
+    if (undoInFlightRef.current) return;
+    undoInFlightRef.current = true;
     try {
+      await waitForPendingMutations();
       const res = await api.undo();
       if (res.undone) {
         invalidateCache();
@@ -895,6 +913,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode; initialRoute?: R
       }
     } catch (err) {
       pushToast(err instanceof Error ? err.message : "Undo failed");
+    } finally {
+      undoInFlightRef.current = false;
     }
   }, [pushToast, triggerRefresh]);
 

@@ -10,7 +10,13 @@ import type {
   RuleDryRunResult,
 } from "../../contracts/types";
 import { useApp } from "../../state/AppContext";
-import { CACHE_KEYS, getCached, invalidateCache, setCached } from "../../state/dataCache";
+import {
+  bumpDomainEpoch,
+  CACHE_KEYS,
+  getCached,
+  getDomainEpoch,
+  setCached,
+} from "../../state/dataCache";
 import { Icon } from "../shared/Icon";
 import { formatCents, MoneyCell } from "../shared/MoneyCell";
 import { PrivacyBadge } from "../shared/PrivacyBadge";
@@ -73,6 +79,7 @@ export const RulesPage: React.FC = () => {
 
   useEffect(() => {
     let cancelled = false;
+    const startEpoch = getDomainEpoch("rules");
     (async () => {
       try {
         const [rs, cats, ai, txs] = await Promise.all([
@@ -82,11 +89,13 @@ export const RulesPage: React.FC = () => {
           api.getTransactions(),
         ]);
         if (cancelled) return;
-        setCached(CACHE_KEYS.rules, rs);
+        if (getDomainEpoch("rules") === startEpoch) {
+          setCached(CACHE_KEYS.rules, rs);
+          setRules(rs);
+        }
         setCached(CACHE_KEYS.categories, cats);
         setCached(CACHE_KEYS.aiStatus, ai);
         setCached(CACHE_KEYS.transactions("all", ""), txs);
-        setRules(rs);
         setCategories(cats);
         setAiStatus(ai);
         if (cats.length > 0) {
@@ -229,18 +238,23 @@ export const RulesPage: React.FC = () => {
   };
 
   const toggleRule = async (rule: Rule) => {
-    const prevRules = rules;
-    const optimistic = prevRules.map((r) =>
-      r.id === rule.id ? { ...r, is_enabled: !r.is_enabled } : r,
-    );
-    setRules(optimistic);
-    setCached(CACHE_KEYS.rules, optimistic);
+    const prevEnabled = rule.is_enabled;
+    const nextEnabled = !prevEnabled;
+    bumpDomainEpoch("rules");
+    setRules((cur) => {
+      const updated = cur.map((r) => (r.id === rule.id ? { ...r, is_enabled: nextEnabled } : r));
+      setCached(CACHE_KEYS.rules, updated);
+      return updated;
+    });
     try {
-      await api.updateRule(rule.id, { is_enabled: !rule.is_enabled });
-      invalidateCache(CACHE_KEYS.rules);
+      await api.updateRule(rule.id, { is_enabled: nextEnabled });
     } catch (err) {
-      setRules(prevRules);
-      setCached(CACHE_KEYS.rules, prevRules);
+      bumpDomainEpoch("rules");
+      setRules((cur) => {
+        const reverted = cur.map((r) => (r.id === rule.id ? { ...r, is_enabled: prevEnabled } : r));
+        setCached(CACHE_KEYS.rules, reverted);
+        return reverted;
+      });
       pushToast(err instanceof Error ? err.message : "Failed to update rule");
     }
   };

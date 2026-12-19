@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import App from "../App";
 import { api, setDemoAdapterMode } from "../contracts/api";
 import { demoApi } from "../demo/demoApi";
-import { clearDataCache } from "../state/dataCache";
+import { CACHE_KEYS, clearDataCache, hasCached, setCached } from "../state/dataCache";
 
 function jsonResponse(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), {
@@ -371,5 +371,210 @@ describe("10x UX: Optimistic Triage, SWR Cache, Bulk Merchant Apply & Live Demo"
 
     expect(await screen.findByText("Household Net Worth")).toBeInTheDocument();
     expect(screen.getByTestId("exit-interactive-demo-btn")).toBeInTheDocument();
+  });
+
+  it("prevents stale SWR fetch overwrite, handles concurrent partial rollback cleanly, and orders V -> immediate Z undo", async () => {
+    setDemoAdapterMode(false);
+    const makeTx = (id: string, merchant: string, date: string) => ({
+      id,
+      account_id: "acct-1",
+      external_id: null,
+      fingerprint: `fp-${id}`,
+      posted_date: date,
+      authorized_date: null,
+      amount_cents: -500,
+      currency: "USD",
+      raw_name: merchant.toUpperCase(),
+      merchant_name: merchant,
+      category_id: "cat-dining",
+      notes: "",
+      is_pending: false,
+      is_reviewed: false,
+      is_hidden: false,
+      is_transfer: false,
+      transfer_pair_id: null,
+      parent_transaction_id: null,
+      ai_confidence: 0.9,
+      ai_provider_id: "local-clef",
+      ai_suggested_category_id: "cat-dining",
+      user_locked_category: false,
+      tag_ids: [],
+      created_at: `${date}T00:00:00Z`,
+      updated_at: `${date}T00:00:00Z`,
+    });
+
+    const txA = makeTx("tx-a", "Alpha Cafe", "2026-12-18");
+    const txB = makeTx("tx-b", "Beta Bakery", "2026-12-17");
+    const txC = makeTx("tx-c", "Gamma Grill", "2026-12-16");
+
+    // Pre-warm cache so TransactionsPage paints immediately while SWR GET is still in flight
+    setCached(CACHE_KEYS.transactions("triage", ""), [txA, txB, txC]);
+
+    let resolveStaleGet: ((res: Response) => void) | null = null;
+    let resolvePatchA: ((res: Response) => void) | null = null;
+    let resolvePatchC: ((res: Response) => void) | null = null;
+    const callOrder: string[] = [];
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        const method = (init?.method ?? "GET").toUpperCase();
+        if (url.endsWith("/auth/status")) {
+          return jsonResponse({
+            edition: "self_hosted",
+            auth_mode: "password",
+            setup_required: false,
+            vault_locked: false,
+            demo_mode: false,
+            current_user: {
+              id: "u1",
+              email: "alex@example.com",
+              display_name: "Alex",
+              role: "admin",
+              created_at: "2026-12-01T00:00:00Z",
+              updated_at: "2026-12-01T00:00:00Z",
+            },
+          });
+        }
+        if (url.endsWith("/household/users") || url.endsWith("/accounts") || url.endsWith("/tags")) {
+          return jsonResponse([]);
+        }
+        if (url.endsWith("/categories")) {
+          return jsonResponse([
+            {
+              id: "cat-dining",
+              name: "Dining",
+              group_name: "Food",
+              is_income: false,
+              is_transfer: false,
+              color: "#4ade9a",
+            },
+          ]);
+        }
+        if (url.endsWith("/sandbox/status")) return jsonResponse({ has_sample_data: false });
+        if (url.includes("/transactions/tx-a") && method === "PATCH") {
+          callOrder.push("patch-a-start");
+          return new Promise<Response>((resolve) => {
+            resolvePatchA = resolve;
+          });
+        }
+        if (url.includes("/transactions/tx-b") && method === "PATCH") {
+          callOrder.push("patch-b-ok");
+          return jsonResponse({ ...txB, is_reviewed: true });
+        }
+        if (url.includes("/transactions/tx-c") && method === "PATCH") {
+          callOrder.push("patch-c-start");
+          return new Promise<Response>((resolve) => {
+            resolvePatchC = resolve;
+          });
+        }
+        if (url.endsWith("/undo") && method === "POST") {
+          callOrder.push("undo");
+          return jsonResponse({ undone: true, description: "Reverted Gamma Grill" });
+        }
+        if (url.includes("/transactions")) {
+          if (!resolveStaleGet) {
+            return new Promise<Response>((resolve) => {
+              resolveStaleGet = resolve;
+            });
+          }
+          return jsonResponse([txA, txC]);
+        }
+        return jsonResponse({});
+      }),
+    );
+
+    render(<App initialRoute="transactions" />);
+
+    // Painted instantly from warm cache while SWR GET is still pending
+    expect(await screen.findByTestId("tx-row-0")).toHaveTextContent("Alpha Cafe");
+    expect(resolveStaleGet).not.toBeNull();
+
+    // 1. Press V on Alpha Cafe (in-flight, will fail) and immediately press V on Beta Bakery (succeeds)
+    fireEvent.keyDown(window, { key: "v" });
+    await waitFor(() => {
+      expect(screen.getByTestId("tx-row-0")).toHaveTextContent("Beta Bakery");
+    });
+    fireEvent.keyDown(window, { key: "v" });
+    await waitFor(() => {
+      expect(screen.getByTestId("tx-row-0")).toHaveTextContent("Gamma Grill");
+    });
+
+    // Resolve the stale pre-mutation GET — must NOT resurrect Alpha or Beta
+    act(() => {
+      resolveStaleGet!(jsonResponse([txA, txB, txC]));
+    });
+    await new Promise((r) => setTimeout(r, 40));
+    expect(screen.getByTestId("tx-row-0")).toHaveTextContent("Gamma Grill");
+
+    // 2. Fail Alpha's PATCH while Beta succeeded — ONLY Alpha returns, Beta stays gone
+    act(() => {
+      resolvePatchA!(jsonResponse({ error: "Transient error" }, 503));
+    });
+    await waitFor(() => {
+      expect(screen.getByTestId("tx-row-0")).toHaveTextContent("Alpha Cafe");
+      expect(screen.getByTestId("tx-row-1")).toHaveTextContent("Gamma Grill");
+    });
+    expect(screen.queryByText("Beta Bakery")).not.toBeInTheDocument();
+
+    // 3. Move to Gamma Grill, press V (in-flight), then immediately press Z -> undo must wait for PATCH C
+    fireEvent.keyDown(window, { key: "j" });
+    fireEvent.keyDown(window, { key: "v" });
+    await waitFor(() => {
+      expect(resolvePatchC).not.toBeNull();
+    });
+    fireEvent.keyDown(window, { key: "z" });
+    await new Promise((r) => setTimeout(r, 40));
+    // Undo must NOT have fired before PATCH C resolves
+    expect(callOrder).not.toContain("undo");
+
+    act(() => {
+      callOrder.push("patch-c-end");
+      resolvePatchC!(jsonResponse({ ...txC, is_reviewed: true }));
+    });
+    await waitFor(() => {
+      expect(callOrder).toContain("undo");
+    });
+    expect(callOrder.indexOf("patch-c-end")).toBeLessThan(callOrder.indexOf("undo"));
+  });
+
+  it("clears SWR dataCache when vault goes offline or session returns 401", async () => {
+    setDemoAdapterMode(false);
+    setCached(CACHE_KEYS.accounts, [{ id: "stale-acct" }]);
+    expect(hasCached(CACHE_KEYS.accounts)).toBe(true);
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.endsWith("/auth/status")) {
+          return jsonResponse({
+            edition: "saas",
+            auth_mode: "google_oauth",
+            setup_required: false,
+            vault_locked: false,
+            demo_mode: false,
+            current_user: {
+              id: "u1",
+              email: "alex@example.com",
+              display_name: "Alex",
+              role: "admin",
+              created_at: "2026-12-01T00:00:00Z",
+              updated_at: "2026-12-01T00:00:00Z",
+            },
+          });
+        }
+        if (url.endsWith("/vaults")) {
+          return jsonResponse({ connected: false, vaults: [] });
+        }
+        return jsonResponse({ error: "Privacy Vault offline", code: "vault_offline" }, 503);
+      }),
+    );
+
+    render(<App />);
+    await waitFor(() => {
+      expect(hasCached(CACHE_KEYS.accounts)).toBe(false);
+    });
   });
 });
