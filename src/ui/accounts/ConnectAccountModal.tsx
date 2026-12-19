@@ -150,11 +150,13 @@ export const ConnectAccountModal: React.FC<ConnectAccountModalProps> = ({
   const [importBusy, setImportBusy] = useState(false);
   const [showPrivacyInfo, setShowPrivacyInfo] = useState(false);
   const importFileInputRef = useRef<HTMLInputElement | null>(null);
+  const importRequestSeqRef = useRef(0);
 
   const plaidHandlerRef = useRef<PlaidLinkHandler | null>(null);
 
   const resetForm = useCallback(
     (targetStep: ModalStep = "picker") => {
+      importRequestSeqRef.current += 1;
       setStep(targetStep);
       setSearchQuery("");
       setSelectedInstitution(null);
@@ -515,7 +517,9 @@ export const ConnectAccountModal: React.FC<ConnectAccountModalProps> = ({
   };
 
   const handleInlineImportFile = useCallback(async (file: File) => {
+    const seq = ++importRequestSeqRef.current;
     setError(null);
+    setImportPreview(null);
     setImportBusy(true);
     setImportFileName(file.name);
     try {
@@ -528,6 +532,7 @@ export const ConnectAccountModal: React.FC<ConnectAccountModalProps> = ({
               reader.onerror = () => reject(new Error("Could not read file"));
               reader.readAsText(file);
             });
+      if (seq !== importRequestSeqRef.current) return;
       const lower = file.name.toLowerCase();
       const format: ImportPreviewResponse["format"] =
         lower.endsWith(".qfx")
@@ -540,13 +545,17 @@ export const ConnectAccountModal: React.FC<ConnectAccountModalProps> = ({
                 ? "monarch_csv"
                 : "csv";
       const preview = await api.previewImport(text, format);
+      if (seq !== importRequestSeqRef.current) return;
       setImportPreview(preview);
       setStep("import_inline");
     } catch (err) {
+      if (seq !== importRequestSeqRef.current) return;
       setError(err instanceof Error ? err.message : "Could not parse file. Try CSV, OFX, or QFX.");
       setImportPreview(null);
     } finally {
-      setImportBusy(false);
+      if (seq === importRequestSeqRef.current) {
+        setImportBusy(false);
+      }
     }
   }, []);
 
@@ -613,6 +622,10 @@ export const ConnectAccountModal: React.FC<ConnectAccountModalProps> = ({
                 type="button"
                 className="btn btn-ghost btn-icon"
                 onClick={() => {
+                  importRequestSeqRef.current += 1;
+                  setImportBusy(false);
+                  setImportPreview(null);
+                  setImportFileName(null);
                   setError(null);
                   setStep(
                     step === "simplefin" || step === "plaid_byo_setup"

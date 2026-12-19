@@ -285,8 +285,9 @@ describe("SaaS Trial Banners & Superadmin Console", () => {
       }),
     );
 
-    render(<App initialRoute="settings" />);
+    render(<App initialRoute="vault" />);
 
+    // Switching from Vault tab to Household tab on the vault route must stick
     fireEvent.click(await screen.findByRole("tab", { name: /Household/i }));
     expect(await screen.findByText("alex@gmail.com")).toBeInTheDocument();
     expect(await screen.findByText("1 / 4 seats")).toBeInTheDocument();

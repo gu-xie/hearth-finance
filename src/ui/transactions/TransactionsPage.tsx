@@ -13,26 +13,29 @@ import {
 } from "../../state/dataCache";
 import { Icon } from "../shared/Icon";
 import { KeyboardHint } from "../shared/KeyboardHint";
-import { formatCents, MoneyCell } from "../shared/MoneyCell";
+import { MoneyCell } from "../shared/MoneyCell";
 import { PrivacyBadge } from "../shared/PrivacyBadge";
 
 function formatTxDateGroup(isoDate: string): string {
   const parts = isoDate.split("-");
   if (parts.length !== 3) return isoDate;
-  const d = new Date(`${isoDate}T00:00:00Z`);
+  const year = Number(parts[0]);
+  const month = Number(parts[1]);
+  const day = Number(parts[2]);
+  if (!Number.isInteger(year) || !Number.isInteger(month) || !Number.isInteger(day)) return isoDate;
+  const d = new Date(year, month - 1, day);
   if (Number.isNaN(d.getTime())) return isoDate;
   const now = new Date();
-  const todayIso = `${now.getUTCFullYear()}-${String(now.getUTCMonth() + 1).padStart(2, "0")}-${String(now.getUTCDate()).padStart(2, "0")}`;
-  const yest = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() - 1));
-  const yestIso = `${yest.getUTCFullYear()}-${String(yest.getUTCMonth() + 1).padStart(2, "0")}-${String(yest.getUTCDate()).padStart(2, "0")}`;
+  const todayIso = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
+  const yest = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1);
+  const yestIso = `${yest.getFullYear()}-${String(yest.getMonth() + 1).padStart(2, "0")}-${String(yest.getDate()).padStart(2, "0")}`;
   if (isoDate === todayIso) return "Today";
   if (isoDate === yestIso) return "Yesterday";
   return d.toLocaleDateString("en-US", {
     weekday: "short",
     month: "short",
     day: "numeric",
-    year: d.getUTCFullYear() !== now.getUTCFullYear() ? "numeric" : undefined,
-    timeZone: "UTC",
+    year: year !== now.getFullYear() ? "numeric" : undefined,
   });
 }
 
@@ -960,7 +963,7 @@ export const TransactionsPage: React.FC = () => {
             return (
               <button type="button" className="btn btn-primary btn-sm" onClick={() => void handleBulkReview()}>
                 <Icon name="check" size={12} /> Review {selectedIds.size} selected ·{" "}
-                <span className="tabular-nums">{formatCents(selectedTotalCents)}</span>
+                <MoneyCell cents={selectedTotalCents} />
               </button>
             );
           })()}

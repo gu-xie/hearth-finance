@@ -272,14 +272,15 @@ export const SettingsPage: React.FC = () => {
   const [activeTab, setActiveTab] = useState<SettingsTab>(() =>
     route === "vault" && edition === "saas" ? "vault" : "ai",
   );
+  const tabButtonRefs = useRef<Partial<Record<SettingsTab, HTMLButtonElement | null>>>({});
 
   useEffect(() => {
     if (route === "vault" && showVaultSection) {
       setActiveTab("vault");
-    } else if (!showVaultSection && activeTab === "vault") {
-      setActiveTab("ai");
     }
-  }, [route, showVaultSection, activeTab]);
+  }, [route, showVaultSection]);
+
+  const effectiveTab: SettingsTab = !showVaultSection && activeTab === "vault" ? "ai" : activeTab;
 
   const [users, setUsers] = useState<User[]>([]);
   const [inviteSummary, setInviteSummary] = useState<HouseholdInvitesResponse | null>(null);
@@ -985,19 +986,39 @@ export const SettingsPage: React.FC = () => {
     { id: "data", label: "Data & Export", icon: "database" },
   ];
 
+  const handleTabKeyDown = (e: React.KeyboardEvent<HTMLButtonElement>, idx: number) => {
+    let nextIdx: number | null = null;
+    if (e.key === "ArrowRight") nextIdx = (idx + 1) % settingsTabs.length;
+    else if (e.key === "ArrowLeft") nextIdx = (idx - 1 + settingsTabs.length) % settingsTabs.length;
+    else if (e.key === "Home") nextIdx = 0;
+    else if (e.key === "End") nextIdx = settingsTabs.length - 1;
+    if (nextIdx === null) return;
+    e.preventDefault();
+    const target = settingsTabs[nextIdx];
+    setActiveTab(target.id);
+    tabButtonRefs.current[target.id]?.focus();
+  };
+
   return (
     <div className="settings-layout">
       <div className="settings-tabs" role="tablist" aria-label="Settings sections">
-        {settingsTabs.map((t) => {
-          const selected = activeTab === t.id;
+        {settingsTabs.map((t, idx) => {
+          const selected = effectiveTab === t.id;
           return (
             <button
               key={t.id}
+              ref={(el) => {
+                tabButtonRefs.current[t.id] = el;
+              }}
+              id={`settings-tab-${t.id}`}
               type="button"
               role="tab"
               aria-selected={selected}
+              aria-controls={`settings-panel-${t.id}`}
+              tabIndex={selected ? 0 : -1}
               className={`settings-tab ${selected ? "active" : ""}`}
               onClick={() => setActiveTab(t.id)}
+              onKeyDown={(e) => handleTabKeyDown(e, idx)}
             >
               <Icon name={t.icon} size={14} />
               <span>{t.label}</span>
@@ -1006,10 +1027,16 @@ export const SettingsPage: React.FC = () => {
         })}
       </div>
 
-      {activeTab === "vault" && showVaultSection && <VaultPage />}
+      <div
+        id={`settings-panel-${effectiveTab}`}
+        role="tabpanel"
+        aria-labelledby={`settings-tab-${effectiveTab}`}
+        style={{ display: "flex", flexDirection: "column", gap: 16 }}
+      >
+      {effectiveTab === "vault" && showVaultSection && <VaultPage />}
 
       {/* Local-Only Mode & Privacy Hard Rules (True Pill Switch) */}
-      {activeTab === "privacy" && (
+      {effectiveTab === "privacy" && (
       <div className="card card-compact">
         <div className="card-header" style={{ marginBottom: 0 }}>
           <div>
@@ -1044,7 +1071,7 @@ export const SettingsPage: React.FC = () => {
       )}
 
       {/* Unified AI Provider Configuration */}
-      {activeTab === "ai" && (
+      {effectiveTab === "ai" && (
       <div className="card ai-config-card">
         <div className="card-header" style={{ marginBottom: 14, flexWrap: "wrap", gap: 10 }}>
           <div>
@@ -1684,7 +1711,7 @@ export const SettingsPage: React.FC = () => {
       )}
 
       {/* Sample / Sandbox Data Management Card (Admin, Non-Demo) */}
-      {activeTab === "data" && isAdmin && !demoMode && (
+      {effectiveTab === "data" && isAdmin && !demoMode && (
         <div className="card" data-testid="sandbox-settings-card">
           <div className="card-header" style={{ marginBottom: 8 }}>
             <div>
@@ -1737,7 +1764,7 @@ export const SettingsPage: React.FC = () => {
       )}
 
       {/* Household Members */}
-      {activeTab === "household" && (() => {
+      {effectiveTab === "household" && (() => {
         const pendingInvites = (inviteSummary?.invites ?? []).filter(
           (inv) => inv.status === "pending",
         );
@@ -2008,7 +2035,7 @@ export const SettingsPage: React.FC = () => {
       })()}
 
       {/* Data Export */}
-      {activeTab === "data" && (
+      {effectiveTab === "data" && (
       <div className="card">
         <div className="card-header" style={{ marginBottom: 4 }}>
           <div>
@@ -2040,7 +2067,7 @@ export const SettingsPage: React.FC = () => {
       )}
 
       {/* What Left My Server — Network Audit Log */}
-      {activeTab === "privacy" && (
+      {effectiveTab === "privacy" && (
       <div className="card" style={{ padding: 0, overflow: "hidden" }}>
         <div
           className="card-header"
@@ -2129,6 +2156,7 @@ export const SettingsPage: React.FC = () => {
         </div>
       </div>
       )}
+      </div>
     </div>
   );
 };
