@@ -420,132 +420,29 @@
     <div class="ob-topbar">
       <div style="display:flex;align-items:center;gap:8px;">
         <div id="emblem-ob-bar"></div>
-        <span style="font-size:12.5px;font-weight:600;letter-spacing:-0.01em;">Hearth Vault Setup</span>
+        <span style="font-size:12.5px;font-weight:600;letter-spacing:-0.01em;">Hearth Vault</span>
       </div>
       <div class="ob-steps">
         <div class="ob-step-pill active" data-step="0"></div>
         <div class="ob-step-pill" data-step="1"></div>
-        <div class="ob-step-pill" data-step="2"></div>
-        <div class="ob-step-pill" data-step="3"></div>
-        <div class="ob-step-pill" data-step="4"></div>
       </div>
-      <span class="v-mono" style="font-size:11px;color:var(--v-faint);" id="obStepCounter">1 / 5</span>
+      <span class="v-mono" style="font-size:11px;color:var(--v-faint);" id="obStepCounter">1 / 2</span>
     </div>
 
     <div class="ob-body">
       <div class="ob-inner">
-        <!-- Step 0: Welcome -->
-        <div class="ob-pane ob-hero" data-ob="0">
-          <div style="display:flex;justify-content:center;" id="emblem-welcome"></div>
-          <h1>Welcome to Hearth Vault</h1>
-          <p>Your household’s financial ledger lives encrypted on this Mac — never stored in the cloud. Setup takes about a minute.</p>
-          <div class="ob-pillars">
-            <div class="ob-pillar">
-              <div class="ob-pillar-icon green">
-                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
-              </div>
-              <h3>Encrypted Locally</h3>
-              <p>SQLCipher AES-256 database protected by your own 256-bit key.</p>
-            </div>
-            <div class="ob-pillar">
-              <div class="ob-pillar-icon blue">
-                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
-              </div>
-              <h3>Outbound Tunnel</h3>
-              <p>No port forwarding or inbound firewall rules required.</p>
-            </div>
-            <div class="ob-pillar">
-              <div class="ob-pillar-icon">
-                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="M12 6v6l4 2"/></svg>
-              </div>
-              <h3 id="obTrayTitle">Quiet Menu Bar</h3>
-              <p id="obTraySub">Runs silently in your Mac menu bar with signed updates.</p>
-            </div>
+        <!-- Step 0: Single-Screen Connect & Pair -->
+        <div class="ob-pane" data-ob="0">
+          <div style="text-align:center;margin-bottom:18px;">
+            <div style="display:flex;justify-content:center;margin-bottom:10px;" id="emblem-welcome"></div>
+            <h1 id="obHeroTitle" style="font-size:19px;font-weight:650;letter-spacing:-0.02em;margin:0 0 6px;">Link this Mac to Hearth Money</h1>
+            <p style="font-size:12.5px;color:var(--v-muted);margin:0 auto;max-width:420px;line-height:1.5;">
+              Your financial ledger stays encrypted on this computer. Confirm this code in your browser to start syncing privately.
+            </p>
           </div>
-        </div>
 
-        <!-- Step 1: Device & Storage -->
-        <div class="ob-pane hidden" data-ob="1">
-          <div class="ob-head">
-            <h2>Name &amp; storage</h2>
-            <p>Choose how this vault appears to your household and confirm its local preferences.</p>
-          </div>
-          <div class="v-card" style="display:flex;flex-direction:column;gap:12px;">
-            <div>
-              <div class="v-label">Device Name</div>
-              <input class="v-input" id="obDeviceName" />
-            </div>
-            <div>
-              <div class="v-label">Data Folder</div>
-              <div style="display:flex;gap:8px;align-items:center;">
-                <div class="v-input v-mono selectable" id="obDataDir" style="display:flex;align-items:center;font-size:11px;color:var(--v-muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;"></div>
-                <button class="v-btn" type="button" onclick="send('open_data_folder')">Reveal</button>
-              </div>
-            </div>
-            <div style="border-top:1px solid var(--v-hairline);padding-top:10px;display:flex;flex-direction:column;gap:10px;">
-              <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;">
-                <div>
-                  <div class="v-row-title">Key protection</div>
-                  <div class="v-row-sub" id="obKeyBackendNote"></div>
-                </div>
-                <span class="v-badge v-badge-neutral" id="obKeyBackendBadge"></span>
-              </div>
-              <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;">
-                <div>
-                  <div class="v-row-title">Launch at Login</div>
-                  <div class="v-row-sub">Installs LaunchAgent so your household stays connected.</div>
-                </div>
-                <button class="v-switch" id="obLaunchSwitch" type="button" onclick="this.classList.toggle('on')" aria-label="Launch at Login"></button>
-              </div>
-              <div id="obLanRow" style="display:flex;align-items:center;justify-content:space-between;gap:12px;">
-                <div>
-                  <div style="display:flex;align-items:center;gap:6px;">
-                    <span class="v-row-title">Local Network Access</span>
-                    <span class="v-badge v-badge-neutral" id="obLanBadge">Not checked</span>
-                  </div>
-                  <div class="v-row-sub" id="obLanSub">Allows scanning &amp; connecting to LAN AI servers (Ollama, llama.cpp, LM Studio).</div>
-                </div>
-                <button class="v-btn v-btn-sm" type="button" id="obLanBtn" onclick="send('request_local_network')">Request &amp; Verify</button>
-              </div>
-            </div>
-            <details style="font-size:11.5px;color:var(--v-muted);border-top:1px solid var(--v-hairline);padding-top:8px;">
-              <summary style="cursor:pointer;font-weight:500;color:var(--v-text-2);">Custom relay server (advanced)</summary>
-              <div style="margin-top:8px;">
-                <input class="v-input v-mono" id="obServerUrl" style="font-size:11.5px;" />
-              </div>
-            </details>
-          </div>
-        </div>
-
-        <!-- Step 2: Recovery Key -->
-        <div class="ob-pane hidden" data-ob="2">
-          <div class="ob-head">
-            <h2>Save your recovery key</h2>
-            <p>This 256-bit key decrypts <span class="v-mono" style="font-size:11.5px;">hearth.db</span>. Keep a copy in your password manager before continuing.</p>
-          </div>
-          <div class="key-box" id="obKeyBox"></div>
-          <div style="display:flex;gap:8px;margin-bottom:12px;flex-wrap:wrap;">
-            <button class="v-btn v-btn-sm" type="button" id="obCopyKeyBtn" onclick="copyObKey()">Copy Key</button>
-            <button class="v-btn v-btn-sm" type="button" onclick="toggleObKeyMask()">Hide / Reveal</button>
-          </div>
-          <div class="v-callout v-callout-amber" style="margin-bottom:12px;">
-            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="flex-shrink:0;margin-top:1px;"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>
-            <span><strong>Zero-knowledge vault:</strong> Hearth Money never sees this key. If this Mac is lost and you don’t have a copy, your ledger cannot be decrypted.</span>
-          </div>
-          <label class="v-check-row">
-            <input type="checkbox" id="obKeySaved" onchange="updateObNav()" />
-            <span>I’ve saved this recovery key in a safe place.</span>
-          </label>
-        </div>
-
-        <!-- Step 3: Pair Vault -->
-        <div class="ob-pane hidden" data-ob="3">
-          <div class="ob-head">
-            <h2>Pair with Hearth Money</h2>
-            <p>Confirm this one-time code in your browser as a household admin to link <strong id="obPairDeviceLabel"></strong>.</p>
-          </div>
-          <div class="pair-code-card">
-            <div class="v-label" style="margin-bottom:2px;">One-Time Pairing Code</div>
+          <div class="pair-code-card" style="margin-bottom:12px;">
+            <div class="v-label" style="margin-bottom:4px;">One-Time Pairing Code</div>
             <div class="pair-code v-mono selectable" id="obPairCode">····-····</div>
             <div style="display:flex;align-items:center;justify-content:center;gap:10px;margin-bottom:14px;font-size:11.5px;color:var(--v-muted);">
               <span class="v-tabular" id="obCountdown">Requesting code…</span>
@@ -554,42 +451,89 @@
               <span>·</span>
               <button class="v-btn v-btn-sm v-btn-ghost" type="button" onclick="send('start_pairing')" style="height:22px;padding:0 6px;">New Code</button>
             </div>
-            <button class="v-btn v-btn-primary" type="button" id="obOpenPairBtn" onclick="openVerificationUrl()">Open hearthmoney.app ↗</button>
+            <button class="v-btn v-btn-primary" type="button" id="obOpenPairBtn" onclick="openVerificationUrl()" style="min-width:210px;">Connect in Browser →</button>
           </div>
+
           <div id="obPairError" class="v-callout v-callout-red hidden" style="margin-bottom:10px;"></div>
-          <div id="obPairStatusRow" style="display:flex;align-items:center;justify-content:center;gap:8px;font-size:12px;color:var(--v-muted);">
+          <div id="obPairStatusRow" style="display:flex;align-items:center;justify-content:center;gap:8px;font-size:12px;color:var(--v-muted);margin-bottom:14px;">
             <span class="dot dot-amber pulse" id="obPairDot"></span>
             <span id="obPairStatusText">Waiting for confirmation in browser…</span>
           </div>
+
+          <details class="v-card" style="padding:10px 14px;">
+            <summary style="cursor:pointer;font-size:12px;font-weight:500;color:var(--v-text-2);display:flex;align-items:center;justify-content:space-between;list-style:none;">
+              <span>Customize device name or advanced options</span>
+              <span class="v-mono" style="font-size:11px;color:var(--v-faint);" id="obPairDeviceLabel"></span>
+            </summary>
+            <div style="display:flex;flex-direction:column;gap:10px;margin-top:12px;padding-top:10px;border-top:1px solid var(--v-hairline);">
+              <div>
+                <div class="v-label">Device Name</div>
+                <div style="display:flex;gap:6px;">
+                  <input class="v-input" id="obDeviceName" />
+                  <button class="v-btn v-btn-sm" type="button" onclick="saveObPrefs(true)">Save</button>
+                </div>
+              </div>
+              <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;">
+                <div>
+                  <div class="v-row-title">Launch at Login</div>
+                  <div class="v-row-sub">Keeps your household connected quietly in the background.</div>
+                </div>
+                <button class="v-switch" id="obLaunchSwitch" type="button" onclick="this.classList.toggle('on'); saveObPrefs();" aria-label="Launch at Login"></button>
+              </div>
+              <div id="obLanRow" style="display:flex;align-items:center;justify-content:space-between;gap:12px;">
+                <div>
+                  <div style="display:flex;align-items:center;gap:6px;">
+                    <span class="v-row-title">Local Network Access</span>
+                    <span class="v-badge v-badge-neutral" id="obLanBadge">Not checked</span>
+                  </div>
+                  <div class="v-row-sub" id="obLanSub">Optional: lets your vault reach LAN AI servers like Ollama.</div>
+                </div>
+                <button class="v-btn v-btn-sm" type="button" id="obLanBtn" onclick="send('request_local_network')">Allow</button>
+              </div>
+              <div>
+                <div class="v-label">Data Folder &amp; Key Protection</div>
+                <div style="display:flex;gap:8px;align-items:center;margin-bottom:6px;">
+                  <div class="v-input v-mono selectable" id="obDataDir" style="display:flex;align-items:center;font-size:11px;color:var(--v-muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;"></div>
+                  <button class="v-btn v-btn-sm" type="button" onclick="send('open_data_folder')">Reveal</button>
+                </div>
+                <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
+                  <span class="v-row-sub" id="obKeyBackendNote"></span>
+                  <span class="v-badge v-badge-neutral" id="obKeyBackendBadge"></span>
+                </div>
+              </div>
+              <div>
+                <div class="v-label">Custom Relay URL</div>
+                <div style="display:flex;gap:6px;">
+                  <input class="v-input v-mono" id="obServerUrl" style="font-size:11.5px;" />
+                  <button class="v-btn v-btn-sm" type="button" onclick="saveObPrefs(true)">Apply</button>
+                </div>
+              </div>
+            </div>
+          </details>
         </div>
 
-        <!-- Step 4: Ready -->
-        <div class="ob-pane ob-hero hidden" data-ob="4">
-          <div style="width:48px;height:48px;border-radius:14px;background:var(--v-green-soft);color:var(--v-green);display:flex;align-items:center;justify-content:center;margin:0 auto;border:1px solid rgba(74,222,154,0.28);">
+        <!-- Step 1: Paired & Ready -->
+        <div class="ob-pane ob-hero hidden" data-ob="1">
+          <div style="width:48px;height:48px;border-radius:14px;background:var(--v-green-soft);color:var(--v-green);display:flex;align-items:center;justify-content:center;margin:0 auto 14px;border:1px solid rgba(74,222,154,0.28);">
             <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>
           </div>
-          <h1>Your vault is paired</h1>
-          <p><strong id="obDoneDevice"></strong> is encrypted and connected via an outbound TLS tunnel. <span id="obDoneTrayHint">Close this window anytime — Hearth Vault stays in your menu bar.</span></p>
-          <div class="v-card" style="text-align:left;max-width:380px;margin:0 auto 18px;padding:10px 14px;">
-            <div class="v-row" style="padding:6px 0;"><span class="v-row-sub">Encryption</span><span class="v-badge v-badge-green">SQLCipher AES-256</span></div>
-            <div class="v-row" style="padding:6px 0;"><span class="v-row-sub">Relay Tunnel</span><span class="v-badge v-badge-green" id="obDoneTunnel">Connecting…</span></div>
-            <div class="v-row" style="padding:6px 0;"><span class="v-row-sub">Key Storage</span><span style="font-size:12px;color:var(--v-text-2);" id="obDoneKey"></span></div>
-            <div class="v-row" style="padding:6px 0;"><span class="v-row-sub">Launch at Login</span><span style="font-size:12px;color:var(--v-text-2);" id="obDoneLogin"></span></div>
+          <h1>You’re connected</h1>
+          <p><strong id="obDoneDevice"></strong> is encrypted and live. <span id="obDoneTrayHint">Close this window anytime — Hearth Vault runs quietly in your menu bar.</span></p>
+          <div style="display:flex;flex-direction:column;align-items:center;gap:10px;margin:20px 0 16px;">
+            <button class="v-btn v-btn-primary" type="button" style="min-width:220px;" onclick="send('complete_onboarding'); send('open_web_app');">Open Hearth Money ↗</button>
+            <button class="v-btn v-btn-ghost v-btn-sm" type="button" onclick="send('complete_onboarding')">Open Control Panel</button>
           </div>
-          <div style="display:flex;justify-content:center;gap:8px;">
-            <button class="v-btn" type="button" onclick="send('complete_onboarding')">Open Control Panel</button>
-            <button class="v-btn v-btn-primary" type="button" onclick="send('complete_onboarding'); send('open_web_app');">Open Hearth Money ↗</button>
+          <div style="font-size:11.5px;color:var(--v-faint);max-width:360px;margin:0 auto;line-height:1.5;">
+            Protected by <span id="obDoneKey">macOS Keychain</span> · Tunnel: <span id="obDoneTunnel">Connecting…</span>.
+            You can back up your recovery key anytime under <strong>Security</strong>.
           </div>
         </div>
       </div>
     </div>
 
     <div class="ob-footer" id="obFooter">
-      <button class="v-btn v-btn-ghost" id="obBackBtn" type="button" onclick="stepOb(-1)">Restore Key…</button>
-      <div style="display:flex;align-items:center;gap:8px;">
-        <span id="obGateHint" style="font-size:11px;color:var(--v-faint);" class="hidden">Confirm checkbox to continue</span>
-        <button class="v-btn v-btn-primary" id="obNextBtn" type="button" onclick="stepOb(1)">Set Up This Vault →</button>
-      </div>
+      <button class="v-btn v-btn-ghost" id="obBackBtn" type="button" onclick="openImportSheet()">Restore existing key…</button>
+      <span style="font-size:11px;color:var(--v-faint);">Encrypted locally · Zero cloud ledger storage</span>
     </div>
   </section>
 
@@ -1044,6 +988,7 @@
 
   function renderObKey() {
     const box = document.getElementById("obKeyBox");
+    if (!box) return;
     if (!obKeyHex || obKeyMasked) {
       box.innerHTML = Array.from({length:16}, () => `<div class="key-chunk v-mono masked">••••</div>`).join("");
       return;
@@ -1054,57 +999,37 @@
     box.innerHTML = chunks.map(c => `<div class="key-chunk v-mono selectable">${esc(c)}</div>`).join("");
   }
 
-  function toggleObKeyMask() { obKeyMasked = !obKeyMasked; renderObKey(); }
-  function copyObKey() { send("copy_recovery_key"); }
+  function saveObPrefs(restartPairing) {
+    const nameEl = document.getElementById("obDeviceName");
+    const urlEl = document.getElementById("obServerUrl");
+    const swEl = document.getElementById("obLaunchSwitch");
+    send("save_setup", {
+      device_name: nameEl ? nameEl.value.trim() : "",
+      server_url: urlEl ? urlEl.value.trim() : "",
+      launch_at_login: swEl ? swEl.classList.contains("on") : true,
+    });
+    if (restartPairing) {
+      send("start_pairing");
+    } else {
+      showToast("Setup preferences saved");
+    }
+  }
 
   function goObStep(n) {
-    obStep = Math.max(0, Math.min(4, n));
-    if (obStep !== 2) { obKeyHex = null; renderObKey(); }
+    obStep = Math.max(0, Math.min(1, n));
     document.querySelectorAll(".ob-pane").forEach(p => p.classList.toggle("hidden", Number(p.dataset.ob) !== obStep));
     document.querySelectorAll(".ob-step-pill").forEach(p => {
       const s = Number(p.dataset.step);
       p.classList.toggle("active", s === obStep);
       p.classList.toggle("done", s < obStep);
     });
-    document.getElementById("obStepCounter").textContent = `${obStep + 1} / 5`;
-    document.getElementById("obFooter").classList.toggle("hidden", obStep === 4);
-    if (obStep === 2) {
-      obKeyMasked = false;
-      renderObKey();
-      send("prepare_recovery_key", { target: "onboarding" });
-    }
-    if (obStep === 3 && state && state.pairing.status !== "waiting" && state.pairing.status !== "starting") {
+    const counter = document.getElementById("obStepCounter");
+    if (counter) counter.textContent = `${obStep + 1} / 2`;
+    const footer = document.getElementById("obFooter");
+    if (footer) footer.classList.toggle("hidden", obStep === 1);
+    if (obStep === 0 && state && state.pairing.status !== "waiting" && state.pairing.status !== "starting" && state.pairing.status !== "paired") {
       send("start_pairing");
     }
-    updateObNav();
-  }
-
-  function updateObNav() {
-    const back = document.getElementById("obBackBtn");
-    const next = document.getElementById("obNextBtn");
-    const hint = document.getElementById("obGateHint");
-    back.textContent = obStep === 0 ? "Restore Key…" : "← Back";
-    const labels = ["Set Up This Vault →", "Continue →", "Continue to Pairing →", "Check Status"];
-    next.textContent = labels[obStep] || "Continue →";
-    const gated = obStep === 2 && !document.getElementById("obKeySaved").checked;
-    next.disabled = gated || obStep === 3;
-    next.classList.toggle("hidden", obStep === 3);
-    hint.classList.toggle("hidden", !gated);
-  }
-
-  function stepOb(dir) {
-    if (obStep === 0 && dir === -1) { openImportSheet(); return; }
-    if (obStep === 1 && dir === 1) {
-      send("save_setup", {
-        device_name: document.getElementById("obDeviceName").value.trim(),
-        server_url: document.getElementById("obServerUrl").value.trim(),
-        launch_at_login: document.getElementById("obLaunchSwitch").classList.contains("on"),
-      });
-    }
-    if (obStep === 3 && dir === -1) {
-      send("cancel_pairing");
-    }
-    goObStep(obStep + dir);
   }
 
   function copyPairCode() {
@@ -1255,7 +1180,7 @@
 
   function renderCountdown() {
     if (!state) return;
-    if (currentMode === "onboarding" && obStep === 3 && state.pairing.status === "waiting" && state.pairing.expires_at_epoch) {
+    if (currentMode === "onboarding" && obStep === 0 && state.pairing.status === "waiting" && state.pairing.expires_at_epoch) {
       const rem = Math.max(0, state.pairing.expires_at_epoch - Math.floor(Date.now()/1000));
       const m = Math.floor(rem / 60), s = String(rem % 60).padStart(2, "0");
       document.getElementById("obCountdown").textContent = rem > 0 ? `Expires in ${m}:${s}` : "Code expired";
@@ -1294,13 +1219,13 @@
     const keyStoreName = isWin ? "Windows Credential Manager" : "macOS Keychain";
     const updateArchLabel = isWin ? "Signed Windows x64 update" : "Signed macOS arm64 update";
 
-    document.getElementById("obTrayTitle").textContent = isWin ? "Quiet System Tray" : "Quiet Menu Bar";
-    document.getElementById("obTraySub").textContent = isWin
-      ? "Runs silently in your Windows System Tray with signed updates."
-      : "Runs silently in your Mac menu bar with signed updates.";
+    const obHeroTitle = document.getElementById("obHeroTitle");
+    if (obHeroTitle) {
+      obHeroTitle.textContent = isWin ? "Link this PC to Hearth Money" : "Link this Mac to Hearth Money";
+    }
     document.getElementById("obDoneTrayHint").textContent = isWin
-      ? "Close this window anytime — Hearth Vault stays in your System Tray."
-      : "Close this window anytime — Hearth Vault stays in your menu bar.";
+      ? "Close this window anytime — Hearth Vault runs quietly in your System Tray."
+      : "Close this window anytime — Hearth Vault runs quietly in your menu bar.";
     document.getElementById("setLoginSub").textContent = isWin
       ? "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run"
       : "app.hearthmoney.vault.plist";
@@ -1326,7 +1251,7 @@
       document.getElementById("obLanSub").textContent = s.local_network_detail;
       document.getElementById("setLanSub").textContent = s.local_network_detail;
     }
-    const lanBtnText = lanStatus === "checking" ? "Checking…" : lanStatus === "allowed" ? "Re-check" : "Request & Verify";
+    const lanBtnText = lanStatus === "checking" ? "Checking…" : lanStatus === "allowed" ? "Re-check" : "Allow";
     for (const id of ["obLanBtn", "setLanBtn"]) {
       const el = document.getElementById(id);
       if (el) { el.textContent = lanBtnText; el.disabled = lanStatus === "checking"; }
@@ -1335,16 +1260,15 @@
     // Onboarding details
     document.getElementById("obDataDir").textContent = s.storage.root;
     document.getElementById("obKeyBackendNote").textContent = s.storage.keychain_compiled
-      ? `Keys are saved in ${keyStoreName} (app.hearthmoney.vault).`
-      : "Built without Keychain; keys are saved as mode-0600 files.";
+      ? `Keys are saved in ${keyStoreName}.`
+      : "Keys are saved as a private local file.";
     document.getElementById("obKeyBackendBadge").textContent = s.storage.keychain_compiled
       ? (isWin ? "Credential Manager" : "Keychain")
       : "File (0600)";
     document.getElementById("obPairDeviceLabel").textContent = s.device_name;
     document.getElementById("obDoneDevice").textContent = s.device_name;
-    document.getElementById("obOpenPairBtn").textContent = `Open ${hostOf(s.server_url)} ↗`;
-    document.getElementById("obDoneKey").textContent = s.storage.master_key_backend === "keychain" ? keyStoreName : "mode-0600 file";
-    document.getElementById("obDoneLogin").textContent = s.launch_at_login ? "Enabled" : "Disabled";
+    document.getElementById("obOpenPairBtn").textContent = `Connect in Browser →`;
+    document.getElementById("obDoneKey").textContent = s.storage.master_key_backend === "keychain" ? keyStoreName : "local key file";
     document.getElementById("obDoneTunnel").textContent = s.tunnel_state === "connected" ? "Connected" : "Connecting…";
 
     // Pairing card
@@ -1354,7 +1278,7 @@
     document.getElementById("obOpenPairBtn").disabled = !p.verification_url;
     if (p.status === "starting") {
       document.getElementById("obCountdown").textContent = "Requesting code…";
-      document.getElementById("obPairStatusText").textContent = "Contacting relay server…";
+      document.getElementById("obPairStatusText").textContent = "Preparing secure pairing code…";
       errEl.classList.add("hidden");
     } else if (p.status === "waiting") {
       renderCountdown();
@@ -1365,8 +1289,8 @@
       document.getElementById("obPairStatusText").textContent = "Click New Code to retry.";
       errEl.textContent = p.error || "Pairing could not be completed.";
       errEl.classList.remove("hidden");
-    } else if (p.status === "paired" && prevPairing !== "paired" && currentMode === "onboarding" && obStep === 3) {
-      goObStep(4);
+    } else if (p.status === "paired" && prevPairing !== "paired" && currentMode === "onboarding" && obStep === 0) {
+      goObStep(1);
     }
 
     // Sidebar & overview
@@ -1561,7 +1485,6 @@
         closeResetSheet();
         if (evt.ok) {
           initializedInputs = false;
-          document.getElementById("obKeySaved").checked = false;
           currentMode = "onboarding";
           renderMode();
           goObStep(0);

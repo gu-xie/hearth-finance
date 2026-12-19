@@ -15,7 +15,7 @@ import type {
   UserRole,
 } from "../../contracts/types";
 import { useApp } from "../../state/AppContext";
-import { Icon } from "../shared/Icon";
+import { Icon, type IconName } from "../shared/Icon";
 import { PrivacyBadge } from "../shared/PrivacyBadge";
 import { VaultPage } from "../vault/VaultPairPage";
 
@@ -248,6 +248,7 @@ function normalizeDecisionMode(profile: AiProviderProfile): DecisionRouterMode {
 
 export const SettingsPage: React.FC = () => {
   const {
+    route,
     currentUser,
     edition,
     authMode,
@@ -266,6 +267,20 @@ export const SettingsPage: React.FC = () => {
   const showVaultSection = edition === "saas";
   const usesGoogleIdentity = !demoMode && (authMode === "google_oauth" || edition === "saas");
   const isWritable = entitlement?.is_writable ?? true;
+
+  type SettingsTab = "vault" | "ai" | "household" | "privacy" | "data";
+  const [activeTab, setActiveTab] = useState<SettingsTab>(() =>
+    route === "vault" && edition === "saas" ? "vault" : "ai",
+  );
+  const tabButtonRefs = useRef<Partial<Record<SettingsTab, HTMLButtonElement | null>>>({});
+
+  useEffect(() => {
+    if (route === "vault" && showVaultSection) {
+      setActiveTab("vault");
+    }
+  }, [route, showVaultSection]);
+
+  const effectiveTab: SettingsTab = !showVaultSection && activeTab === "vault" ? "ai" : activeTab;
 
   const [users, setUsers] = useState<User[]>([]);
   const [inviteSummary, setInviteSummary] = useState<HouseholdInvitesResponse | null>(null);
@@ -963,11 +978,65 @@ export const SettingsPage: React.FC = () => {
     }
   };
 
+  const settingsTabs: Array<{ id: SettingsTab; label: string; icon: IconName }> = [
+    ...(showVaultSection ? [{ id: "vault" as const, label: "Vault", icon: "shield" as IconName }] : []),
+    { id: "ai", label: "AI & Automation", icon: "sparkles" },
+    { id: "household", label: "Household", icon: "users" },
+    { id: "privacy", label: "Privacy & Audit", icon: "lock" },
+    { id: "data", label: "Data & Export", icon: "database" },
+  ];
+
+  const handleTabKeyDown = (e: React.KeyboardEvent<HTMLButtonElement>, idx: number) => {
+    let nextIdx: number | null = null;
+    if (e.key === "ArrowRight") nextIdx = (idx + 1) % settingsTabs.length;
+    else if (e.key === "ArrowLeft") nextIdx = (idx - 1 + settingsTabs.length) % settingsTabs.length;
+    else if (e.key === "Home") nextIdx = 0;
+    else if (e.key === "End") nextIdx = settingsTabs.length - 1;
+    if (nextIdx === null) return;
+    e.preventDefault();
+    const target = settingsTabs[nextIdx];
+    setActiveTab(target.id);
+    tabButtonRefs.current[target.id]?.focus();
+  };
+
   return (
-    <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
-      {showVaultSection && <VaultPage />}
+    <div className="settings-layout">
+      <div className="settings-tabs" role="tablist" aria-label="Settings sections">
+        {settingsTabs.map((t, idx) => {
+          const selected = effectiveTab === t.id;
+          return (
+            <button
+              key={t.id}
+              ref={(el) => {
+                tabButtonRefs.current[t.id] = el;
+              }}
+              id={`settings-tab-${t.id}`}
+              type="button"
+              role="tab"
+              aria-selected={selected}
+              aria-controls={`settings-panel-${t.id}`}
+              tabIndex={selected ? 0 : -1}
+              className={`settings-tab ${selected ? "active" : ""}`}
+              onClick={() => setActiveTab(t.id)}
+              onKeyDown={(e) => handleTabKeyDown(e, idx)}
+            >
+              <Icon name={t.icon} size={14} />
+              <span>{t.label}</span>
+            </button>
+          );
+        })}
+      </div>
+
+      <div
+        id={`settings-panel-${effectiveTab}`}
+        role="tabpanel"
+        aria-labelledby={`settings-tab-${effectiveTab}`}
+        style={{ display: "flex", flexDirection: "column", gap: 16 }}
+      >
+      {effectiveTab === "vault" && showVaultSection && <VaultPage />}
 
       {/* Local-Only Mode & Privacy Hard Rules (True Pill Switch) */}
+      {effectiveTab === "privacy" && (
       <div className="card card-compact">
         <div className="card-header" style={{ marginBottom: 0 }}>
           <div>
@@ -999,8 +1068,10 @@ export const SettingsPage: React.FC = () => {
           </div>
         </div>
       </div>
+      )}
 
       {/* Unified AI Provider Configuration */}
+      {effectiveTab === "ai" && (
       <div className="card ai-config-card">
         <div className="card-header" style={{ marginBottom: 14, flexWrap: "wrap", gap: 10 }}>
           <div>
@@ -1637,9 +1708,10 @@ export const SettingsPage: React.FC = () => {
           </div>
         )}
       </div>
+      )}
 
       {/* Sample / Sandbox Data Management Card (Admin, Non-Demo) */}
-      {isAdmin && !demoMode && (
+      {effectiveTab === "data" && isAdmin && !demoMode && (
         <div className="card" data-testid="sandbox-settings-card">
           <div className="card-header" style={{ marginBottom: 8 }}>
             <div>
@@ -1692,7 +1764,7 @@ export const SettingsPage: React.FC = () => {
       )}
 
       {/* Household Members */}
-      {(() => {
+      {effectiveTab === "household" && (() => {
         const pendingInvites = (inviteSummary?.invites ?? []).filter(
           (inv) => inv.status === "pending",
         );
@@ -1963,6 +2035,7 @@ export const SettingsPage: React.FC = () => {
       })()}
 
       {/* Data Export */}
+      {effectiveTab === "data" && (
       <div className="card">
         <div className="card-header" style={{ marginBottom: 4 }}>
           <div>
@@ -1991,8 +2064,10 @@ export const SettingsPage: React.FC = () => {
           </div>
         </div>
       </div>
+      )}
 
       {/* What Left My Server — Network Audit Log */}
+      {effectiveTab === "privacy" && (
       <div className="card" style={{ padding: 0, overflow: "hidden" }}>
         <div
           className="card-header"
@@ -2079,6 +2154,8 @@ export const SettingsPage: React.FC = () => {
             </tbody>
           </table>
         </div>
+      </div>
+      )}
       </div>
     </div>
   );

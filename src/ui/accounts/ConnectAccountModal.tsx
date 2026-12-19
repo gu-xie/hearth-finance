@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { api } from "../../contracts/api";
 import type {
   ConnectorKind,
+  ImportPreviewResponse,
   ManagedPlaidStatus,
   PlaidEnvironment,
   SyncResult,
@@ -24,6 +25,7 @@ type ModalStep =
   | "picker"
   | "choose_method"
   | "simplefin"
+  | "import_inline"
   | "plaid_byo_setup"
   | "advanced"
   | "linking"
@@ -141,10 +143,20 @@ export const ConnectAccountModal: React.FC<ConnectAccountModalProps> = ({
   const [displayName, setDisplayName] = useState("");
   const [credentials, setCredentials] = useState<Record<string, string>>({});
 
+  // Inline CSV / OFX / Monarch import
+  const [importDragActive, setImportDragActive] = useState(false);
+  const [importFileName, setImportFileName] = useState<string | null>(null);
+  const [importPreview, setImportPreview] = useState<ImportPreviewResponse | null>(null);
+  const [importBusy, setImportBusy] = useState(false);
+  const [showPrivacyInfo, setShowPrivacyInfo] = useState(false);
+  const importFileInputRef = useRef<HTMLInputElement | null>(null);
+  const importRequestSeqRef = useRef(0);
+
   const plaidHandlerRef = useRef<PlaidLinkHandler | null>(null);
 
   const resetForm = useCallback(
     (targetStep: ModalStep = "picker") => {
+      importRequestSeqRef.current += 1;
       setStep(targetStep);
       setSearchQuery("");
       setSelectedInstitution(null);
@@ -159,6 +171,11 @@ export const ConnectAccountModal: React.FC<ConnectAccountModalProps> = ({
       setConnectorKind("simplefin");
       setDisplayName("");
       setCredentials({});
+      setImportDragActive(false);
+      setImportFileName(null);
+      setImportPreview(null);
+      setImportBusy(false);
+      setShowPrivacyInfo(false);
       setBusy(false);
     },
     [],
@@ -499,12 +516,88 @@ export const ConnectAccountModal: React.FC<ConnectAccountModalProps> = ({
     }
   };
 
+  const handleInlineImportFile = useCallback(async (file: File) => {
+    const seq = ++importRequestSeqRef.current;
+    setError(null);
+    setImportPreview(null);
+    setImportBusy(true);
+    setImportFileName(file.name);
+    try {
+      const text =
+        typeof file.text === "function"
+          ? await file.text()
+          : await new Promise<string>((resolve, reject) => {
+              const reader = new FileReader();
+              reader.onload = () => resolve(String(reader.result ?? ""));
+              reader.onerror = () => reject(new Error("Could not read file"));
+              reader.readAsText(file);
+            });
+      if (seq !== importRequestSeqRef.current) return;
+      const lower = file.name.toLowerCase();
+      const format: ImportPreviewResponse["format"] =
+        lower.endsWith(".qfx")
+          ? "qfx"
+          : lower.endsWith(".ofx")
+            ? "ofx"
+            : lower.endsWith(".qif")
+              ? "qif"
+              : text.includes("Original Statement") && text.includes("Category")
+                ? "monarch_csv"
+                : "csv";
+      const preview = await api.previewImport(text, format);
+      if (seq !== importRequestSeqRef.current) return;
+      setImportPreview(preview);
+      setStep("import_inline");
+    } catch (err) {
+      if (seq !== importRequestSeqRef.current) return;
+      setError(err instanceof Error ? err.message : "Could not parse file. Try CSV, OFX, or QFX.");
+      setImportPreview(null);
+    } finally {
+      if (seq === importRequestSeqRef.current) {
+        setImportBusy(false);
+      }
+    }
+  }, []);
+
+  const handleCommitInlineImport = async () => {
+    if (!importPreview) return;
+    setError(null);
+    setImportBusy(true);
+    setStep("linking");
+    setStatusMessage(`Importing ${importPreview.new_rows} transactions into your encrypted ledger...`);
+    try {
+      const committed = await api.commitImport(importPreview);
+      setSuccess({
+        institutionName: importFileName || "Statement Import",
+        providerLabel: "Local File Import",
+        sync: {
+          added: committed.imported_count,
+          promoted_pending: 0,
+          updated_accounts: 0,
+          synced_connections: 1,
+          failed: 0,
+          skipped_local_only: false,
+        },
+      });
+      setStep("success");
+      onConnected();
+      pushToast(`Imported ${committed.imported_count} transactions`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to import file.");
+      setStep("import_inline");
+    } finally {
+      setImportBusy(false);
+    }
+  };
+
   if (!open) return null;
 
   const targetBankLabel = selectedInstitution?.name || searchQuery.trim() || "your bank";
+  const showDirectPicker = managedPlaidReady || byoPlaidReady || demoMode;
   const showBack =
     step === "choose_method" ||
     step === "simplefin" ||
+    step === "import_inline" ||
     step === "plaid_byo_setup" ||
     step === "advanced";
 
@@ -529,6 +622,10 @@ export const ConnectAccountModal: React.FC<ConnectAccountModalProps> = ({
                 type="button"
                 className="btn btn-ghost btn-icon"
                 onClick={() => {
+                  importRequestSeqRef.current += 1;
+                  setImportBusy(false);
+                  setImportPreview(null);
+                  setImportFileName(null);
                   setError(null);
                   setStep(
                     step === "simplefin" || step === "plaid_byo_setup"
@@ -545,17 +642,26 @@ export const ConnectAccountModal: React.FC<ConnectAccountModalProps> = ({
             )}
             <div style={{ minWidth: 0 }}>
               <h2 className="card-title">
-                {step === "picker" && "Connect Financial Account"}
+                {step === "picker" && (showDirectPicker ? "Connect a Bank" : "Add Your Accounts")}
                 {step === "choose_method" && `Connect ${targetBankLabel}`}
                 {step === "simplefin" && "Connect with SimpleFIN Bridge"}
+                {step === "import_inline" && "Import Statements"}
                 {step === "plaid_byo_setup" && "Configure Plaid API Keys"}
                 {step === "advanced" && "Add Read-Only Bank Connection"}
                 {step === "linking" && "Connecting Account"}
-                {step === "success" && "Account Connected"}
+                {step === "success" && "You're Connected"}
               </h2>
-              <div style={{ fontSize: 11, color: "var(--text-muted)", marginTop: 2, display: "flex", alignItems: "center", gap: 6 }}>
+              <div style={{ fontSize: 11.5, color: "var(--text-muted)", marginTop: 2, display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
                 <Icon name="shield" size={11} />
-                <span>Synced through your Privacy Vault · Strictly read-only · Encrypted at rest</span>
+                <span>Read-only access · Saved encrypted on your device</span>
+                <button
+                  type="button"
+                  className="btn-link-inline"
+                  onClick={() => setShowPrivacyInfo((v) => !v)}
+                  style={{ fontSize: 11, padding: 0 }}
+                >
+                  {showPrivacyInfo ? "Hide details" : "How your privacy works"}
+                </button>
               </div>
             </div>
           </div>
@@ -571,14 +677,20 @@ export const ConnectAccountModal: React.FC<ConnectAccountModalProps> = ({
           )}
         </div>
 
+        {showPrivacyInfo && (
+          <div className="privacy-disclosure-box" style={{ marginBottom: 12 }}>
+            <strong>Zero-cloud ledger:</strong> Bank logins are strictly read-only — Hearth Money can never move money or see your bank password. Balances and transactions are saved directly inside your encrypted local database.
+          </div>
+        )}
+
         {error && (
           <div className="auth-alert" role="alert" style={{ marginBottom: 12 }}>
             {error}
           </div>
         )}
 
-        {/* Step 1: Institution Picker */}
-        {step === "picker" && (
+        {/* Step 1: Instant Plaid Picker (when Plaid or Demo is ready) OR Honest 3-Path Chooser */}
+        {step === "picker" && showDirectPicker && (
           <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
             <div style={{ position: "relative" }}>
               <input
@@ -659,9 +771,7 @@ export const ConnectAccountModal: React.FC<ConnectAccountModalProps> = ({
                   ? "Plaid Instant"
                   : byoPlaidReady
                     ? "Plaid Link"
-                    : demoMode
-                      ? "Demo"
-                      : "Plaid / SimpleFIN"}
+                    : "Demo"}
               </span>
             </button>
 
@@ -681,8 +791,8 @@ export const ConnectAccountModal: React.FC<ConnectAccountModalProps> = ({
                 type="button"
                 className="btn btn-ghost btn-sm"
                 onClick={() => {
-                  handleClose();
-                  setRoute("import");
+                  setError(null);
+                  setStep("import_inline");
                 }}
               >
                 Import CSV / OFX / Monarch
@@ -707,6 +817,226 @@ export const ConnectAccountModal: React.FC<ConnectAccountModalProps> = ({
               >
                 Advanced
               </button>
+            </div>
+          </div>
+        )}
+
+        {step === "picker" && !showDirectPicker && (
+          <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+            {isLocalOnly && (
+              <div
+                style={{
+                  padding: "8px 10px",
+                  borderRadius: "var(--radius-sm)",
+                  background: "var(--bg-canvas)",
+                  border: "1px solid var(--border-hairline)",
+                  fontSize: 11.5,
+                  color: "var(--amber)",
+                }}
+              >
+                Local-Only Mode is active. You can import CSV/OFX files or track manual accounts offline, or disable Local-Only Mode in Settings for live syncing.
+              </div>
+            )}
+
+            <button
+              type="button"
+              className="bank-method-card bank-method-card-featured"
+              onClick={() => {
+                setSelectedInstitution(null);
+                setError(null);
+                setStep("simplefin");
+              }}
+              disabled={loadingProviders || isLocalOnly}
+            >
+              <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
+                <span style={{ fontWeight: 600, fontSize: 13.5, display: "flex", alignItems: "center", gap: 7 }}>
+                  <Icon name="accounts" size={14} />
+                  <span>Automatic Bank Sync (SimpleFIN Bridge)</span>
+                </span>
+                <span className="badge badge-local" style={{ fontSize: 10 }}>
+                  Recommended
+                </span>
+              </div>
+              <div style={{ fontSize: 12, color: "var(--text-muted)", marginTop: 5, textAlign: "left", lineHeight: 1.45 }}>
+                Connect Chase, Amex, Wells Fargo, Fidelity, and 15,000+ banks in ~60 seconds ($1.50/mo directly to SimpleFIN). One setup token syncs every account automatically.
+              </div>
+            </button>
+
+            <button
+              type="button"
+              className="bank-method-card"
+              onClick={() => {
+                setError(null);
+                setStep("import_inline");
+              }}
+            >
+              <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
+                <span style={{ fontWeight: 600, fontSize: 13.5, display: "flex", alignItems: "center", gap: 7 }}>
+                  <Icon name="import" size={14} />
+                  <span>Import Monarch, CSV, or OFX</span>
+                </span>
+                <span className="badge" style={{ fontSize: 10 }}>
+                  Instant · Free
+                </span>
+              </div>
+              <div style={{ fontSize: 12, color: "var(--text-muted)", marginTop: 5, textAlign: "left", lineHeight: 1.45 }}>
+                Drop a Monarch Money export, bank CSV, or OFX/QFX statement right here to populate your history in seconds.
+              </div>
+            </button>
+
+            <button
+              type="button"
+              className="bank-method-card"
+              onClick={() => {
+                handleClose();
+                onOpenManualAccount();
+              }}
+            >
+              <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
+                <span style={{ fontWeight: 600, fontSize: 13.5, display: "flex", alignItems: "center", gap: 7 }}>
+                  <Icon name="plus" size={14} />
+                  <span>Track a Manual Account</span>
+                </span>
+                <span className="badge" style={{ fontSize: 10 }}>
+                  Offline
+                </span>
+              </div>
+              <div style={{ fontSize: 12, color: "var(--text-muted)", marginTop: 5, textAlign: "left", lineHeight: 1.45 }}>
+                Add home equity, cash savings, Treasury Direct, or any balance you prefer to update yourself.
+              </div>
+            </button>
+
+            <div className="bank-picker-footer" style={{ marginTop: 2 }}>
+              <span style={{ fontSize: 11, color: "var(--text-muted)", marginRight: "auto" }}>
+                Developer options:
+              </span>
+              {canLaunchPlaidInCurrentDoc && (
+                <button
+                  type="button"
+                  className="btn btn-ghost btn-sm"
+                  onClick={() => {
+                    setError(null);
+                    setStep("plaid_byo_setup");
+                  }}
+                  disabled={loadingProviders}
+                >
+                  Plaid Link (BYO Keys)
+                </button>
+              )}
+              <button
+                type="button"
+                className="btn btn-ghost btn-sm"
+                onClick={() => {
+                  setError(null);
+                  setStep("advanced");
+                }}
+              >
+                Advanced
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* Inline Drag-and-Drop File Import */}
+        {step === "import_inline" && (
+          <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+            <input
+              ref={importFileInputRef}
+              type="file"
+              accept=".csv,.ofx,.qfx"
+              style={{ display: "none" }}
+              onChange={(e) => {
+                const file = e.target.files?.[0];
+                if (file) void handleInlineImportFile(file);
+              }}
+            />
+            <div
+              data-testid="modal-import-dropzone"
+              className={`import-dropzone-inline ${importDragActive ? "drag-active" : ""}`}
+              onDragOver={(e) => {
+                e.preventDefault();
+                setImportDragActive(true);
+              }}
+              onDragLeave={() => setImportDragActive(false)}
+              onDrop={(e) => {
+                e.preventDefault();
+                setImportDragActive(false);
+                const file = e.dataTransfer.files?.[0];
+                if (file) void handleInlineImportFile(file);
+              }}
+              onClick={() => importFileInputRef.current?.click()}
+              role="button"
+              tabIndex={0}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" || e.key === " ") {
+                  e.preventDefault();
+                  importFileInputRef.current?.click();
+                }
+              }}
+            >
+              <Icon name="import" size={20} />
+              <div style={{ fontWeight: 600, fontSize: 13 }}>
+                {importBusy
+                  ? "Parsing statement..."
+                  : importFileName
+                    ? importFileName
+                    : "Drop a CSV, OFX, QFX, or Monarch export here"}
+              </div>
+              <div style={{ fontSize: 11.5, color: "var(--text-muted)" }}>
+                or click to choose a file from your computer
+              </div>
+            </div>
+
+            {importPreview && (
+              <div
+                style={{
+                  padding: "10px 12px",
+                  borderRadius: "var(--radius-sm)",
+                  background: "var(--bg-canvas)",
+                  border: "1px solid var(--border-hairline)",
+                  display: "flex",
+                  justifyContent: "space-between",
+                  alignItems: "center",
+                  gap: 12,
+                  fontSize: 12,
+                }}
+              >
+                <div>
+                  <div style={{ fontWeight: 600 }}>
+                    Ready to import {importPreview.new_rows} new transactions
+                  </div>
+                  <div style={{ fontSize: 11.5, color: "var(--text-muted)", marginTop: 2 }}>
+                    {importPreview.total_rows} total rows · {importPreview.duplicate_rows} duplicates skipped
+                  </div>
+                </div>
+                <span className="badge badge-local">{importPreview.format}</span>
+              </div>
+            )}
+
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
+              <button
+                type="button"
+                className="btn btn-ghost btn-sm"
+                onClick={() => {
+                  handleClose();
+                  setRoute("import");
+                }}
+              >
+                Open full Importer
+              </button>
+              <div style={{ display: "flex", gap: 8 }}>
+                <button type="button" className="btn" onClick={handleClose}>
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-primary"
+                  disabled={!importPreview || importBusy}
+                  onClick={() => void handleCommitInlineImport()}
+                >
+                  {importBusy ? "Importing..." : `Import ${importPreview?.new_rows ?? ""} Transactions`}
+                </button>
+              </div>
             </div>
           </div>
         )}
@@ -1067,7 +1397,17 @@ export const ConnectAccountModal: React.FC<ConnectAccountModalProps> = ({
                 Connection saved, but initial sync reported: {success.syncError}
               </div>
             )}
-            <div style={{ display: "flex", gap: 8, marginTop: 6 }}>
+            <div style={{ display: "flex", gap: 8, marginTop: 6, flexWrap: "wrap", justifyContent: "center" }}>
+              <button
+                type="button"
+                className="btn btn-primary"
+                onClick={() => {
+                  handleClose();
+                  setRoute("transactions");
+                }}
+              >
+                Review transactions in Inbox →
+              </button>
               <button
                 type="button"
                 className="btn"
@@ -1075,7 +1415,7 @@ export const ConnectAccountModal: React.FC<ConnectAccountModalProps> = ({
               >
                 <Icon name="plus" size={12} /> Add Another Bank
               </button>
-              <button type="button" className="btn btn-primary" onClick={handleClose}>
+              <button type="button" className="btn btn-ghost" onClick={handleClose}>
                 Done
               </button>
             </div>

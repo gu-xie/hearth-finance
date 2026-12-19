@@ -230,10 +230,11 @@ export const VaultPage: React.FC = () => {
     <div className="vault-wizard">
       <div className="vault-wizard-header">
         <div>
-          <h2 className="card-title">Provision &amp; Pair Your Privacy Vault</h2>
+          <h2 className="card-title">Link Your Computer</h2>
           <p className="vault-wizard-subtitle">
-            Hearth Vault runs on your own Mac or Windows computer and stores your SQLCipher-encrypted
-            ledger locally. Launch it once and it opens this pairing screen automatically.
+            Hearth Vault runs quietly on your Mac or Windows computer so your financial history stays
+            encrypted on your own device — never in our cloud. Open it once and click{" "}
+            <strong>Connect in Browser</strong> to pair automatically.
           </p>
         </div>
         <div className="segmented" role="group" aria-label="Vault computer platform">
@@ -265,18 +266,16 @@ export const VaultPage: React.FC = () => {
               <p>
                 Download <code>Hearth-Vault-*-aarch64.dmg</code>, drag{" "}
                 <strong>Hearth Vault.app</strong> to <strong>Applications</strong>, and open it.
-                On first launch it automatically opens your browser with a one-time pairing code.
               </p>
             ) : (
               <p>
                 Download and run <code>Hearth-Vault-*-x64-setup.exe</code>, then launch{" "}
-                <strong>Hearth Vault</strong>. It runs quietly in your Windows System Tray and
-                automatically opens your browser to pair in one click.
+                <strong>Hearth Vault</strong>.
               </p>
             )}
             <div className="vault-step-actions">
               <a
-                className="btn btn-sm"
+                className="btn btn-sm btn-primary"
                 href={RELEASES_URL}
                 target="_blank"
                 rel="noreferrer"
@@ -291,19 +290,17 @@ export const VaultPage: React.FC = () => {
         <li className="vault-step">
           <div className="vault-step-badge">2</div>
           <div className="vault-step-body">
-            <h3>Need to trigger pairing manually?</h3>
+            <h3>Click Connect in Browser</h3>
             {platform === "macos" ? (
               <p>
-                Click the Hearth icon in your macOS menu bar and choose <strong>Pair Vault…</strong>.
-                We also recommend turning on <strong>Launch at Login</strong> so your vault stays
-                connected.
+                Hearth Vault generates a one-time pairing code right away. Click{" "}
+                <strong>Connect in Browser</strong> and this page links automatically.
               </p>
             ) : (
               <>
                 <p>
-                  Click the Hearth icon in your Windows System Tray to open{" "}
-                  <strong>Hearth Vault</strong> and turn on <strong>Launch at Login</strong> so your
-                  vault stays connected automatically.
+                  Hearth Vault generates a one-time pairing code right away. Click{" "}
+                  <strong>Connect in Browser</strong> and this page links automatically.
                 </p>
                 <p className="vault-step-hint">
                   Running headless via CLI? Use <code>{pairCommand}</code> and{" "}
@@ -317,10 +314,9 @@ export const VaultPage: React.FC = () => {
         <li className="vault-step">
           <div className="vault-step-badge">3</div>
           <div className="vault-step-body">
-            <h3>Confirm your 8-character pairing code</h3>
+            <h3>Or enter your 8-character code manually</h3>
             <p>
-              Enter the code displayed by Hearth Vault. Pairing a new vault automatically replaces
-              any previous primary vault for this household.
+              Already see a code in Hearth Vault? Enter it below to link this computer to your household.
             </p>
             {pairForm}
           </div>

@@ -16,6 +16,29 @@ import { KeyboardHint } from "../shared/KeyboardHint";
 import { MoneyCell } from "../shared/MoneyCell";
 import { PrivacyBadge } from "../shared/PrivacyBadge";
 
+function formatTxDateGroup(isoDate: string): string {
+  const parts = isoDate.split("-");
+  if (parts.length !== 3) return isoDate;
+  const year = Number(parts[0]);
+  const month = Number(parts[1]);
+  const day = Number(parts[2]);
+  if (!Number.isInteger(year) || !Number.isInteger(month) || !Number.isInteger(day)) return isoDate;
+  const d = new Date(year, month - 1, day);
+  if (Number.isNaN(d.getTime())) return isoDate;
+  const now = new Date();
+  const todayIso = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
+  const yest = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1);
+  const yestIso = `${yest.getFullYear()}-${String(yest.getMonth() + 1).padStart(2, "0")}-${String(yest.getDate()).padStart(2, "0")}`;
+  if (isoDate === todayIso) return "Today";
+  if (isoDate === yestIso) return "Yesterday";
+  return d.toLocaleDateString("en-US", {
+    weekday: "short",
+    month: "short",
+    day: "numeric",
+    year: year !== now.getFullYear() ? "numeric" : undefined,
+  });
+}
+
 type SimilarPrompt =
   | {
       kind: "category";
@@ -933,19 +956,17 @@ export const TransactionsPage: React.FC = () => {
             />
           </div>
 
-          {selectedIds.size > 0 && (
-            <button type="button" className="btn btn-primary btn-sm" onClick={() => void handleBulkReview()}>
-              <Icon name="check" size={12} /> Review {selectedIds.size} selected
-            </button>
-          )}
-
-          <button
-            type="button"
-            className="btn btn-primary btn-sm"
-            onClick={() => setNewTxModalOpen(true)}
-          >
-            <Icon name="plus" size={12} /> Add Transaction
-          </button>
+          {selectedIds.size > 0 && (() => {
+            const selectedTotalCents = transactions
+              .filter((t) => selectedIds.has(t.id))
+              .reduce((sum, t) => sum + t.amount_cents, 0);
+            return (
+              <button type="button" className="btn btn-primary btn-sm" onClick={() => void handleBulkReview()}>
+                <Icon name="check" size={12} /> Review {selectedIds.size} selected ·{" "}
+                <MoneyCell cents={selectedTotalCents} />
+              </button>
+            );
+          })()}
 
           {/* Quick Filter Chips */}
           <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap", width: "100%" }}>
@@ -1078,20 +1099,43 @@ export const TransactionsPage: React.FC = () => {
             </div>
           )}
 
-          {transactions.map((tx, idx) => {
-            const isFocused = idx === focusedIndex;
-            const isChecked = selectedIds.has(tx.id);
-            const isExpanded = expandedId === tx.id;
-            const cat = catById.get(tx.category_id ?? "") ?? null;
-            const suggested = catById.get(tx.ai_suggested_category_id ?? "") ?? null;
-            const acct = acctById.get(tx.account_id);
-            const txAiScores = tx.ai_scores
-              ? Object.entries(tx.ai_scores).sort((a, b) => b[1] - a[1])
-              : [];
-            const scoreByName = new Map(txAiScores);
+          {(() => {
+            const dailyTotals = new Map<string, number>();
+            for (const item of transactions) {
+              if (!item.is_transfer) {
+                dailyTotals.set(
+                  item.posted_date,
+                  (dailyTotals.get(item.posted_date) ?? 0) + item.amount_cents,
+                );
+              }
+            }
+            return transactions.map((tx, idx) => {
+              const showDateHeader = idx === 0 || transactions[idx - 1].posted_date !== tx.posted_date;
+              const dayTotalCents = dailyTotals.get(tx.posted_date) ?? 0;
+              const isFocused = idx === focusedIndex;
+              const isChecked = selectedIds.has(tx.id);
+              const isExpanded = expandedId === tx.id;
+              const cat = catById.get(tx.category_id ?? "") ?? null;
+              const suggested = catById.get(tx.ai_suggested_category_id ?? "") ?? null;
+              const acct = acctById.get(tx.account_id);
+              const txAiScores = tx.ai_scores
+                ? Object.entries(tx.ai_scores).sort((a, b) => b[1] - a[1])
+                : [];
+              const scoreByName = new Map(txAiScores);
 
-            return (
-              <div key={tx.id} className={`tx-item ${isExpanded ? "expanded" : ""}`}>
+              return (
+                <React.Fragment key={tx.id}>
+                  {showDateHeader && (
+                    <div className="tx-date-header" aria-hidden="true">
+                      <span>{formatTxDateGroup(tx.posted_date)}</span>
+                      {dayTotalCents !== 0 && (
+                        <span className="tabular-nums tx-date-subtotal">
+                          <MoneyCell cents={dayTotalCents} showSign={dayTotalCents > 0} />
+                        </span>
+                      )}
+                    </div>
+                  )}
+                  <div className={`tx-item ${isExpanded ? "expanded" : ""}`}>
                 <div
                   ref={(el) => {
                     if (el) rowRefs.current.set(idx, el);
@@ -1153,7 +1197,14 @@ export const TransactionsPage: React.FC = () => {
 
                   <div className="tx-cell-cat tx-row-hide-sm">
                     {cat ? (
-                      <span className="badge chip-shared">{cat.name}</span>
+                      <span className="badge chip-shared">
+                        <span
+                          className="tx-cat-dot"
+                          style={{ background: cat.color || "var(--green)" }}
+                          aria-hidden="true"
+                        />
+                        {cat.name}
+                      </span>
                     ) : suggested ? (
                       <span className="badge badge-local" title="AI suggestion">
                         <Icon name="sparkles" size={10} /> {suggested.name}
@@ -1372,9 +1423,11 @@ export const TransactionsPage: React.FC = () => {
                     )}
                   </div>
                 )}
-              </div>
-            );
-          })}
+                  </div>
+                </React.Fragment>
+              );
+            });
+          })()}
 
           {loaded && transactions.length === 0 && (
             <div style={{ padding: 24 }}>

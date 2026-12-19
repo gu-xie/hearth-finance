@@ -209,12 +209,12 @@ describe("SaaS Landing Page, Legal Pages & Vault Pairing", () => {
     render(<App />);
 
     const card = await screen.findByTestId("vault-onboarding-card");
-    expect(card.textContent).toContain("Provision your Privacy Vault to get started");
+    expect(card.textContent).toContain("Link your computer to get started");
     expect(screen.queryByText(/Encrypted vault ready/)).not.toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole("button", { name: "Set up Privacy Vault →" }));
+    fireEvent.click(screen.getByRole("button", { name: "Link Hearth Vault →" }));
 
-    expect(await screen.findByText(/Provision & Pair Your Privacy Vault/)).toBeInTheDocument();
+    expect(await screen.findByText(/Link Your Computer/)).toBeInTheDocument();
     expect(screen.getByRole("link", { name: /Download Latest Release/ })).toHaveAttribute(
       "href",
       "https://github.com/gu-xie/hearth-money/releases/latest",
