@@ -729,7 +729,7 @@ export const AccountsPage: React.FC = () => {
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
       {/* Assets vs Liabilities Summary Header */}
-      <div className="card balance-sheet" data-theme="dark">
+      <div className="card balance-sheet">
         <BalanceSky />
         <div className="card-header" style={{ marginBottom: 10 }}>
           <div>

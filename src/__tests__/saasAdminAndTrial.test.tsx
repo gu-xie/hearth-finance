@@ -287,6 +287,7 @@ describe("SaaS Trial Banners & Superadmin Console", () => {
 
     render(<App initialRoute="settings" />);
 
+    fireEvent.click(await screen.findByRole("tab", { name: /Household/i }));
     expect(await screen.findByText("alex@gmail.com")).toBeInTheDocument();
     expect(await screen.findByText("1 / 4 seats")).toBeInTheDocument();
     expect(screen.queryByLabelText("Password")).not.toBeInTheDocument();

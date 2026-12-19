@@ -236,19 +236,17 @@ describe("Streamlined financial account syncing UX", () => {
     fireEvent.click(await screen.findByRole("button", { name: /Add Connection/i }));
     const dialog = await screen.findByRole("dialog", { name: "Add Bank Connection" });
 
-    const wfTile = await within(dialog).findByRole("button", { name: /Wells Fargo/i });
-    await waitFor(() => expect(wfTile).not.toBeDisabled());
-    fireEvent.click(wfTile);
-
-    // Shows method chooser since Managed Plaid is disabled and BYO is not configured
-    await within(dialog).findByText("Connect Wells Fargo");
-    fireEvent.click(within(dialog).getByRole("button", { name: /SimpleFIN Bridge/i }));
+    // Leads directly with honest 3-path chooser when Plaid is not configured
+    const simplefinBtn = await within(dialog).findByRole("button", { name: /SimpleFIN Bridge/i });
+    await waitFor(() => expect(simplefinBtn).not.toBeDisabled());
+    fireEvent.click(simplefinBtn);
 
     const tokenInput = await within(dialog).findByLabelText(/Paste Setup Token/i);
     fireEvent.change(tokenInput, { target: { value: "aHR0cHM6Ly9leGFtcGxlLmNvbS9jbGFpbQ==" } });
     fireEvent.click(within(dialog).getByRole("button", { name: /Connect & Sync/i }));
 
     await within(dialog).findByText("SimpleFIN Bridge is connected");
+    expect(within(dialog).getByRole("button", { name: /Review transactions in Inbox/i })).toBeInTheDocument();
     expect(claimBodies[0]).toEqual({
       setup_token: "aHR0cHM6Ly9leGFtcGxlLmNvbS9jbGFpbQ==",
       display_name: "SimpleFIN Bridge",
@@ -319,11 +317,9 @@ describe("Streamlined financial account syncing UX", () => {
     fireEvent.click(await screen.findByRole("button", { name: /Add Connection/i }));
     const dialog = await screen.findByRole("dialog", { name: "Add Bank Connection" });
 
-    const fidTile = await within(dialog).findByRole("button", { name: /Fidelity/i });
-    await waitFor(() => expect(fidTile).not.toBeDisabled());
-    fireEvent.click(fidTile);
-
-    fireEvent.click(await within(dialog).findByRole("button", { name: /Plaid Link/i }));
+    const byoBtn = await within(dialog).findByRole("button", { name: /Plaid Link \(BYO Keys\)/i });
+    await waitFor(() => expect(byoBtn).not.toBeDisabled());
+    fireEvent.click(byoBtn);
     fireEvent.change(within(dialog).getByLabelText("Environment"), { target: { value: "sandbox" } });
     fireEvent.change(within(dialog).getByLabelText("Plaid Client ID"), { target: { value: "cid-1" } });
     fireEvent.change(within(dialog).getByLabelText("Plaid Secret"), { target: { value: "sec-1" } });
@@ -442,16 +438,59 @@ describe("Streamlined financial account syncing UX", () => {
     fireEvent.click(await screen.findByRole("button", { name: /Add Connection/i }));
     const dialog = await screen.findByRole("dialog", { name: "Add Bank Connection" });
 
-    const fidTile = await within(dialog).findByRole("button", { name: /Fidelity/i });
-    await waitFor(() => expect(fidTile).not.toBeDisabled());
-    fireEvent.click(fidTile);
-
-    fireEvent.click(await within(dialog).findByRole("button", { name: /Plaid Link/i }));
+    const byoBtn = await within(dialog).findByRole("button", { name: /Plaid Link \(BYO Keys\)/i });
+    await waitFor(() => expect(byoBtn).not.toBeDisabled());
+    fireEvent.click(byoBtn);
     fireEvent.change(within(dialog).getByLabelText("Plaid Client ID"), { target: { value: "cid-1" } });
     fireEvent.change(within(dialog).getByLabelText("Plaid Secret"), { target: { value: "sec-1" } });
     fireEvent.click(within(dialog).getByRole("button", { name: /Save & Open Plaid Link/i }));
 
     await within(dialog).findByText("Plaid API keys saved to your Privacy Vault");
     expect(within(dialog).getByRole("button", { name: /Reload Page/i })).toBeInTheDocument();
+  });
+
+  it("supports inline CSV/OFX statement drop directly inside the Add Bank Connection modal", async () => {
+    setDemoAdapterMode(false);
+    vi.stubGlobal(
+      "fetch",
+      makeBaseFetch((path, method) => {
+        if (path === "/api/v1/plaid/status") {
+          return jsonResponse({ code: "managed_plaid_disabled" }, 403);
+        }
+        if (path === "/api/v1/import/preview" && method === "POST") {
+          return jsonResponse({
+            format: "csv",
+            total_rows: 12,
+            new_rows: 10,
+            duplicate_rows: 2,
+            missing_categories: [],
+            rows: [],
+          });
+        }
+        if (path === "/api/v1/import/commit" && method === "POST") {
+          return jsonResponse({
+            imported_count: 10,
+            skipped_duplicates: 2,
+            created_categories: [],
+          });
+        }
+        return null;
+      }),
+    );
+
+    render(<App initialRoute="accounts" />);
+    fireEvent.click(await screen.findByRole("button", { name: /Add Connection/i }));
+    const dialog = await screen.findByRole("dialog", { name: "Add Bank Connection" });
+
+    fireEvent.click(await within(dialog).findByRole("button", { name: /Import Monarch, CSV, or OFX/i }));
+    const dropzone = await within(dialog).findByTestId("modal-import-dropzone");
+    const csvFile = new File(["Date,Merchant,Amount\n2026-12-10,Coffee,-5.50"], "statement.csv", {
+      type: "text/csv",
+    });
+    fireEvent.drop(dropzone, { dataTransfer: { files: [csvFile] } });
+
+    await within(dialog).findByText(/Ready to import 10 new transactions/i);
+    fireEvent.click(within(dialog).getByRole("button", { name: /Import 10 Transactions/i }));
+    await within(dialog).findByText("statement.csv is connected");
   });
 });

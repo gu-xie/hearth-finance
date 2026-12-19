@@ -127,7 +127,7 @@ describe("Production Auth & Live Error Handling", () => {
     fireEvent.change(screen.getByLabelText("Password"), { target: { value: "hunter2-strong" } });
     fireEvent.click(screen.getByRole("button", { name: "Create Admin Account" }));
 
-    await screen.findByText("Household Net Worth");
+    await screen.findByText("Welcome to Hearth Money — Get Started");
     expect(isUsingDemoAdapter()).toBe(false);
     expect(requestedPaths).toContain("/api/v1/auth/setup");
     expect(screen.getByRole("button", { name: "Sign Out" })).toBeInTheDocument();
@@ -201,7 +201,7 @@ describe("Production Auth & Live Error Handling", () => {
     fireEvent.change(screen.getByLabelText("Password"), { target: { value: "correct-horse-battery" } });
     fireEvent.click(screen.getByRole("button", { name: "Sign In" }));
 
-    await screen.findByText("Household Net Worth");
+    await screen.findByText("Welcome to Hearth Money — Get Started");
     expect(isUsingDemoAdapter()).toBe(false);
     expect(screen.queryByText("Demo Mode")).not.toBeInTheDocument();
 
@@ -296,7 +296,7 @@ describe("Production Auth & Live Error Handling", () => {
     );
 
     const { unmount } = render(<App />);
-    await screen.findByText("Household Net Worth");
+    await screen.findByText("Welcome to Hearth Money — Get Started");
     const initialStatusCalls = statusCalls;
     const initialAccountsCalls = accountsCalls;
 
@@ -464,10 +464,6 @@ describe("Production Auth & Live Error Handling", () => {
     render(<App initialRoute="settings" />);
     await screen.findByText("AI Provider Configuration");
 
-    // Verify Data Export links
-    expect(screen.getByRole("link", { name: /Export JSON/i })).toHaveAttribute("href", "/api/v1/export/json");
-    expect(screen.getByRole("link", { name: /Export CSV/i })).toHaveAttribute("href", "/api/v1/export/csv");
-
     // Verify AI Provider Configuration PATCH clears API key inputs
     const insKeyInput = screen.getByLabelText(/Insights API Key/i) as HTMLInputElement;
     expect(insKeyInput).toHaveAttribute("type", "password");
@@ -481,7 +477,13 @@ describe("Production Auth & Live Error Handling", () => {
     expect(aiPatches[0].insights_api_key).toBe("sk-secret-key");
     expect(insKeyInput.value).toBe("");
 
-    // Verify Add Household Member form
+    // Switch to Data & Export tab and verify Data Export links
+    fireEvent.click(screen.getByRole("tab", { name: /Data & Export/i }));
+    expect(screen.getByRole("link", { name: /Export JSON/i })).toHaveAttribute("href", "/api/v1/export/json");
+    expect(screen.getByRole("link", { name: /Export CSV/i })).toHaveAttribute("href", "/api/v1/export/csv");
+
+    // Switch to Household tab and verify Add Household Member form
+    fireEvent.click(screen.getByRole("tab", { name: /Household/i }));
     const nameInputs = screen.getAllByLabelText("Display Name");
     fireEvent.change(nameInputs[nameInputs.length - 1], { target: { value: "Taylor Morgan" } });
     fireEvent.change(screen.getByLabelText("Email"), { target: { value: "taylor@hearth.local" } });

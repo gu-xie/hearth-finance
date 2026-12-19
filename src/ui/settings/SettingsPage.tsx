@@ -15,7 +15,7 @@ import type {
   UserRole,
 } from "../../contracts/types";
 import { useApp } from "../../state/AppContext";
-import { Icon } from "../shared/Icon";
+import { Icon, type IconName } from "../shared/Icon";
 import { PrivacyBadge } from "../shared/PrivacyBadge";
 import { VaultPage } from "../vault/VaultPairPage";
 
@@ -248,6 +248,7 @@ function normalizeDecisionMode(profile: AiProviderProfile): DecisionRouterMode {
 
 export const SettingsPage: React.FC = () => {
   const {
+    route,
     currentUser,
     edition,
     authMode,
@@ -266,6 +267,19 @@ export const SettingsPage: React.FC = () => {
   const showVaultSection = edition === "saas";
   const usesGoogleIdentity = !demoMode && (authMode === "google_oauth" || edition === "saas");
   const isWritable = entitlement?.is_writable ?? true;
+
+  type SettingsTab = "vault" | "ai" | "household" | "privacy" | "data";
+  const [activeTab, setActiveTab] = useState<SettingsTab>(() =>
+    route === "vault" && edition === "saas" ? "vault" : "ai",
+  );
+
+  useEffect(() => {
+    if (route === "vault" && showVaultSection) {
+      setActiveTab("vault");
+    } else if (!showVaultSection && activeTab === "vault") {
+      setActiveTab("ai");
+    }
+  }, [route, showVaultSection, activeTab]);
 
   const [users, setUsers] = useState<User[]>([]);
   const [inviteSummary, setInviteSummary] = useState<HouseholdInvitesResponse | null>(null);
@@ -963,11 +977,39 @@ export const SettingsPage: React.FC = () => {
     }
   };
 
+  const settingsTabs: Array<{ id: SettingsTab; label: string; icon: IconName }> = [
+    ...(showVaultSection ? [{ id: "vault" as const, label: "Vault", icon: "shield" as IconName }] : []),
+    { id: "ai", label: "AI & Automation", icon: "sparkles" },
+    { id: "household", label: "Household", icon: "users" },
+    { id: "privacy", label: "Privacy & Audit", icon: "lock" },
+    { id: "data", label: "Data & Export", icon: "database" },
+  ];
+
   return (
-    <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
-      {showVaultSection && <VaultPage />}
+    <div className="settings-layout">
+      <div className="settings-tabs" role="tablist" aria-label="Settings sections">
+        {settingsTabs.map((t) => {
+          const selected = activeTab === t.id;
+          return (
+            <button
+              key={t.id}
+              type="button"
+              role="tab"
+              aria-selected={selected}
+              className={`settings-tab ${selected ? "active" : ""}`}
+              onClick={() => setActiveTab(t.id)}
+            >
+              <Icon name={t.icon} size={14} />
+              <span>{t.label}</span>
+            </button>
+          );
+        })}
+      </div>
+
+      {activeTab === "vault" && showVaultSection && <VaultPage />}
 
       {/* Local-Only Mode & Privacy Hard Rules (True Pill Switch) */}
+      {activeTab === "privacy" && (
       <div className="card card-compact">
         <div className="card-header" style={{ marginBottom: 0 }}>
           <div>
@@ -999,8 +1041,10 @@ export const SettingsPage: React.FC = () => {
           </div>
         </div>
       </div>
+      )}
 
       {/* Unified AI Provider Configuration */}
+      {activeTab === "ai" && (
       <div className="card ai-config-card">
         <div className="card-header" style={{ marginBottom: 14, flexWrap: "wrap", gap: 10 }}>
           <div>
@@ -1637,9 +1681,10 @@ export const SettingsPage: React.FC = () => {
           </div>
         )}
       </div>
+      )}
 
       {/* Sample / Sandbox Data Management Card (Admin, Non-Demo) */}
-      {isAdmin && !demoMode && (
+      {activeTab === "data" && isAdmin && !demoMode && (
         <div className="card" data-testid="sandbox-settings-card">
           <div className="card-header" style={{ marginBottom: 8 }}>
             <div>
@@ -1692,7 +1737,7 @@ export const SettingsPage: React.FC = () => {
       )}
 
       {/* Household Members */}
-      {(() => {
+      {activeTab === "household" && (() => {
         const pendingInvites = (inviteSummary?.invites ?? []).filter(
           (inv) => inv.status === "pending",
         );
@@ -1963,6 +2008,7 @@ export const SettingsPage: React.FC = () => {
       })()}
 
       {/* Data Export */}
+      {activeTab === "data" && (
       <div className="card">
         <div className="card-header" style={{ marginBottom: 4 }}>
           <div>
@@ -1991,8 +2037,10 @@ export const SettingsPage: React.FC = () => {
           </div>
         </div>
       </div>
+      )}
 
       {/* What Left My Server — Network Audit Log */}
+      {activeTab === "privacy" && (
       <div className="card" style={{ padding: 0, overflow: "hidden" }}>
         <div
           className="card-header"
@@ -2080,6 +2128,7 @@ export const SettingsPage: React.FC = () => {
           </table>
         </div>
       </div>
+      )}
     </div>
   );
 };

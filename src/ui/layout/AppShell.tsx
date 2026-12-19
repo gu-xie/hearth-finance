@@ -82,6 +82,7 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
     navigateToTransactions,
     setNewTxModalOpen,
     openManualAccountModal,
+    openConnectionModal,
     logout,
     toasts,
     dismissToast,
@@ -502,6 +503,23 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
           </nav>
 
           <div className="sidebar-footer">
+            {edition === "saas" &&
+              entitlement &&
+              entitlement.is_writable &&
+              entitlement.status === "trialing" &&
+              entitlement.days_remaining !== null && (
+                <div
+                  className="sidebar-trial-pill"
+                  role="status"
+                  data-testid="trial-countdown-banner"
+                >
+                  <span className="sidebar-trial-label">
+                    Beta Trial · {entitlement.days_remaining}{" "}
+                    {entitlement.days_remaining === 1 ? "day" : "days"} left
+                  </span>
+                </div>
+              )}
+
             {!demoMode && sandboxStatus?.has_sample_data && (
               <div className="sidebar-sample-pill" role="status">
                 <span className="sidebar-sample-label">
@@ -520,6 +538,43 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
                 )}
               </div>
             )}
+
+            <div className="sidebar-prefs-bar" role="group" aria-label="Workspace preferences">
+              <button
+                type="button"
+                className={`btn btn-icon btn-ghost sidebar-pref-btn ${privacyBlur ? "active" : ""}`}
+                onClick={togglePrivacyBlur}
+                aria-pressed={privacyBlur}
+                aria-label="Toggle Privacy Blur"
+                title="Toggle Privacy Blur (P)"
+              >
+                <Icon name={privacyBlur ? "eye-off" : "eye"} size={14} />
+              </button>
+
+              <button
+                type="button"
+                className="btn btn-icon btn-ghost sidebar-pref-btn"
+                onClick={toggleTheme}
+                title={
+                  themePreference === "system"
+                    ? `Theme: System (${theme}) — click to switch (L)`
+                    : "Toggle Light / Dark Theme (L)"
+                }
+                aria-label="Toggle theme"
+              >
+                <Icon name={theme === "dark" ? "sun" : "moon"} size={14} />
+              </button>
+
+              <button
+                type="button"
+                className="btn btn-icon btn-ghost sidebar-pref-btn"
+                onClick={() => setShortcutsOpen(true)}
+                title="Keyboard Shortcuts (?)"
+                aria-label="Keyboard shortcuts"
+              >
+                <span className="mono" style={{ fontSize: 12, fontWeight: 600 }}>?</span>
+              </button>
+            </div>
 
             <div className="sidebar-account">
               <div className="user-chip-identity">
@@ -561,7 +616,7 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
               >
                 <Icon name="menu" size={16} />
               </button>
-              <span key={route} className="topbar-title" title={meta.subtitle}>{meta.title}</span>
+              <span className="topbar-title" title={meta.subtitle}>{meta.title}</span>
             </div>
 
             <div className="topbar-right">
@@ -572,71 +627,49 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
                 aria-label="Ask Hearth AI"
                 title="Ask Hearth AI about your finances"
               >
-                <Icon name="sparkles" size={15} />
+                <Icon name="sparkles" size={14} />
                 <span>Ask Hearth</span>
               </button>
 
               <button
                 type="button"
-                className="btn btn-sm btn-primary"
-                onClick={() => setNewTxModalOpen(true)}
-                aria-label="Add Transaction"
-                title="Add Manual Transaction (N)"
-              >
-                <Icon name="plus" size={16} />
-                <span>Add transaction</span>
-              </button>
-
-              <button
-                type="button"
-                className="btn btn-sm"
+                className="btn btn-sm topbar-cmd-btn"
                 onClick={() => setCommandPaletteOpen(true)}
                 aria-label="Open Command Palette"
               >
-                <Icon name="search" size={16} />
-                <span>Command</span>
+                <Icon name="search" size={14} />
+                <span>Search</span>
                 <KeyboardHint keys="⌘K" />
               </button>
 
-              <button
-                type="button"
-                className={`btn btn-icon ${privacyBlur ? "btn-primary" : ""}`}
-                onClick={togglePrivacyBlur}
-                aria-pressed={privacyBlur}
-                aria-label="Toggle Privacy Blur"
-                title="Toggle Privacy Blur (P)"
-              >
-                <Icon name={privacyBlur ? "eye-off" : "eye"} size={13} />
+              {(route === "dashboard" || route === "transactions" || route === "spend-pulse") && (
+                <button
+                  type="button"
+                  className="btn btn-sm btn-primary"
+                  onClick={() => setNewTxModalOpen(true)}
+                  aria-label="Add Transaction"
+                  title="Add Manual Transaction (N)"
+                >
+                  <Icon name="plus" size={14} />
+                  <span>Add transaction</span>
+                </button>
+              )}
 
-              </button>
-
-              <button
-                type="button"
-                className="btn btn-icon"
-                onClick={toggleTheme}
-                title={
-                  themePreference === "system"
-                    ? `Theme: System (${theme}) — click to switch (L)`
-                    : "Toggle Light / Dark Theme (L)"
-                }
-                aria-label="Toggle theme"
-              >
-                <Icon name={theme === "dark" ? "sun" : "moon"} size={14} />
-              </button>
-
-              <button
-                type="button"
-                className="btn btn-icon"
-                onClick={() => setShortcutsOpen(true)}
-                title="Keyboard Shortcuts (?)"
-                aria-label="Keyboard shortcuts"
-              >
-                <span className="mono" style={{ fontSize: 12, fontWeight: 600 }}>?</span>
-              </button>
+              {route === "accounts" && (
+                <button
+                  type="button"
+                  className="btn btn-sm btn-primary"
+                  onClick={openConnectionModal}
+                  aria-label="Connect Bank"
+                >
+                  <Icon name="plus" size={14} />
+                  <span>Connect bank</span>
+                </button>
+              )}
             </div>
           </header>
 
-          <main key={route} className={`page-scroll ${meta.flush ? "flush" : ""}`}>
+          <main className={`page-scroll ${meta.flush ? "flush" : ""}`}>
             {showOutdatedVaultBanner && primaryVault && latestVaultRelease && (
               <div
                 className="card"
@@ -732,31 +765,6 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
                 </div>
               </div>
             )}
-            {edition === "saas" &&
-              entitlement &&
-              entitlement.is_writable &&
-              entitlement.status === "trialing" &&
-              entitlement.days_remaining !== null && (
-                <div
-                  className="card"
-                  role="status"
-                  data-testid="trial-countdown-banner"
-                  style={{
-                    margin: meta.flush ? "12px 16px 0" : "0 0 14px",
-                    padding: "8px 14px",
-                    display: "flex",
-                    justifyContent: "space-between",
-                    alignItems: "center",
-                    fontSize: 12,
-                  }}
-                >
-                  <span>
-                    <strong>Private Beta Trial:</strong> {entitlement.days_remaining}{" "}
-                    {entitlement.days_remaining === 1 ? "day" : "days"} remaining.
-                  </span>
-                  <span className="badge badge-local">Founding Member Beta</span>
-                </div>
-              )}
             {children}
           </main>
         </div>

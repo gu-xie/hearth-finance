@@ -243,11 +243,18 @@ describe("Issue #25 UX Polish: Triage, Spend Pulse, Rules, Recurring, Reports, I
     );
 
     render(<App initialRoute="settings" />);
+    // Default AI & Automation tab renders balanced 3rd cloud policy card
+    expect(await screen.findByTestId("external-cloud-policy-card")).toBeInTheDocument();
+
+    // Privacy & Audit tab renders Local-Only pill switch
+    fireEvent.click(screen.getByRole("tab", { name: /Privacy & Audit/i }));
     const toggle = await screen.findByRole("switch", { name: "Toggle Local-Only Mode" });
     await waitFor(() => {
       expect(toggle).toHaveAttribute("aria-checked", "true");
     });
-    expect(screen.getByTestId("external-cloud-policy-card")).toBeInTheDocument();
+
+    // Data & Export tab renders Sample / Sandbox card
+    fireEvent.click(screen.getByRole("tab", { name: /Data & Export/i }));
     const sandboxCard = await screen.findByTestId("sandbox-settings-card");
     await waitFor(() => {
       expect(sandboxCard).toHaveTextContent("7 sample accounts");

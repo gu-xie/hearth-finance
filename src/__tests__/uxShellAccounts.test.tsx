@@ -200,14 +200,10 @@ describe("Issue #24 UX Polish: Command Palette, Onboarding, Charts, Accounts & M
 
     render(<App />);
 
-    // Empty vault shows Welcome onboarding hero and clean empty states (no lonely Total Inflow pill)
+    // Empty vault shows Welcome onboarding hero without collapsed Preview dashboard clutter
     await screen.findByText("Welcome to Hearth Money — Get Started");
-    const preview = screen.getByText("Preview dashboard");
-    expect(preview.closest("details")).not.toHaveAttribute("open");
-    fireEvent.click(preview);
-    expect(preview.closest("details")).toHaveAttribute("open");
-    expect(screen.getByTestId("net-worth-empty")).toBeInTheDocument();
-    expect(screen.getByTestId("sankey-empty")).toBeInTheDocument();
+    expect(screen.queryByText("Preview dashboard")).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /Connect a Bank/i })).toBeInTheDocument();
     expect(screen.queryByText("Total Inflow")).not.toBeInTheDocument();
 
     // Click Load 12-Month Sample Data
@@ -293,23 +289,19 @@ describe("Issue #24 UX Polish: Command Palette, Onboarding, Charts, Accounts & M
     await screen.findByTestId("net-worth-chart");
     await screen.findByTestId("sankey-chart");
 
-    // Switch Net Worth timeframe to 3M
+    // Switch Net Worth timeframe to 3M and scrub directly with keyboard/pointer
     const btn3M = screen.getByRole("button", { name: "3M" });
     fireEvent.click(btn3M);
     expect(btn3M).toHaveClass("active");
 
-    const month = screen.getByRole("slider", { name: "Net worth month" });
-    expect(month).toHaveValue("2");
-    fireEvent.click(screen.getByRole("button", { name: "Play net worth history" }));
-    expect(month).toHaveValue("0");
-    fireEvent.click(screen.getByRole("button", { name: "Pause net worth replay" }));
-    fireEvent.change(month, { target: { value: "1" } });
-    expect(month).toHaveValue("1");
+    const chart = screen.getByTestId("net-worth-chart");
+    fireEvent.keyDown(chart, { key: "ArrowLeft" });
+    expect(screen.getByTestId("net-worth-tooltip")).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Toggle Privacy Blur" }));
-    expect(screen.getByTestId("net-worth-chart").querySelector(".replay-value b")).toHaveClass("privacy-blur");
+    expect(screen.getByTestId("net-worth-tooltip").querySelector("strong")).toHaveClass("privacy-blur");
     fireEvent.click(screen.getByRole("button", { name: "Toggle Privacy Blur" }));
     fireEvent.click(screen.getByRole("button", { name: "6M" }));
-    expect(screen.getByRole("slider", { name: "Net worth month" })).toHaveValue("5");
+    expect(screen.getByRole("button", { name: "6M" })).toHaveClass("active");
 
     // Click an expense group on Sankey to drill down to Transactions in All mode
     const housingLabel = screen.getByText("Housing");

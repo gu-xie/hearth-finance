@@ -246,7 +246,7 @@ export const DashboardPage: React.FC = () => {
   const panels = (
     <div className="dashboard-panels">
       <div className="dashboard-primary">
-        <div className="card portfolio" data-theme="dark">
+        <div className="card portfolio">
           <BalanceSky />
           <div className="card-header" style={{ alignItems: "flex-start" }}>
             <div>
@@ -281,7 +281,7 @@ export const DashboardPage: React.FC = () => {
             </div>
           </div>
 
-          <NetWorthChart replay key={timeframe} points={netWorth} timeframe={timeframe} height={210} />
+          <NetWorthChart key={timeframe} points={netWorth} timeframe={timeframe} height={224} />
 
           <div className="balance-breakdown">
             <div>
@@ -368,24 +368,24 @@ export const DashboardPage: React.FC = () => {
                   <Icon name="shield" size={11} />
                 )}
                 {isVaultConnecting
-                  ? "Establishing secure tunnel…"
+                  ? "Connecting to your computer…"
                   : vaultState === "not_paired"
-                    ? "Step 2 of 4 · Provision Privacy Vault"
-                    : "Privacy Vault offline"}
+                    ? "Step 1 of 2 · Link your computer"
+                    : "Hearth Vault offline"}
               </span>
               <h2 className="card-title" style={{ fontSize: 18, marginTop: 4 }}>
                 {isVaultConnecting
-                  ? `Connecting to ${connectingVaultName ?? "your Privacy Vault"}…`
+                  ? `Connecting to ${connectingVaultName ?? "your Hearth Vault"}…`
                   : vaultState === "not_paired"
-                    ? "Provision your Privacy Vault to get started"
-                    : "Your Privacy Vault is currently offline"}
+                    ? "Link your computer to get started"
+                    : "Your Hearth Vault is currently offline"}
               </h2>
               <p style={{ margin: "6px 0 0", fontSize: 13, color: "var(--text-secondary)", maxWidth: 640, lineHeight: 1.55 }}>
                 {isVaultConnecting
                   ? "Pairing is confirmed. Waiting for Hearth Vault on your computer to finish connecting — your dashboard will load automatically."
                   : vaultState === "not_paired"
-                    ? "Hearth Money keeps your encrypted SQLCipher ledger on your own Mac or Windows computer. Install and pair Hearth Vault first, then connect banks or import your history."
-                    : (vaultMessage ?? "Start Hearth Vault on your computer to reconnect your encrypted ledger.")}
+                    ? "Your accounts and transactions stay encrypted on your own Mac or Windows computer — never stored in the cloud. Link Hearth Vault once, then connect your banks or import your history."
+                    : (vaultMessage ?? "Open Hearth Vault on your computer to reconnect your encrypted ledger.")}
               </p>
             </div>
             <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
@@ -419,7 +419,7 @@ export const DashboardPage: React.FC = () => {
                 {isVaultConnecting
                   ? "View Vault Status →"
                   : vaultState === "not_paired"
-                    ? "Set up Privacy Vault →"
+                    ? "Link Hearth Vault →"
                     : "Open Vault Setup →"}
               </button>
             </div>
@@ -439,12 +439,12 @@ export const DashboardPage: React.FC = () => {
             <li className="setup-checklist-item active">
               <div className="setup-checklist-head">
                 <span className="vault-step-badge">2</span>
-                <span>{vaultState === "not_paired" ? "Provision Vault" : "Start Vault"}</span>
+                <span>{vaultState === "not_paired" ? "Link computer" : "Open Hearth Vault"}</span>
               </div>
               <p className="setup-checklist-desc">
                 {vaultState === "not_paired"
-                  ? "Download Hearth Vault on macOS or Windows and confirm your 8-character pairing code."
-                  : "Open Hearth Vault from your macOS menu bar or run hearth-vault run on Windows."}
+                  ? "Download Hearth Vault for Mac or Windows and click Connect in Browser."
+                  : "Open Hearth Vault from your menu bar or System Tray to resume syncing."}
               </p>
             </li>
 
@@ -454,7 +454,7 @@ export const DashboardPage: React.FC = () => {
                 <span>Add accounts</span>
               </div>
               <p className="setup-checklist-desc">
-                Connect SimpleFIN, Teller, or Plaid, import Monarch/CSV, or load sample data.
+                Connect your banks automatically, drop in a Monarch/CSV export, or track manually.
               </p>
             </li>
 
@@ -471,7 +471,7 @@ export const DashboardPage: React.FC = () => {
         </section>
       )}
 
-      {/* Empty Vault Onboarding Hero (P0-5) */}
+      {/* Empty Vault Onboarding Hero */}
       {isEmptyVault && (
         <section className="onboarding-hero" aria-label="Welcome to Hearth Money">
           <div style={{ display: "flex", alignItems: "flex-start", justifyContent: "space-between", gap: 12, flexWrap: "wrap" }}>
@@ -479,66 +479,40 @@ export const DashboardPage: React.FC = () => {
               <span className="badge badge-local" style={{ marginBottom: 8 }}>
                 <Icon name="shield" size={11} />{" "}
                 {edition === "saas" && !demoMode
-                  ? "Step 3 of 4 · Privacy Vault online"
+                  ? "Computer linked · Ready for accounts"
                   : "Encrypted vault ready"}
               </span>
-              <h2 className="card-title" style={{ fontSize: 18, marginTop: 4 }}>
+              <h2 className="card-title" style={{ fontSize: 19, marginTop: 4 }}>
                 Welcome to Hearth Money — Get Started
               </h2>
-              <p style={{ margin: "6px 0 0", fontSize: 13, color: "var(--text-secondary)", maxWidth: 640 }}>
-                Connect a bank, add an account by hand, or bring in your transaction history.
+              <p style={{ margin: "6px 0 0", fontSize: 13, color: "var(--text-secondary)", maxWidth: 620, lineHeight: 1.5 }}>
+                Bring in your accounts to see net worth, cash flow, and upcoming bills. Everything stays encrypted on your own device.
               </p>
             </div>
-          </div>
-
-          <div className="onboarding-grid">
             {canSeedSample && (
               <button
                 type="button"
-                className="onboarding-tile featured"
+                className="btn btn-sm btn-ghost"
                 onClick={() => void loadSampleData()}
                 disabled={sandboxBusy}
               >
-                <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", width: "100%" }}>
-                  <span className="empty-state-icon" style={{ background: "var(--green-soft)", color: "var(--green)" }}>
-                    <Icon name="database" size={16} />
-                  </span>
-                </div>
-                <div>
-                  <div style={{ fontWeight: 600, fontSize: 13, color: "var(--text-primary)" }}>
-                    {sandboxBusy ? "Seeding Sample Data..." : "Load 12-Month Sample Data"}
-                  </div>
-                  <div style={{ fontSize: 11, color: "var(--text-muted)", marginTop: 3 }}>
-                    Reversible sandbox dataset · never touches real accounts
-                  </div>
-                </div>
+                <Icon name="database" size={12} />{" "}
+                {sandboxBusy ? "Loading Sample Data..." : "Load 12-Month Sample Data"}
               </button>
             )}
+          </div>
 
-            <button type="button" className="onboarding-tile" onClick={openConnectionModal}>
-              <span className="empty-state-icon">
-                <Icon name="refresh" size={16} />
+          <div className="onboarding-grid onboarding-grid-3">
+            <button type="button" className="onboarding-tile featured" onClick={openConnectionModal}>
+              <span className="empty-state-icon" style={{ background: "var(--green-soft)", color: "var(--green)" }}>
+                <Icon name="accounts" size={16} />
               </span>
               <div>
-                <div style={{ fontWeight: 600, fontSize: 13, color: "var(--text-primary)" }}>
-                  Connect Read-Only Bank
+                <div style={{ fontWeight: 600, fontSize: 13.5, color: "var(--text-primary)" }}>
+                  Connect a Bank
                 </div>
-                <div style={{ fontSize: 11, color: "var(--text-muted)", marginTop: 3 }}>
-                  SimpleFIN Bridge, Teller BYO mTLS, or Plaid BYO
-                </div>
-              </div>
-            </button>
-
-            <button type="button" className="onboarding-tile" onClick={openManualAccountModal}>
-              <span className="empty-state-icon">
-                <Icon name="plus" size={16} />
-              </span>
-              <div>
-                <div style={{ fontWeight: 600, fontSize: 13, color: "var(--text-primary)" }}>
-                  Add Manual Account
-                </div>
-                <div style={{ fontSize: 11, color: "var(--text-muted)", marginTop: 3 }}>
-                  Track checking, brokerage, real estate, cash, or loans
+                <div style={{ fontSize: 11.5, color: "var(--text-muted)", marginTop: 4, lineHeight: 1.45 }}>
+                  Sync checking, credit cards, and investments automatically with read-only access
                 </div>
               </div>
             </button>
@@ -548,11 +522,25 @@ export const DashboardPage: React.FC = () => {
                 <Icon name="import" size={16} />
               </span>
               <div>
-                <div style={{ fontWeight: 600, fontSize: 13, color: "var(--text-primary)" }}>
-                  Import Monarch / CSV
+                <div style={{ fontWeight: 600, fontSize: 13.5, color: "var(--text-primary)" }}>
+                  Import Monarch, CSV, or OFX
                 </div>
-                <div style={{ fontSize: 11, color: "var(--text-muted)", marginTop: 3 }}>
-                  Migrate history from Monarch Money, CSV, or OFX/QFX
+                <div style={{ fontSize: 11.5, color: "var(--text-muted)", marginTop: 4, lineHeight: 1.45 }}>
+                  Drop a Monarch Money export or bank statement to import years of history
+                </div>
+              </div>
+            </button>
+
+            <button type="button" className="onboarding-tile" onClick={openManualAccountModal}>
+              <span className="empty-state-icon">
+                <Icon name="plus" size={16} />
+              </span>
+              <div>
+                <div style={{ fontWeight: 600, fontSize: 13.5, color: "var(--text-primary)" }}>
+                  Add Manual Account
+                </div>
+                <div style={{ fontSize: 11.5, color: "var(--text-muted)", marginTop: 4, lineHeight: 1.45 }}>
+                  Track home equity, cash savings, brokerage, or loans without linking a bank
                 </div>
               </div>
             </button>
@@ -560,12 +548,33 @@ export const DashboardPage: React.FC = () => {
         </section>
       )}
 
-      {isVaultUnavailable ? null : isEmptyVault ? (
-        <details className="dashboard-preview">
-          <summary>Preview dashboard</summary>
-          {panels}
-        </details>
-      ) : loaded ? panels : <div role="status">Loading dashboard…</div>}
+      {isVaultUnavailable || isEmptyVault ? null : loaded ? (
+        panels
+      ) : (
+        <div className="dashboard-panels" role="status" aria-label="Loading dashboard">
+          <div className="dashboard-primary">
+            <div className="card skeleton-card">
+              <div className="skeleton-line" style={{ width: 140, height: 12 }} />
+              <div className="skeleton-line" style={{ width: 220, height: 34, marginTop: 10 }} />
+              <div className="skeleton-block" style={{ height: 210, marginTop: 18 }} />
+            </div>
+            <div className="card skeleton-card">
+              <div className="skeleton-line" style={{ width: 180, height: 14 }} />
+              <div className="skeleton-block" style={{ height: 170, marginTop: 14 }} />
+            </div>
+          </div>
+          <div className="dashboard-rail">
+            <div className="card skeleton-card">
+              <div className="skeleton-line" style={{ width: 130, height: 14 }} />
+              <div className="skeleton-block" style={{ height: 120, marginTop: 14 }} />
+            </div>
+            <div className="card skeleton-card">
+              <div className="skeleton-line" style={{ width: 130, height: 14 }} />
+              <div className="skeleton-block" style={{ height: 120, marginTop: 14 }} />
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };
