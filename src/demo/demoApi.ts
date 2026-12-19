@@ -2066,11 +2066,23 @@ export const demoApi = {
     if (!input.setup_token.trim()) {
       throw new Error("setup_token is required");
     }
-    const conn = await this.addConnection({
-      connector_kind: "simplefin",
-      display_name: input.display_name?.trim() || "SimpleFIN Bridge",
-      config: { bridge_host: "beta-bridge.simplefin.org" },
-    });
+    let conn: Connection;
+    const existing = input.replace_connection_id
+      ? state.connections.find((c) => c.id === input.replace_connection_id)
+      : undefined;
+    if (existing) {
+      existing.display_name = input.display_name?.trim() || existing.display_name;
+      existing.status = "healthy";
+      existing.last_error = null;
+      existing.updated_at = new Date().toISOString();
+      conn = { ...existing };
+    } else {
+      conn = await this.addConnection({
+        connector_kind: "simplefin",
+        display_name: input.display_name?.trim() || "SimpleFIN Bridge",
+        config: { bridge_host: "beta-bridge.simplefin.org" },
+      });
+    }
     const sync = input.sync_now
       ? { added: 0, promoted_pending: 0, updated_accounts: 1, connection_id: conn.id, synced_connections: 1, failed: 0, skipped_local_only: false }
       : undefined;

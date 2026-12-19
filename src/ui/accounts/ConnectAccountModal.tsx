@@ -155,6 +155,8 @@ export const ConnectAccountModal: React.FC<ConnectAccountModalProps> = ({
   const [showPrivacyInfo, setShowPrivacyInfo] = useState(false);
   const importFileInputRef = useRef<HTMLInputElement | null>(null);
   const importRequestSeqRef = useRef(0);
+  const initialLabelRef = useRef(initialLabel);
+  initialLabelRef.current = initialLabel;
 
   const plaidHandlerRef = useRef<PlaidLinkHandler | null>(null);
 
@@ -168,7 +170,7 @@ export const ConnectAccountModal: React.FC<ConnectAccountModalProps> = ({
       setStatusMessage("Connecting...");
       setSuccess(null);
       setSfinToken("");
-      setSfinName(initialLabel?.trim() || "SimpleFIN Bridge");
+      setSfinName(initialLabelRef.current?.trim() || "SimpleFIN Bridge");
       setByoClientId("");
       setByoSecret("");
       setByoNeedsReload(false);
@@ -182,7 +184,7 @@ export const ConnectAccountModal: React.FC<ConnectAccountModalProps> = ({
       setShowPrivacyInfo(false);
       setBusy(false);
     },
-    [initialLabel],
+    [],
   );
 
   const handleClose = useCallback(() => {

@@ -21,7 +21,6 @@ use std::sync::Arc;
 use url::Url;
 use zeroize::Zeroizing;
 
-const SIMPLEFIN_ALLOWED_REDIRECT_DOMAINS: &[&str] = &["simplefin.org"];
 const SIMPLEFIN_MAX_LOOKBACK_DAYS: i64 = 60;
 
 fn deserialize_null_default<'de, D, T>(deserializer: D) -> Result<T, D::Error>
@@ -167,7 +166,6 @@ pub async fn claim_setup_token(
             None,
             None,
             None,
-            SIMPLEFIN_ALLOWED_REDIRECT_DOMAINS,
         )
         .await?;
 
@@ -282,7 +280,6 @@ impl SimpleFinConnector {
                 basic_auth,
                 None,
                 None,
-                SIMPLEFIN_ALLOWED_REDIRECT_DOMAINS,
             )
             .await?;
 
@@ -359,11 +356,13 @@ impl FinanceConnector for SimpleFinConnector {
         &self,
         cursor: Option<&str>,
     ) -> Result<ConnectorSyncBatch, ConnectorError> {
+        let min_allowed_ts = (Utc::now() - Duration::days(SIMPLEFIN_MAX_LOOKBACK_DAYS)).timestamp();
         let start_date_unix = cursor
             .and_then(|c| serde_json::from_str::<SimpleFinCursor>(c).ok())
             .map(|c| {
-                // Overlap by 7 days to capture pending-to-posted settlements safely.
-                c.last_sync_unix.saturating_sub(7 * 86_400)
+                // Overlap by 7 days to capture pending-to-posted settlements safely,
+                // while respecting SimpleFIN's 60-day maximum lookback ceiling.
+                c.last_sync_unix.saturating_sub(7 * 86_400).max(min_allowed_ts)
             })
             .unwrap_or_else(|| {
                 let lookback = self
@@ -415,7 +414,6 @@ pub struct SimpleFinAccount {
     pub name: String,
     #[serde(default = "default_usd", deserialize_with = "deserialize_null_default")]
     pub currency: String,
-    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub balance: String,
     #[serde(rename = "available-balance", default)]
     pub available_balance: Option<String>,
@@ -461,11 +459,7 @@ pub fn map_simplefin_batch(payload: SimpleFinResponse) -> Result<ConnectorSyncBa
     let mut transactions = Vec::new();
 
     for acct in payload.accounts {
-        let balance_cents = if acct.balance.trim().is_empty() {
-            0
-        } else {
-            parse_amount_to_cents(&acct.balance)?
-        };
+        let balance_cents = parse_amount_to_cents(&acct.balance)?;
         let available_cents = acct
             .available_balance
             .as_deref()
@@ -693,7 +687,7 @@ mod tests {
                     "id": "ACT-null-1",
                     "name": null,
                     "currency": null,
-                    "balance": null,
+                    "balance": "425.00",
                     "transactions": [
                         {
                             "id": "TRN-null-1",
@@ -709,10 +703,15 @@ mod tests {
         let parsed = parse_simplefin_payload(null_json).unwrap();
         let batch = map_simplefin_batch(parsed).unwrap();
         assert_eq!(batch.accounts.len(), 1);
-        assert_eq!(batch.accounts[0].current_balance_cents, 0);
+        assert_eq!(batch.accounts[0].name, "SimpleFIN Account");
+        assert_eq!(batch.accounts[0].current_balance_cents, 42_500);
         assert_eq!(batch.accounts[0].currency, "USD");
         assert_eq!(batch.transactions.len(), 1);
         assert_eq!(batch.transactions[0].merchant_name, "Corner Shop");
+
+        // Null balance must be rejected rather than silently overwriting with zero.
+        let null_balance_json = r#"{"errors":[],"accounts":[{"id":"ACT-bad","name":"Checking","balance":null}]}"#;
+        assert!(parse_simplefin_payload(null_balance_json).is_err());
     }
 
     async fn spawn_mock_http(
@@ -823,6 +822,8 @@ mod tests {
         };
         assert_eq!(logs.len(), 4);
         assert!(logs.iter().all(|l| !l.path.contains("pending=1")));
+        assert!(logs.iter().all(|l| !l.path.contains("token123")));
+        assert!(logs.iter().any(|l| l.path == "/simplefin/claim/redacted"));
     }
 
     #[tokio::test]

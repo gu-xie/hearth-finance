@@ -1169,10 +1169,7 @@ export const AccountsPage: React.FC = () => {
           closeConnModal();
         }}
         onOpenManualAccount={() => setManualAccountModalOpen(true)}
-        onConnected={() => {
-          setReplaceSimpleFinConn(null);
-          triggerRefresh();
-        }}
+        onConnected={triggerRefresh}
         initialStep={connModalInitialStep}
         replaceConnectionId={replaceSimpleFinConn?.id}
         initialLabel={replaceSimpleFinConn?.name}

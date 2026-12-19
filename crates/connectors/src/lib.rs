@@ -270,14 +270,14 @@ impl AuditedHttpClient {
         Ok(resp)
     }
 
-    /// Sends an HTTP request and follows safe redirects (`301`/`302`/`303`/`307`/`308`) up to
-    /// [`MAX_SAFE_REDIRECTS`] hops, strictly enforcing:
-    /// - Same-host redirects (or same registrable `allowed_domain_suffixes` over HTTPS),
+    /// Sends an HTTP request and follows safe **same-origin** redirects
+    /// (`301`/`302`/`303`/`307`/`308`) up to [`MAX_SAFE_REDIRECTS`] hops, strictly enforcing:
+    /// - Exact same host and port (or default-port HTTP -> HTTPS upgrade on the same host),
+    /// - No cross-host credential or header forwarding,
     /// - No HTTPS -> HTTP downgrades,
     /// - No embedded credentials in `Location`,
-    /// - No cross-host redirects to loopback/private/metadata IPs,
-    /// - Method preservation for `307`/`308` (and `POST` -> `GET` only on `301`/`302`/`303`),
-    /// - Full sanitized audit logging of every hop in `network_log`.
+    /// - Method/body preservation for `307`/`308` (`POST` -> `GET` on `301`/`302`/`303`),
+    /// - Full sanitized audit logging of every hop in `network_log` (with claim tokens redacted).
     #[allow(clippy::too_many_arguments)]
     pub async fn execute_with_safe_redirects(
         &self,
@@ -287,7 +287,6 @@ impl AuditedHttpClient {
         basic_auth: Option<(&str, Option<&str>)>,
         headers: Option<HeaderMap>,
         mut body: Option<String>,
-        allowed_domain_suffixes: &[&str],
     ) -> Result<AuditedHttpResponse, ConnectorError> {
         let mut current_url = url::Url::parse(raw_url)?;
         let origin_url = current_url.clone();
@@ -330,21 +329,20 @@ impl AuditedHttpClient {
                 Err(_) => return Ok(resp),
             };
 
-            if !is_safe_redirect_target(&origin_url, &current_url, &next_url, allowed_domain_suffixes)
-            {
+            if !is_safe_same_origin_redirect(&origin_url, &current_url, &next_url) {
                 let safe_target = sanitize_url_for_log(&next_url);
                 self.record_audit(RecordNetworkRequest {
                     purpose,
                     provider_id: self.provider_id.clone(),
                     method: method.as_str().to_string(),
-                    raw_url: next_url.as_str().to_string(),
+                    raw_url: safe_target.clone(),
                     status_code: Some(i32::from(resp.status)),
                     bytes_sent: 0,
                     bytes_received: 0,
                     duration_ms: 0,
                     blocked: true,
                     error: Some(format!(
-                        "redirect HTTP {} blocked by host/scheme policy -> {}",
+                        "redirect HTTP {} blocked by same-origin policy -> {}",
                         resp.status, safe_target
                     )),
                 });
@@ -375,6 +373,9 @@ impl AuditedHttpClient {
     ) -> Result<(AuditedHttpResponse, Option<String>), ConnectorError> {
         let method_str = method.as_str().to_string();
         let bytes_sent = body.as_ref().map_or(0, |b| b.len() as i64);
+        let audit_url = url::Url::parse(raw_url)
+            .map(|u| sanitize_url_for_log(&u))
+            .unwrap_or_else(|_| raw_url.to_string());
 
         if let Err(err) = check_outbound_allowed(raw_url, self.local_only_mode) {
             if matches!(err, PrivacyError::BlockedByLocalOnly { .. }) {
@@ -382,7 +383,7 @@ impl AuditedHttpClient {
                     purpose,
                     provider_id: self.provider_id.clone(),
                     method: method_str,
-                    raw_url: raw_url.to_string(),
+                    raw_url: audit_url,
                     status_code: None,
                     bytes_sent: 0,
                     bytes_received: 0,
@@ -422,7 +423,7 @@ impl AuditedHttpClient {
                     purpose,
                     provider_id: self.provider_id.clone(),
                     method: method_str,
-                    raw_url: raw_url.to_string(),
+                    raw_url: audit_url,
                     status_code: None,
                     bytes_sent,
                     bytes_received: 0,
@@ -446,7 +447,7 @@ impl AuditedHttpClient {
                 .ok()
                 .and_then(|base| base.join(loc).ok())
                 .map(|u| sanitize_url_for_log(&u))
-                .unwrap_or_else(|| sanitize_error_message(loc))
+                .unwrap_or_else(|| "(unparseable Location header)".to_string())
         });
 
         let text = match response.text().await {
@@ -458,7 +459,7 @@ impl AuditedHttpClient {
                     purpose,
                     provider_id: self.provider_id.clone(),
                     method: method_str,
-                    raw_url: raw_url.to_string(),
+                    raw_url: audit_url,
                     status_code: Some(i32::from(status)),
                     bytes_sent,
                     bytes_received: 0,
@@ -494,7 +495,7 @@ impl AuditedHttpClient {
             purpose,
             provider_id: self.provider_id.clone(),
             method: method_str,
-            raw_url: raw_url.to_string(),
+            raw_url: audit_url,
             status_code: Some(i32::from(status)),
             bytes_sent,
             bytes_received,
@@ -515,26 +516,38 @@ impl AuditedHttpClient {
     }
 }
 
+fn redact_sensitive_path(path: &str) -> String {
+    let mut out = Vec::new();
+    let mut redact_next = false;
+    for seg in path.split('/') {
+        if redact_next && !seg.is_empty() {
+            out.push("redacted");
+            redact_next = false;
+            continue;
+        }
+        out.push(seg);
+        if seg.eq_ignore_ascii_case("claim") {
+            redact_next = true;
+        }
+    }
+    out.join("/")
+}
+
 fn sanitize_url_for_log(parsed: &url::Url) -> String {
     let mut clean = parsed.clone();
     let _ = clean.set_username("");
     let _ = clean.set_password(None);
     clean.set_query(None);
     clean.set_fragment(None);
+    let redacted_path = redact_sensitive_path(clean.path());
+    clean.set_path(&redacted_path);
     clean.to_string()
 }
 
-fn host_matches_suffix(host: &str, suffix: &str) -> bool {
-    let h = host.trim_end_matches('.').to_ascii_lowercase();
-    let s = suffix.trim_start_matches('.').trim_end_matches('.').to_ascii_lowercase();
-    h == s || h.ends_with(&format!(".{s}"))
-}
-
-fn is_safe_redirect_target(
+fn is_safe_same_origin_redirect(
     origin: &url::Url,
     current: &url::Url,
     target: &url::Url,
-    allowed_domain_suffixes: &[&str],
 ) -> bool {
     if !matches!(target.scheme(), "http" | "https") {
         return false;
@@ -555,30 +568,17 @@ fn is_safe_redirect_target(
         return false;
     };
 
-    // Same host & same port (or HTTP default port 80 upgrading to HTTPS default port 443).
-    if target_host == orig_host {
-        let same_port = target.port_or_known_default() == origin.port_or_known_default();
-        let http_to_https_upgrade = origin.scheme() == "http"
-            && target.scheme() == "https"
-            && origin.port().is_none()
-            && target.port().is_none();
-        return same_port || http_to_https_upgrade;
-    }
-
-    // Cross-subdomain redirect only when explicitly allowlisted (e.g. `simplefin.org`),
-    // strictly over HTTPS on the default port, and never targeting private/internal IPs.
-    if target.scheme() != "https" || target.port().is_some() {
+    // Strict same-origin policy: exact host match and either identical port or
+    // default-port HTTP -> HTTPS upgrade on the exact same host.
+    if target_host != orig_host {
         return false;
     }
-    let ip_candidate = target_host.trim_start_matches('[').trim_end_matches(']');
-    if let Ok(ip) = ip_candidate.parse::<std::net::IpAddr>() {
-        if hearth_core::ssrf::is_blocked_ip(ip) {
-            return false;
-        }
-    }
-    allowed_domain_suffixes
-        .iter()
-        .any(|suffix| host_matches_suffix(&orig_host, suffix) && host_matches_suffix(&target_host, suffix))
+    let same_port = target.port_or_known_default() == origin.port_or_known_default();
+    let http_to_https_upgrade = origin.scheme() == "http"
+        && target.scheme() == "https"
+        && origin.port().is_none()
+        && target.port().is_none();
+    same_port || http_to_https_upgrade
 }
 
 /// Strips query strings and userinfo from any URLs that might appear in transport errors.
