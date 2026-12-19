@@ -104,6 +104,8 @@ export interface ConnectAccountModalProps {
   onOpenManualAccount: () => void;
   onConnected: () => void;
   initialStep?: "picker" | "simplefin";
+  replaceConnectionId?: string;
+  initialLabel?: string;
 }
 
 export const ConnectAccountModal: React.FC<ConnectAccountModalProps> = ({
@@ -112,6 +114,8 @@ export const ConnectAccountModal: React.FC<ConnectAccountModalProps> = ({
   onOpenManualAccount,
   onConnected,
   initialStep = "picker",
+  replaceConnectionId,
+  initialLabel,
 }) => {
   const { edition, demoMode, setRoute, pushToast } = useApp();
 
@@ -164,7 +168,7 @@ export const ConnectAccountModal: React.FC<ConnectAccountModalProps> = ({
       setStatusMessage("Connecting...");
       setSuccess(null);
       setSfinToken("");
-      setSfinName("SimpleFIN Bridge");
+      setSfinName(initialLabel?.trim() || "SimpleFIN Bridge");
       setByoClientId("");
       setByoSecret("");
       setByoNeedsReload(false);
@@ -178,7 +182,7 @@ export const ConnectAccountModal: React.FC<ConnectAccountModalProps> = ({
       setShowPrivacyInfo(false);
       setBusy(false);
     },
-    [],
+    [initialLabel],
   );
 
   const handleClose = useCallback(() => {
@@ -430,12 +434,13 @@ export const ConnectAccountModal: React.FC<ConnectAccountModalProps> = ({
         setup_token: token,
         display_name: sfinName.trim() || "SimpleFIN Bridge",
         sync_now: true,
+        ...(replaceConnectionId ? { replace_connection_id: replaceConnectionId } : {}),
       });
       setSuccess({
         institutionName: res.connection.display_name,
         providerLabel: "SimpleFIN Bridge",
         sync: res.sync,
-        syncError: res.sync_error,
+        syncError: res.sync_error ?? (res.sync?.warnings?.length ? res.sync.warnings.join("; ") : undefined),
       });
       setStep("success");
       onConnected();
@@ -644,7 +649,7 @@ export const ConnectAccountModal: React.FC<ConnectAccountModalProps> = ({
               <h2 className="card-title">
                 {step === "picker" && (showDirectPicker ? "Connect a Bank" : "Add Your Accounts")}
                 {step === "choose_method" && `Connect ${targetBankLabel}`}
-                {step === "simplefin" && "Connect with SimpleFIN Bridge"}
+                {step === "simplefin" && (replaceConnectionId ? "Reconnect SimpleFIN Bridge" : "Connect with SimpleFIN Bridge")}
                 {step === "import_inline" && "Import Statements"}
                 {step === "plaid_byo_setup" && "Configure Plaid API Keys"}
                 {step === "advanced" && "Add Read-Only Bank Connection"}

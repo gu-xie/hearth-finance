@@ -91,6 +91,7 @@ export const AccountsPage: React.FC = () => {
 
   // Connect modal initial step & auto-sync settings
   const [connModalInitialStep, setConnModalInitialStep] = useState<"picker" | "simplefin">("picker");
+  const [replaceSimpleFinConn, setReplaceSimpleFinConn] = useState<{ id: string; name: string } | null>(null);
   const [syncSettings, setSyncSettings] = useState<SyncSettings | null>(null);
   const [savingSyncSettings, setSavingSyncSettings] = useState(false);
   const oauthResumedRef = useRef(false);
@@ -341,10 +342,12 @@ export const AccountsPage: React.FC = () => {
     try {
       const res = await api.syncConnection(conn.id);
       triggerRefresh();
+      const warningText = res.warnings?.length ? ` · Warning: ${res.warnings.join("; ")}` : "";
       pushToast(
-        `Synced ${conn.display_name}: +${res.added} new, ${res.updated_accounts} updated`,
+        `Synced ${conn.display_name}: +${res.added} new, ${res.updated_accounts} updated${warningText}`,
       );
     } catch (err) {
+      triggerRefresh();
       pushToast(err instanceof Error ? err.message : `Failed to sync ${conn.display_name}`);
     } finally {
       setBusyConnId(null);
@@ -382,6 +385,7 @@ export const AccountsPage: React.FC = () => {
 
   const handleReconnect = async (conn: Connection) => {
     if (conn.connector_kind === "simplefin") {
+      setReplaceSimpleFinConn({ id: conn.id, name: conn.display_name });
       setConnModalInitialStep("simplefin");
       setConnectionModalOpen(true);
       return;
@@ -819,7 +823,7 @@ export const AccountsPage: React.FC = () => {
           <div>
             <h2 className="card-title">Connection Health Dashboard</h2>
             <div style={{ fontSize: 11, color: "var(--text-muted)" }}>
-              Strictly read-only feeds · Credentials encrypted via XChaCha20-Poly1305 inside SQLCipher
+              Strictly read-only feeds · Encrypted locally inside your Hearth Vault
             </div>
           </div>
           <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
@@ -854,6 +858,7 @@ export const AccountsPage: React.FC = () => {
               type="button"
               className="btn btn-primary btn-sm"
               onClick={() => {
+                setReplaceSimpleFinConn(null);
                 setConnModalInitialStep("picker");
                 setConnectionModalOpen(true);
               }}
@@ -930,7 +935,7 @@ export const AccountsPage: React.FC = () => {
                   </div>
 
                   <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 6, flexWrap: "wrap" }}>
-                    <div style={{ display: "flex", gap: 6 }}>
+                    <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
                       {isRemote && needsReconnect && (
                         <button
                           type="button"
@@ -959,6 +964,16 @@ export const AccountsPage: React.FC = () => {
                           >
                             <Icon name="activity" size={11} /> Test Health
                           </button>
+                          {c.connector_kind === "simplefin" && c.status === "error" && (
+                            <button
+                              type="button"
+                              className="btn btn-sm btn-ghost"
+                              onClick={() => void handleReconnect(c)}
+                              disabled={isBusy}
+                            >
+                              Update Token
+                            </button>
+                          )}
                         </>
                       )}
                     </div>
@@ -1149,10 +1164,18 @@ export const AccountsPage: React.FC = () => {
 
       <ConnectAccountModal
         open={connectionModalOpen}
-        onClose={closeConnModal}
+        onClose={() => {
+          setReplaceSimpleFinConn(null);
+          closeConnModal();
+        }}
         onOpenManualAccount={() => setManualAccountModalOpen(true)}
-        onConnected={triggerRefresh}
+        onConnected={() => {
+          setReplaceSimpleFinConn(null);
+          triggerRefresh();
+        }}
         initialStep={connModalInitialStep}
+        replaceConnectionId={replaceSimpleFinConn?.id}
+        initialLabel={replaceSimpleFinConn?.name}
       />
     </div>
   );

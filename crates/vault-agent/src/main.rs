@@ -26,6 +26,7 @@ USAGE:
   hearth-vault check-update
   hearth-vault update
   hearth-vault status [--data-dir PATH]
+  hearth-vault diagnostics [--data-dir PATH]
   hearth-vault export-recovery-key [--data-dir PATH]
   hearth-vault reset [--full] [--backup [PATH]] [--revoke] [--keep-launch-agent] [--yes] [--data-dir PATH]
   hearth-vault --gui [--server https://hearthmoney.app] [--data-dir PATH]
@@ -283,6 +284,123 @@ async fn cmd_run(
     Ok(())
 }
 
+fn cmd_diagnostics(paths: &VaultPaths) -> Result<()> {
+    let cfg = paths.load_config()?;
+    let paired = paths.load_vault_token()?.is_some();
+    println!("Hearth Vault {} Diagnostics (sanitized — no secrets or balances)", env!("CARGO_PKG_VERSION"));
+    println!("  Data dir: {}", paths.root.display());
+    println!("  Device:   {}", cfg.device_name);
+    println!("  Server:   {}", cfg.server_url);
+    println!("  Paired:   {}", if paired { "yes" } else { "no" });
+
+    let db_path = &paths.db_path;
+    if !db_path.exists() {
+        println!("\nDatabase not initialized yet ({}).", db_path.display());
+        return Ok(());
+    }
+
+    let (master_key, _) = paths.load_or_create_master_key()?;
+    let db = hearth_core::db::Database::open_file(db_path, &master_key)
+        .context("failed to open encrypted vault database")?;
+    let conn = db.conn();
+
+    println!("\nConnections:");
+    let mut cstmt = conn.prepare(
+        "SELECT connector_kind, display_name, status, last_sync_at, last_error, config_json
+         FROM connections ORDER BY created_at ASC",
+    )?;
+    let mut has_conns = false;
+    let rows = cstmt.query_map([], |r| {
+        Ok((
+            r.get::<_, String>(0)?,
+            r.get::<_, String>(1)?,
+            r.get::<_, String>(2)?,
+            r.get::<_, Option<String>>(3)?,
+            r.get::<_, Option<String>>(4)?,
+            r.get::<_, String>(5)?,
+        ))
+    })?;
+    for row in rows {
+        has_conns = true;
+        let (kind, name, status, last_sync, last_err, cfg_json): (
+            String,
+            String,
+            String,
+            Option<String>,
+            Option<String>,
+            String,
+        ) = row?;
+        let bridge_host = serde_json::from_str::<serde_json::Value>(&cfg_json)
+            .ok()
+            .and_then(|v| v.get("bridge_host").and_then(|h| h.as_str()).map(String::from));
+        println!(
+            "  - [{}] {} · status={}{}{}",
+            kind,
+            name,
+            status,
+            bridge_host
+                .map(|h| format!(" · host={h}"))
+                .unwrap_or_default(),
+            last_sync
+                .map(|s| format!(" · last_sync={s}"))
+                .unwrap_or_default()
+        );
+        if let Some(err) = last_err {
+            println!("    error: {err}");
+        }
+    }
+    if !has_conns {
+        println!("  (none)");
+    }
+
+    println!("\nRecent Outbound Network Telemetry (last 20):");
+    let mut nstmt = conn.prepare(
+        "SELECT created_at, purpose, method, host, path, status_code, duration_ms, blocked, error
+         FROM network_log ORDER BY created_at DESC LIMIT 20",
+    )?;
+    let mut has_logs = false;
+    let nrows = nstmt.query_map([], |r| {
+        Ok((
+            r.get::<_, String>(0)?,
+            r.get::<_, String>(1)?,
+            r.get::<_, String>(2)?,
+            r.get::<_, String>(3)?,
+            r.get::<_, String>(4)?,
+            r.get::<_, Option<i32>>(5)?,
+            r.get::<_, i64>(6)?,
+            r.get::<_, i64>(7)?,
+            r.get::<_, Option<String>>(8)?,
+        ))
+    })?;
+    for row in nrows {
+        has_logs = true;
+        let (ts, purpose, method, host, path, status, ms, blocked, err) = row?;
+        let status_label = if blocked != 0 {
+            "BLOCKED".to_string()
+        } else {
+            status
+                .map(|s| s.to_string())
+                .unwrap_or_else(|| "ERR".to_string())
+        };
+        println!(
+            "  - {} [{}] {} {}{} -> {} ({}ms){}",
+            ts,
+            purpose,
+            method,
+            host,
+            path,
+            status_label,
+            ms,
+            err.map(|e| format!(" · {e}")).unwrap_or_default()
+        );
+    }
+    if !has_logs {
+        println!("  (none)");
+    }
+
+    Ok(())
+}
+
 fn build_tokio_runtime() -> Result<tokio::runtime::Runtime> {
     Ok(tokio::runtime::Builder::new_multi_thread()
         .enable_all()
@@ -346,6 +464,7 @@ fn main() -> Result<()> {
             println!("  Paired:   {}", if paired { "yes" } else { "no" });
             Ok(())
         }
+        "diagnostics" => cmd_diagnostics(&paths),
         "export-recovery-key" => {
             let (_key, hex_key) = paths.load_or_create_master_key()?;
             println!("Store this 64-character recovery key offline (e.g. password manager):");

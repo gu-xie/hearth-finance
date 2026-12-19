@@ -2061,6 +2061,7 @@ export const demoApi = {
     setup_token: string;
     display_name?: string;
     sync_now?: boolean;
+    replace_connection_id?: string;
   }): Promise<ConnectionWithSyncResponse> {
     if (!input.setup_token.trim()) {
       throw new Error("setup_token is required");

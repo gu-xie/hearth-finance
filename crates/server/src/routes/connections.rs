@@ -473,6 +473,8 @@ pub struct SyncResult {
     pub synced_connections: usize,
     pub failed: usize,
     pub skipped_local_only: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<String>,
 }
 
 fn serialize_top_ai_scores(scores: &BTreeMap<String, f64>) -> Option<String> {
@@ -537,6 +539,7 @@ async fn run_connection_sync(
         synced_connections: 1,
         failed: 0,
         skipped_local_only: false,
+        warnings: batch.warnings.clone(),
     };
 
     let mut newly_synced_account_ids: Vec<String> = Vec::new();
@@ -657,12 +660,17 @@ async fn run_connection_sync(
             result.promoted_pending += summary.promoted_pending;
         }
 
+        let warning_summary = if batch.warnings.is_empty() {
+            None
+        } else {
+            Some(batch.warnings.join("; "))
+        };
         conn.execute(
             "UPDATE connections
-             SET status = 'healthy', last_sync_at = ?1, last_error = NULL,
-                 cursor_json = COALESCE(?2, cursor_json), updated_at = ?1
-             WHERE id = ?3",
-            rusqlite::params![now_str, batch.next_cursor, record.id],
+             SET status = 'healthy', last_sync_at = ?1, last_error = ?2,
+                 cursor_json = COALESCE(?3, cursor_json), updated_at = ?1
+             WHERE id = ?4",
+            rusqlite::params![now_str, warning_summary, batch.next_cursor, record.id],
         )?;
     }
 
@@ -884,6 +892,7 @@ struct ClaimSimpleFinRequest {
     setup_token: String,
     display_name: Option<String>,
     sync_now: Option<bool>,
+    replace_connection_id: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -916,15 +925,41 @@ async fn claim_simplefin(
         .take(80)
         .collect::<String>();
 
-    let conn_id = format!("conn-{}", Uuid::new_v4());
+    let replacing_existing = if let Some(replace_id) = req
+        .replace_connection_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        let existing = load_connection_by_id(&state, replace_id)?;
+        ensure_connection_access(&existing, &user)?;
+        if existing.connector_kind != ConnectorKind::Simplefin {
+            return Err(ApiError::bad_request(
+                "replace_connection_id must refer to an existing SimpleFIN connection",
+            ));
+        }
+        Some(existing)
+    } else {
+        None
+    };
+
+    let conn_id = replacing_existing
+        .as_ref()
+        .map(|c| c.id.clone())
+        .unwrap_or_else(|| format!("conn-{}", Uuid::new_v4()));
     let access_url_key = format!("connector.{conn_id}.access_url");
 
     // Accept either a raw base64 SimpleFIN setup token or an already-claimed access URL.
     let claimed_host = if raw_token.starts_with("http://") || raw_token.starts_with("https://") {
         let parsed = Url::parse(raw_token)
             .map_err(|_| ApiError::bad_request("invalid SimpleFIN access URL"))?;
+        let host = parsed
+            .host_str()
+            .filter(|h| !h.is_empty())
+            .ok_or_else(|| ApiError::bad_request("SimpleFIN access URL is missing a hostname"))?
+            .to_string();
         state.vault.set(&access_url_key, raw_token)?;
-        parsed.host_str().unwrap_or("simplefin").to_string()
+        host
     } else if state.demo_mode {
         state
             .vault
@@ -946,39 +981,63 @@ async fn claim_simplefin(
     .to_string();
 
     let now = Utc::now().to_rfc3339();
-    let mut record = HearthConnection {
-        id: conn_id,
-        owner_user_id: user.id.clone(),
-        connector_kind: ConnectorKind::Simplefin,
-        display_name,
-        status: ConnectionStatus::Healthy,
-        last_sync_at: None,
-        last_error: None,
-        cursor_json: None,
-        config_json,
-        created_at: now.clone(),
-        updated_at: now,
+    let mut record = if let Some(mut existing) = replacing_existing {
+        existing.display_name = display_name;
+        existing.status = ConnectionStatus::Healthy;
+        existing.last_error = None;
+        existing.config_json = config_json;
+        existing.updated_at = now.clone();
+        {
+            let db = state.lock_db()?;
+            db.conn().execute(
+                "UPDATE connections
+                 SET display_name = ?1, status = 'healthy', last_error = NULL,
+                     config_json = ?2, updated_at = ?3
+                 WHERE id = ?4",
+                rusqlite::params![
+                    existing.display_name,
+                    existing.config_json,
+                    existing.updated_at,
+                    existing.id,
+                ],
+            )?;
+        }
+        existing
+    } else {
+        let created = HearthConnection {
+            id: conn_id,
+            owner_user_id: user.id.clone(),
+            connector_kind: ConnectorKind::Simplefin,
+            display_name,
+            status: ConnectionStatus::Healthy,
+            last_sync_at: None,
+            last_error: None,
+            cursor_json: None,
+            config_json,
+            created_at: now.clone(),
+            updated_at: now,
+        };
+        {
+            let db = state.lock_db()?;
+            db.conn().execute(
+                "INSERT INTO connections (
+                    id, owner_user_id, connector_kind, display_name, status,
+                    last_sync_at, last_error, cursor_json, config_json, created_at, updated_at
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, NULL, NULL, NULL, ?6, ?7, ?8)",
+                rusqlite::params![
+                    created.id,
+                    created.owner_user_id,
+                    created.connector_kind.as_str(),
+                    created.display_name,
+                    created.status.as_str(),
+                    created.config_json,
+                    created.created_at,
+                    created.updated_at,
+                ],
+            )?;
+        }
+        created
     };
-
-    {
-        let db = state.lock_db()?;
-        db.conn().execute(
-            "INSERT INTO connections (
-                id, owner_user_id, connector_kind, display_name, status,
-                last_sync_at, last_error, cursor_json, config_json, created_at, updated_at
-             ) VALUES (?1, ?2, ?3, ?4, ?5, NULL, NULL, NULL, ?6, ?7, ?8)",
-            rusqlite::params![
-                record.id,
-                record.owner_user_id,
-                record.connector_kind.as_str(),
-                record.display_name,
-                record.status.as_str(),
-                record.config_json,
-                record.created_at,
-                record.updated_at,
-            ],
-        )?;
-    }
 
     // SimpleFIN setup tokens are single-use: keep the persisted connection even if the
     // initial sync hits a transient error.

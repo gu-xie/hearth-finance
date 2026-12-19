@@ -588,6 +588,7 @@ export interface SyncResult {
   synced_connections?: number;
   failed?: number;
   skipped_local_only?: boolean;
+  warnings?: string[];
 }
 
 export interface SyncSettings {

@@ -163,7 +163,12 @@ pub struct AuditedHttpResponse {
     pub status: u16,
     pub body: String,
     pub duration_ms: u64,
+    /// Sanitized `Location` header target when a 3xx redirect response was received
+    /// (query string and URL userinfo stripped).
+    pub location: Option<String>,
 }
+
+const MAX_SAFE_REDIRECTS: usize = 5;
 
 /// Read-only HTTP client wrapper that enforces:
 /// 1. `reqwest::redirect::Policy::none()` (no automatic redirects).
@@ -186,8 +191,9 @@ impl AuditedHttpClient {
     ) -> Result<Self, ConnectorError> {
         let client = Client::builder()
             .redirect(reqwest::redirect::Policy::none())
-            .timeout(Duration::from_secs(30))
-            .user_agent("hearth-money/0.1 (read-only)")
+            .connect_timeout(Duration::from_secs(15))
+            .timeout(Duration::from_secs(90))
+            .user_agent("hearth-money/0.9 (read-only)")
             .build()
             .map_err(|e| ConnectorError::Http(format!("failed to build HTTP client: {e}")))?;
 
@@ -214,8 +220,9 @@ impl AuditedHttpClient {
 
         let client = Client::builder()
             .redirect(reqwest::redirect::Policy::none())
-            .timeout(Duration::from_secs(30))
-            .user_agent("hearth-money/0.1 (read-only)")
+            .connect_timeout(Duration::from_secs(15))
+            .timeout(Duration::from_secs(90))
+            .user_agent("hearth-money/0.9 (read-only)")
             .identity(identity)
             .build()
             .map_err(|e| ConnectorError::Http(format!("failed to build mTLS HTTP client: {e}")))?;
@@ -245,7 +252,8 @@ impl AuditedHttpClient {
         }
     }
 
-    /// Sends an HTTP request after verifying `local_only_mode` and records it in `network_log`.
+    /// Sends a single HTTP request after verifying `local_only_mode` and records it in `network_log`.
+    /// Does not follow redirects automatically.
     #[allow(clippy::too_many_arguments)]
     pub async fn execute(
         &self,
@@ -256,6 +264,115 @@ impl AuditedHttpClient {
         headers: Option<HeaderMap>,
         body: Option<String>,
     ) -> Result<AuditedHttpResponse, ConnectorError> {
+        let (resp, _raw_loc) = self
+            .execute_once(purpose, method, raw_url, basic_auth, headers, body, false)
+            .await?;
+        Ok(resp)
+    }
+
+    /// Sends an HTTP request and follows safe redirects (`301`/`302`/`303`/`307`/`308`) up to
+    /// [`MAX_SAFE_REDIRECTS`] hops, strictly enforcing:
+    /// - Same-host redirects (or same registrable `allowed_domain_suffixes` over HTTPS),
+    /// - No HTTPS -> HTTP downgrades,
+    /// - No embedded credentials in `Location`,
+    /// - No cross-host redirects to loopback/private/metadata IPs,
+    /// - Method preservation for `307`/`308` (and `POST` -> `GET` only on `301`/`302`/`303`),
+    /// - Full sanitized audit logging of every hop in `network_log`.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn execute_with_safe_redirects(
+        &self,
+        purpose: NetworkPurpose,
+        mut method: Method,
+        raw_url: &str,
+        basic_auth: Option<(&str, Option<&str>)>,
+        headers: Option<HeaderMap>,
+        mut body: Option<String>,
+        allowed_domain_suffixes: &[&str],
+    ) -> Result<AuditedHttpResponse, ConnectorError> {
+        let mut current_url = url::Url::parse(raw_url)?;
+        let origin_url = current_url.clone();
+        let mut total_duration_ms: u64 = 0;
+
+        for hop in 0..=MAX_SAFE_REDIRECTS {
+            let (mut resp, raw_location) = self
+                .execute_once(
+                    purpose,
+                    method.clone(),
+                    current_url.as_str(),
+                    basic_auth,
+                    headers.clone(),
+                    body.clone(),
+                    true,
+                )
+                .await?;
+            total_duration_ms = total_duration_ms.saturating_add(resp.duration_ms);
+            resp.duration_ms = total_duration_ms;
+
+            if !matches!(resp.status, 301 | 302 | 303 | 307 | 308) {
+                return Ok(resp);
+            }
+
+            let Some(loc_header) = raw_location else {
+                return Ok(resp);
+            };
+            if hop == MAX_SAFE_REDIRECTS {
+                return Err(ConnectorError::UpstreamStatus {
+                    status: resp.status,
+                    message: format!(
+                        "too many redirects (max {MAX_SAFE_REDIRECTS}) while contacting {}",
+                        origin_url.host_str().unwrap_or("upstream")
+                    ),
+                });
+            }
+
+            let next_url = match current_url.join(loc_header.trim()) {
+                Ok(u) => u,
+                Err(_) => return Ok(resp),
+            };
+
+            if !is_safe_redirect_target(&origin_url, &current_url, &next_url, allowed_domain_suffixes)
+            {
+                let safe_target = sanitize_url_for_log(&next_url);
+                self.record_audit(RecordNetworkRequest {
+                    purpose,
+                    provider_id: self.provider_id.clone(),
+                    method: method.as_str().to_string(),
+                    raw_url: next_url.as_str().to_string(),
+                    status_code: Some(i32::from(resp.status)),
+                    bytes_sent: 0,
+                    bytes_received: 0,
+                    duration_ms: 0,
+                    blocked: true,
+                    error: Some(format!(
+                        "redirect HTTP {} blocked by host/scheme policy -> {}",
+                        resp.status, safe_target
+                    )),
+                });
+                return Ok(resp);
+            }
+
+            // Preserve HTTP method and body for 307/308; per RFC 9110 switch POST -> GET for 301/302/303.
+            if matches!(resp.status, 301..=303) && method == Method::POST {
+                method = Method::GET;
+                body = None;
+            }
+            current_url = next_url;
+        }
+
+        Err(ConnectorError::Http("redirect loop terminated unexpectedly".to_string()))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn execute_once(
+        &self,
+        purpose: NetworkPurpose,
+        method: Method,
+        raw_url: &str,
+        basic_auth: Option<(&str, Option<&str>)>,
+        headers: Option<HeaderMap>,
+        body: Option<String>,
+        allow_safe_redirects: bool,
+    ) -> Result<(AuditedHttpResponse, Option<String>), ConnectorError> {
         let method_str = method.as_str().to_string();
         let bytes_sent = body.as_ref().map_or(0, |b| b.len() as i64);
 
@@ -278,6 +395,7 @@ impl AuditedHttpClient {
         }
 
         let start = Instant::now();
+        let is_post = method == Method::POST;
         let mut req_builder = self.client.request(method, raw_url);
         if let Some((user, pass)) = basic_auth {
             req_builder = req_builder.basic_auth(user, pass);
@@ -289,6 +407,9 @@ impl AuditedHttpClient {
             req_builder = req_builder
                 .header(reqwest::header::CONTENT_TYPE, "application/json")
                 .body(payload);
+        } else if is_post {
+            // SimpleFIN and strict proxies expect explicit Content-Length: 0 on empty POSTs.
+            req_builder = req_builder.header(reqwest::header::CONTENT_LENGTH, "0");
         }
 
         let response = match req_builder.send().await {
@@ -314,6 +435,20 @@ impl AuditedHttpClient {
         };
 
         let status = response.status().as_u16();
+        let raw_location = response
+            .headers()
+            .get(reqwest::header::LOCATION)
+            .and_then(|v| v.to_str().ok())
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+        let sanitized_location = raw_location.as_deref().map(|loc| {
+            url::Url::parse(raw_url)
+                .ok()
+                .and_then(|base| base.join(loc).ok())
+                .map(|u| sanitize_url_for_log(&u))
+                .unwrap_or_else(|| sanitize_error_message(loc))
+        });
+
         let text = match response.text().await {
             Ok(t) => t,
             Err(err) => {
@@ -338,7 +473,17 @@ impl AuditedHttpClient {
         let duration_ms = start.elapsed().as_millis() as u64;
         let bytes_received = text.len() as i64;
         let audit_error = if (300..400).contains(&status) {
-            Some(format!("redirect HTTP {status} blocked (Policy::none)"))
+            if allow_safe_redirects {
+                Some(match &sanitized_location {
+                    Some(loc) => format!("redirect HTTP {status} -> {loc}"),
+                    None => format!("redirect HTTP {status} (no Location header)"),
+                })
+            } else {
+                Some(match &sanitized_location {
+                    Some(loc) => format!("redirect HTTP {status} blocked (Policy::none) -> {loc}"),
+                    None => format!("redirect HTTP {status} blocked (Policy::none)"),
+                })
+            }
         } else if status >= 400 {
             Some(format!("HTTP {status}"))
         } else {
@@ -358,12 +503,82 @@ impl AuditedHttpClient {
             error: audit_error,
         });
 
-        Ok(AuditedHttpResponse {
-            status,
-            body: text,
-            duration_ms,
-        })
+        Ok((
+            AuditedHttpResponse {
+                status,
+                body: text,
+                duration_ms,
+                location: sanitized_location,
+            },
+            raw_location,
+        ))
     }
+}
+
+fn sanitize_url_for_log(parsed: &url::Url) -> String {
+    let mut clean = parsed.clone();
+    let _ = clean.set_username("");
+    let _ = clean.set_password(None);
+    clean.set_query(None);
+    clean.set_fragment(None);
+    clean.to_string()
+}
+
+fn host_matches_suffix(host: &str, suffix: &str) -> bool {
+    let h = host.trim_end_matches('.').to_ascii_lowercase();
+    let s = suffix.trim_start_matches('.').trim_end_matches('.').to_ascii_lowercase();
+    h == s || h.ends_with(&format!(".{s}"))
+}
+
+fn is_safe_redirect_target(
+    origin: &url::Url,
+    current: &url::Url,
+    target: &url::Url,
+    allowed_domain_suffixes: &[&str],
+) -> bool {
+    if !matches!(target.scheme(), "http" | "https") {
+        return false;
+    }
+    // Never downgrade HTTPS to HTTP.
+    if (origin.scheme() == "https" || current.scheme() == "https") && target.scheme() != "https" {
+        return false;
+    }
+    // Never follow redirects that embed userinfo credentials in the Location URL.
+    if !target.username().is_empty() || target.password().is_some() {
+        return false;
+    }
+
+    let Some(orig_host) = origin.host_str().map(|h| h.trim_end_matches('.').to_ascii_lowercase()) else {
+        return false;
+    };
+    let Some(target_host) = target.host_str().map(|h| h.trim_end_matches('.').to_ascii_lowercase()) else {
+        return false;
+    };
+
+    // Same host & same port (or HTTP default port 80 upgrading to HTTPS default port 443).
+    if target_host == orig_host {
+        let same_port = target.port_or_known_default() == origin.port_or_known_default();
+        let http_to_https_upgrade = origin.scheme() == "http"
+            && target.scheme() == "https"
+            && origin.port().is_none()
+            && target.port().is_none();
+        return same_port || http_to_https_upgrade;
+    }
+
+    // Cross-subdomain redirect only when explicitly allowlisted (e.g. `simplefin.org`),
+    // strictly over HTTPS on the default port, and never targeting private/internal IPs.
+    if target.scheme() != "https" || target.port().is_some() {
+        return false;
+    }
+    let ip_candidate = target_host.trim_start_matches('[').trim_end_matches(']');
+    if let Ok(ip) = ip_candidate.parse::<std::net::IpAddr>() {
+        if hearth_core::ssrf::is_blocked_ip(ip) {
+            return false;
+        }
+    }
+    allowed_domain_suffixes
+        .iter()
+        .any(|suffix| host_matches_suffix(&orig_host, suffix) && host_matches_suffix(&target_host, suffix))
 }
 
 /// Strips query strings and userinfo from any URLs that might appear in transport errors.
