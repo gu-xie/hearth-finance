@@ -1,4 +1,3 @@
-import { BalanceSky } from "../shared/BalanceSky";
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { api } from "../../contracts/api";
 import type {
@@ -24,6 +23,7 @@ import {
   readPendingPlaidOAuth,
   savePendingPlaidOAuth,
 } from "../../utils/plaidLink";
+import { AccountTypeTile } from "../shared/BoardPrimitives";
 import { Icon } from "../shared/Icon";
 import { formatCents, MoneyCell } from "../shared/MoneyCell";
 import { ConnectAccountModal } from "./ConnectAccountModal";
@@ -573,43 +573,48 @@ export const AccountsPage: React.FC = () => {
                 return (
                   <tr key={a.id} style={{ opacity: a.is_hidden ? 0.58 : 1 }}>
                     <td>
-                      <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
-                        <button
-                          type="button"
-                          className="btn-ghost"
-                          style={{
-                            border: "none",
-                            padding: 0,
-                            background: "transparent",
-                            fontWeight: 500,
-                            cursor: "pointer",
-                            textAlign: "left",
-                            color: "var(--text-primary)",
-                          }}
-                          onClick={() => {
-                            const q = a.name.includes(" ") ? `account:"${a.name}"` : `account:${a.name}`;
-                            navigateToTransactions(q, "all");
-                          }}
-                          title="Filter ledger by this account"
-                        >
-                          {a.name}
-                        </button>
-                        {a.is_manual && (
-                          <span className="badge chip-shared" style={{ fontSize: 10, padding: "1px 5px" }}>
-                            Manual
-                          </span>
-                        )}
-                        {a.is_hidden && (
-                          <span className="badge badge-cloud" style={{ fontSize: 10, padding: "1px 5px" }}>
-                            Hidden
-                          </span>
-                        )}
-                      </div>
-                      {a.mask && (
-                        <div className="mono" style={{ fontSize: 11, color: "var(--text-muted)" }}>
-                          •••• {a.mask}
+                      <div style={{ display: "flex", alignItems: "center", gap: 9 }}>
+                        <AccountTypeTile accountType={a.account_type} size="md" />
+                        <div style={{ minWidth: 0 }}>
+                          <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                            <button
+                              type="button"
+                              className="btn-ghost"
+                              style={{
+                                border: "none",
+                                padding: 0,
+                                background: "transparent",
+                                fontWeight: 550,
+                                cursor: "pointer",
+                                textAlign: "left",
+                                color: "var(--text-primary)",
+                              }}
+                              onClick={() => {
+                                const q = a.name.includes(" ") ? `account:"${a.name}"` : `account:${a.name}`;
+                                navigateToTransactions(q, "all");
+                              }}
+                              title="Filter ledger by this account"
+                            >
+                              {a.name}
+                            </button>
+                            {a.is_manual && (
+                              <span className="pill-badge tone-neutral" style={{ fontSize: 10 }}>
+                                Manual
+                              </span>
+                            )}
+                            {a.is_hidden && (
+                              <span className="pill-badge tone-amber" style={{ fontSize: 10 }}>
+                                Hidden
+                              </span>
+                            )}
+                          </div>
+                          {a.mask && (
+                            <div className="mono" style={{ fontSize: 11, color: "var(--text-muted)" }}>
+                              •••• {a.mask}
+                            </div>
+                          )}
                         </div>
-                      )}
+                      </div>
                     </td>
                     <td style={{ color: "var(--text-secondary)" }}>{a.institution_name}</td>
                     <td>
@@ -732,88 +737,89 @@ export const AccountsPage: React.FC = () => {
 
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
-      {/* Assets vs Liabilities Summary Header */}
-      <div className="card balance-sheet">
-        <BalanceSky />
-        <div className="card-header" style={{ marginBottom: 10 }}>
-          <div>
-            <div className="section-label">Balance Sheet Summary</div>
-            <div style={{ display: "flex", alignItems: "baseline", gap: 12, marginTop: 4, flexWrap: "wrap" }}>
-              <span className="hero-figure">
-                <MoneyCell cents={netWorthCents} />
-              </span>
-              <span style={{ fontSize: 12, color: "var(--text-muted)" }}>
-                Net Worth across {activeAccounts.length} active {activeAccounts.length === 1 ? "account" : "accounts"}
-              </span>
-            </div>
-          </div>
-
-          <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
-            {hiddenCount > 0 && (
-              <button
-                type="button"
-                className="btn btn-sm"
-                onClick={() => setShowHidden((s) => !s)}
-              >
-                <Icon name={showHidden ? "eye-off" : "eye"} size={12} />
-                {showHidden ? "Hide" : "Show"} Hidden ({hiddenCount})
-              </button>
-            )}
+      {/* Balance Sheet Summary Header */}
+      <div className="overview-heading-row" style={{ marginBottom: 0 }}>
+        <div>
+          <h1 className="overview-title">Balance Sheet Summary</h1>
+          <p className="overview-subtitle">
+            Net Worth across {activeAccounts.length} active {activeAccounts.length === 1 ? "account" : "accounts"}
+          </p>
+        </div>
+        <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+          {hiddenCount > 0 && (
             <button
               type="button"
-              className="btn btn-primary btn-sm"
-              onClick={() => setManualAccountModalOpen(true)}
+              className="btn btn-sm"
+              onClick={() => setShowHidden((s) => !s)}
             >
-              <Icon name="plus" size={12} /> Add Manual Account
+              <Icon name={showHidden ? "eye-off" : "eye"} size={12} />
+              {showHidden ? "Hide" : "Show"} Hidden ({hiddenCount})
             </button>
+          )}
+          <button
+            type="button"
+            className="btn btn-primary btn-sm"
+            onClick={() => setManualAccountModalOpen(true)}
+          >
+            <Icon name="plus" size={12} /> Add Manual Account
+          </button>
+        </div>
+      </div>
+
+      <div className="kpi-hero-grid" style={{ marginBottom: 0 }}>
+        <div className="kpi-hero-card" style={{ padding: "16px 18px" }}>
+          <div className="kpi-hero-head">
+            <span className="kpi-hero-label">
+              <span className="kpi-hero-icon tone-orange" aria-hidden="true">
+                <Icon name="wallet" size={12} />
+              </span>
+              <span>Net Worth</span>
+            </span>
+            <span className="pill-badge tone-neutral tabular-nums">{activeAccounts.length} active</span>
+          </div>
+          <div className="kpi-hero-figure" style={{ fontSize: 28 }}>
+            <MoneyCell cents={netWorthCents} />
+          </div>
+          <div className="proportion-bar" role="img" aria-label={`Assets ${assetsPct}% vs Liabilities ${liabilitiesPct}%`}>
+            <div className="proportion-bar-assets" style={{ width: `${assetsPct}%` }} />
+            <div className="proportion-bar-liabilities" style={{ width: `${liabilitiesPct}%` }} />
           </div>
         </div>
 
-        <div className="grid-2" style={{ gap: 12, marginBottom: 10 }}>
-          <div
-            style={{
-              padding: "10px 12px",
-              borderRadius: "var(--radius-md)",
-              background: "var(--bg-canvas)",
-              border: "1px solid var(--border-hairline)",
-              display: "flex",
-              alignItems: "center",
-              justifyContent: "space-between",
-            }}
-          >
-            <div>
-              <div className="section-label">Total Assets</div>
-              <div className="kpi-figure" style={{ color: "var(--green)", marginTop: 2 }}>
-                <MoneyCell cents={totalAssets} />
-              </div>
-            </div>
-            <span className="badge badge-local tabular-nums">{assetsPct}%</span>
+        <div className="kpi-hero-card" style={{ padding: "16px 18px" }}>
+          <div className="kpi-hero-head">
+            <span className="kpi-hero-label">
+              <span className="kpi-hero-icon tone-green" aria-hidden="true">
+                <Icon name="trending-up" size={12} />
+              </span>
+              <span>Total Assets</span>
+            </span>
+            <span className="pill-badge tone-green tabular-nums">{assetsPct}%</span>
           </div>
-
-          <div
-            style={{
-              padding: "10px 12px",
-              borderRadius: "var(--radius-md)",
-              background: "var(--bg-canvas)",
-              border: "1px solid var(--border-hairline)",
-              display: "flex",
-              alignItems: "center",
-              justifyContent: "space-between",
-            }}
-          >
-            <div>
-              <div className="section-label">Total Liabilities</div>
-              <div className="kpi-figure" style={{ marginTop: 2 }}>
-                <MoneyCell cents={totalLiabilities} />
-              </div>
-            </div>
-            <span className="badge chip-shared tabular-nums">{liabilitiesPct}%</span>
+          <div className="kpi-hero-figure" style={{ fontSize: 28, color: "var(--green)" }}>
+            <MoneyCell cents={totalAssets} />
+          </div>
+          <div className="kpi-hero-sub">
+            {assets.length} {assets.length === 1 ? "account" : "accounts"}
           </div>
         </div>
 
-        <div className="proportion-bar" role="img" aria-label={`Assets ${assetsPct}% vs Liabilities ${liabilitiesPct}%`}>
-          <div className="proportion-bar-assets" style={{ width: `${assetsPct}%` }} />
-          <div className="proportion-bar-liabilities" style={{ width: `${liabilitiesPct}%` }} />
+        <div className="kpi-hero-card" style={{ padding: "16px 18px" }}>
+          <div className="kpi-hero-head">
+            <span className="kpi-hero-label">
+              <span className="kpi-hero-icon tone-blue" aria-hidden="true">
+                <Icon name="credit-card" size={12} />
+              </span>
+              <span>Total Liabilities</span>
+            </span>
+            <span className="pill-badge tone-neutral tabular-nums">{liabilitiesPct}%</span>
+          </div>
+          <div className="kpi-hero-figure" style={{ fontSize: 28 }}>
+            <MoneyCell cents={totalLiabilities} />
+          </div>
+          <div className="kpi-hero-sub">
+            {liabilities.length} {liabilities.length === 1 ? "account" : "accounts"}
+          </div>
         </div>
       </div>
 

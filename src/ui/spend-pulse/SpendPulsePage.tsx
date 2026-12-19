@@ -292,6 +292,22 @@ export const SpendPulsePage: React.FC = () => {
                             <div style={{ fontSize: 11, color: "var(--text-muted)" }}>
                               {row.transaction_count} {row.transaction_count === 1 ? "tx" : "txs"}
                             </div>
+                            {Math.abs(row.baseline_cents) > 0 && (() => {
+                              const ratio = Math.abs(row.current_cents) / Math.abs(row.baseline_cents);
+                              // Map 0..1.5x baseline into 0..100% bar width, placing the 1.0x baseline tick at 66.7%.
+                              const fillPct = Math.min(100, Math.round((ratio / 1.5) * 100));
+                              const tone = ratio > 1.1 ? "over" : ratio > 0.9 ? "warn" : "ok";
+                              return (
+                                <div
+                                  className="pace-meter"
+                                  title={`${Math.round(ratio * 100)}% of baseline`}
+                                  aria-hidden="true"
+                                >
+                                  <div className={`pace-meter-fill ${tone}`} style={{ width: `${fillPct}%` }} />
+                                  <span className="pace-meter-tick" style={{ left: "66.7%" }} />
+                                </div>
+                              );
+                            })()}
                           </td>
                           <td onClick={(e) => e.stopPropagation()}>
                             <SparklineBars

@@ -1,22 +1,55 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import { api } from "../../contracts/api";
 import type { Category, RecurringSeries } from "../../contracts/types";
 import { useApp } from "../../state/AppContext";
 import { CACHE_KEYS, getCached, setCached } from "../../state/dataCache";
 import { formatYearMonth, getCurrentYearMonth } from "../../utils/date";
+import { BoardColumn, FinanceCard } from "../shared/BoardPrimitives";
 import { Icon } from "../shared/Icon";
 import { formatCents, MoneyCell } from "../shared/MoneyCell";
+
+type RecurringViewMode = "board" | "schedule" | "list";
+
+/** Normalizes any recurring cadence to an estimated monthly equivalent in cents. */
+export function normalizeRecurringToMonthlyCents(amountCents: number, cadence: string): number {
+  const abs = Math.abs(amountCents);
+  switch (cadence.toLowerCase()) {
+    case "weekly":
+      return Math.round((abs * 52) / 12);
+    case "biweekly":
+      return Math.round((abs * 26) / 12);
+    case "quarterly":
+      return Math.round(abs / 3);
+    case "annual":
+    case "yearly":
+      return Math.round(abs / 12);
+    default:
+      return abs;
+  }
+}
 
 function formatPriceHikeBadge(r: RecurringSeries): string {
   const deltaCents = Math.abs(r.last_amount_cents) - Math.abs(r.expected_amount_cents);
   const pct = r.price_change_pct != null ? Math.round(r.price_change_pct) : null;
   if (deltaCents > 0 && pct != null) {
-    return `+${formatCents(deltaCents)}/mo (+${pct}% ↑)`;
+    return `+${formatCents(deltaCents)} (+${pct}% ↑)`;
   }
   if (pct != null) {
     return `+${pct}% ↑`;
   }
   return "Price hike ↑";
+}
+
+function formatShortUtcDate(isoDate: string): string {
+  const parsed = new Date(`${isoDate}T00:00:00Z`);
+  if (Number.isNaN(parsed.getTime())) return isoDate;
+  return parsed.toLocaleDateString("en-US", { month: "short", day: "numeric", timeZone: "UTC" });
+}
+
+function daysUntilUtcDate(isoDate: string, anchorMs: number): number {
+  const target = Date.parse(`${isoDate}T00:00:00Z`);
+  if (Number.isNaN(target)) return 999;
+  return Math.round((target - anchorMs) / 86_400_000);
 }
 
 export const RecurringPage: React.FC = () => {
@@ -28,6 +61,7 @@ export const RecurringPage: React.FC = () => {
     () => getCached<Category[]>(CACHE_KEYS.categories) ?? [],
   );
   const [detecting, setDetecting] = useState(false);
+  const [viewMode, setViewMode] = useState<RecurringViewMode>("board");
 
   useEffect(() => {
     let cancelled = false;
@@ -65,60 +99,201 @@ export const RecurringPage: React.FC = () => {
     }
   };
 
-  const catById = new Map(categories.map((c) => [c.id, c]));
-  const totalMonthly = series.reduce((s, r) => s + Math.abs(r.last_amount_cents), 0);
-  const priceHikes = series.filter((r) => r.status === "price_hike");
+  const catById = useMemo(() => new Map(categories.map((c) => [c.id, c])), [categories]);
+  const activeSeries = useMemo(
+    () => series.filter((r) => r.status !== "paused" && r.status !== "canceled"),
+    [series],
+  );
+  const totalMonthly = useMemo(
+    () => activeSeries.reduce((s, r) => s + normalizeRecurringToMonthlyCents(r.last_amount_cents, r.cadence), 0),
+    [activeSeries],
+  );
+  const priceHikes = useMemo(() => series.filter((r) => r.status === "price_hike"), [series]);
   const calendarMonth = series[0]?.next_expected_date.slice(0, 7) || getCurrentYearMonth();
+
+  // Bucket recurring series chronologically relative to the earliest upcoming bill (or today)
+  // so both live vaults and synthetic demo fixtures distribute cleanly into 4 horizon columns.
+  const boardBuckets = useMemo(() => {
+    const todayIso = new Date().toISOString().slice(0, 10);
+    const earliest = series[0]?.next_expected_date;
+    const anchorIso =
+      earliest && Math.abs(Date.parse(`${earliest}T00:00:00Z`) - Date.parse(`${todayIso}T00:00:00Z`)) > 45 * 86_400_000
+        ? earliest
+        : todayIso;
+    const anchorMs = Date.parse(`${anchorIso}T00:00:00Z`);
+
+    const thisWeek: RecurringSeries[] = [];
+    const nextWeek: RecurringSeries[] = [];
+    const laterThisMonth: RecurringSeries[] = [];
+    const beyond: RecurringSeries[] = [];
+
+    for (const item of series) {
+      const delta = daysUntilUtcDate(item.next_expected_date, anchorMs);
+      if (delta <= 7) {
+        thisWeek.push(item);
+      } else if (delta <= 14) {
+        nextWeek.push(item);
+      } else if (delta <= 31) {
+        laterThisMonth.push(item);
+      } else {
+        beyond.push(item);
+      }
+    }
+    return { thisWeek, nextWeek, laterThisMonth, beyond };
+  }, [series]);
+
+  const renderRecurringCard = (r: RecurringSeries) => {
+    const catName = catById.get(r.category_id ?? "")?.name ?? "Bills";
+    const isHike = r.status === "price_hike";
+    const isPaused = r.status === "paused" || r.status === "canceled";
+    const badgeTone = isHike ? "red" : isPaused ? "neutral" : "green";
+    const badgeLabel = isHike
+      ? formatPriceHikeBadge(r)
+      : r.status === "paused"
+        ? "Paused"
+        : r.status === "canceled"
+          ? "Canceled"
+          : "Active";
+
+    return (
+      <FinanceCard
+        key={r.id}
+        categoryLabel={catName}
+        categoryIcon="recurring"
+        badgeLabel={badgeLabel}
+        badgeTone={badgeTone}
+        title={r.merchant_name}
+        amountCents={Math.abs(r.last_amount_cents)}
+        amountSuffix={r.cadence !== "monthly" ? `/ ${r.cadence}` : undefined}
+        footerLeft={
+          <>
+            <Icon name="calendar" size={11} />
+            <span>Expected {formatShortUtcDate(r.next_expected_date)}</span>
+          </>
+        }
+        footerRight={r.cadence}
+        onClick={() => navigateToTransactions(r.merchant_name, "all")}
+      />
+    );
+  };
 
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
-      <div className="grid-3">
-        <div className="card card-compact">
-          <div className="section-label">Monthly Recurring Total</div>
-          <div className="kpi-figure" style={{ marginTop: 6 }}>
+      <div className="kpi-hero-grid" style={{ marginBottom: 0 }}>
+        <div className="kpi-hero-card" style={{ padding: "16px 18px" }}>
+          <div className="kpi-hero-head">
+            <span className="kpi-hero-label">
+              <span className="kpi-hero-icon tone-blue" aria-hidden="true">
+                <Icon name="recurring" size={12} />
+              </span>
+              <span>Monthly Recurring Total</span>
+            </span>
+            <span className="pill-badge tone-neutral tabular-nums">{activeSeries.length} active</span>
+          </div>
+          <div className="kpi-hero-figure" style={{ fontSize: 28 }}>
             <MoneyCell cents={-totalMonthly} />
           </div>
-          <div style={{ fontSize: 11, color: "var(--text-muted)", marginTop: 4 }}>
-            {series.length} detected subscriptions &amp; bills
-          </div>
+          <div className="kpi-hero-sub">Normalized monthly estimate across all cadences</div>
         </div>
 
-        <div className="card card-compact">
-          <div className="section-label">Price-Hike Alerts</div>
-          <div className="kpi-figure" style={{ marginTop: 6, color: priceHikes.length ? "var(--red)" : "var(--green)" }}>
+        <div className="kpi-hero-card" style={{ padding: "16px 18px" }}>
+          <div className="kpi-hero-head">
+            <span className="kpi-hero-label">
+              <span className="kpi-hero-icon tone-orange" aria-hidden="true">
+                <Icon name="alert" size={12} />
+              </span>
+              <span>Price-Hike Alerts</span>
+            </span>
+            <span className={`pill-badge ${priceHikes.length > 0 ? "tone-red" : "tone-green"}`}>
+              {priceHikes.length > 0 ? "Review" : "Stable"}
+            </span>
+          </div>
+          <div
+            className="kpi-hero-figure tabular-nums"
+            style={{ fontSize: 28, color: priceHikes.length ? "var(--red)" : "var(--green)" }}
+          >
             {priceHikes.length}
           </div>
-          <div style={{ fontSize: 11, color: "var(--text-muted)", marginTop: 4 }}>
-            {priceHikes.map((p) => p.merchant_name).join(", ") || "None detected"}
+          <div className="kpi-hero-sub" style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+            {priceHikes.map((p) => p.merchant_name).join(", ") || "No unexpected increases detected"}
           </div>
         </div>
 
-        <div className="card card-compact">
-          <div className="section-label">Next Upcoming Bill</div>
-          <div style={{ fontSize: 15, fontWeight: 600, marginTop: 6 }}>
+        <div className="kpi-hero-card" style={{ padding: "16px 18px" }}>
+          <div className="kpi-hero-head">
+            <span className="kpi-hero-label">
+              <span className="kpi-hero-icon tone-green" aria-hidden="true">
+                <Icon name="calendar" size={12} />
+              </span>
+              <span>Next Upcoming Bill</span>
+            </span>
+            {series[0] && (
+              <span className="pill-badge tone-neutral tabular-nums">
+                {formatShortUtcDate(series[0].next_expected_date)}
+              </span>
+            )}
+          </div>
+          <div
+            className="kpi-hero-figure"
+            style={{ fontSize: 22, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}
+          >
             {series[0]?.merchant_name ?? "—"}
           </div>
-          <div style={{ fontSize: 11, color: "var(--text-muted)", marginTop: 4 }} className="tabular-nums">
-            Due {series[0]?.next_expected_date ?? "—"}
+          <div className="kpi-hero-sub tabular-nums">
             {series[0] ? (
               <>
-                {" · "}
+                <span>Expected {series[0].next_expected_date}</span>
+                <span>·</span>
                 <MoneyCell cents={series[0].last_amount_cents} />
               </>
-            ) : null}
+            ) : (
+              <span>No upcoming bills yet</span>
+            )}
           </div>
         </div>
       </div>
 
-      {/* Upcoming Bills Calendar Strip */}
-      <div className="card">
-        <div className="card-header">
-          <div>
-            <h2 className="card-title">Upcoming Bills Calendar ({formatYearMonth(calendarMonth, "long")})</h2>
-            <div style={{ fontSize: 11, color: "var(--text-muted)" }}>
-              Predicted from historical cadence · Click any bill to view past charges
-            </div>
+      {/* Workspace Toolbar: Board | Schedule | List */}
+      <div className="workspace-toolbar" style={{ marginBottom: 0 }}>
+        <div className="workspace-toolbar-left">
+          <span className="workspace-toolbar-title">
+            Upcoming Bills Calendar ({formatYearMonth(calendarMonth, "short")})
+          </span>
+          <div className="workspace-tabs" role="tablist" aria-label="Recurring bills view">
+            <button
+              type="button"
+              role="tab"
+              aria-selected={viewMode === "board"}
+              className={`workspace-tab-btn ${viewMode === "board" ? "active" : ""}`}
+              onClick={() => setViewMode("board")}
+            >
+              <Icon name="board" size={14} />
+              <span>Board</span>
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={viewMode === "schedule"}
+              className={`workspace-tab-btn ${viewMode === "schedule" ? "active" : ""}`}
+              onClick={() => setViewMode("schedule")}
+            >
+              <Icon name="calendar" size={14} />
+              <span>Schedule</span>
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={viewMode === "list"}
+              className={`workspace-tab-btn ${viewMode === "list" ? "active" : ""}`}
+              onClick={() => setViewMode("list")}
+            >
+              <Icon name="list" size={14} />
+              <span>List</span>
+            </button>
           </div>
+        </div>
+
+        <div className="workspace-toolbar-right">
           <button
             type="button"
             className="btn btn-sm btn-primary"
@@ -129,8 +304,10 @@ export const RecurringPage: React.FC = () => {
             {detecting ? "Scanning..." : "Re-detect Recurring Bills"}
           </button>
         </div>
+      </div>
 
-        {series.length === 0 ? (
+      {series.length === 0 ? (
+        <div className="card">
           <div className="empty-state">
             <div className="empty-state-icon">
               <Icon name="recurring" size={16} />
@@ -150,53 +327,64 @@ export const RecurringPage: React.FC = () => {
               </button>
             </div>
           </div>
-        ) : (
-          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(195px, 1fr))", gap: 10 }}>
-            {series.map((r) => (
-              <button
-                key={r.id}
-                type="button"
-                className="driver-card"
-                onClick={() => navigateToTransactions(r.merchant_name, "all")}
-                style={{
-                  borderColor: r.status === "price_hike" ? "rgba(249, 138, 152, 0.42)" : undefined,
-                }}
-              >
-                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 6 }}>
-                  <span className="mono tabular-nums" style={{ fontSize: 11, color: "var(--text-muted)" }}>
-                    {r.next_expected_date}
-                  </span>
-                  {r.status === "price_hike" && (
-                    <span className="variance-pill variance-spike" style={{ fontSize: 10 }}>
-                      {formatPriceHikeBadge(r)}
-                    </span>
-                  )}
-                </div>
-                <div style={{ fontWeight: 600, marginTop: 6, color: "var(--text-primary)" }}>{r.merchant_name}</div>
-                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginTop: 8 }}>
-                  <span className="badge chip-shared" style={{ fontSize: 10, textTransform: "capitalize" }}>
-                    {r.cadence}
-                  </span>
-                  <span style={{ fontWeight: 600 }}>
-                    <MoneyCell cents={r.last_amount_cents} />
-                  </span>
-                </div>
-              </button>
-            ))}
-          </div>
-        )}
-      </div>
-
-      {/* Detailed Subscription Table */}
-      <div className="card" style={{ padding: 0, overflow: "hidden" }}>
-        <div className="card-header" style={{ padding: "14px 16px 8px", marginBottom: 0 }}>
-          <h2 className="card-title">Detected Recurring Series</h2>
         </div>
-        {series.length === 0 ? (
-          <div style={{ padding: "12px 16px 16px", fontSize: 12, color: "var(--text-muted)" }}>
-            No recurring series to display.
+      ) : viewMode === "board" ? (
+        <div className="board-grid" data-testid="recurring-board-view">
+          <BoardColumn
+            icon="calendar"
+            title="This Week"
+            count={boardBuckets.thisWeek.length}
+            emptyText="No bills expected in the next 7 days."
+          >
+            {boardBuckets.thisWeek.map(renderRecurringCard)}
+          </BoardColumn>
+
+          <BoardColumn
+            icon="calendar"
+            title="Next Week"
+            count={boardBuckets.nextWeek.length}
+            emptyText="Nothing due in days 8–14."
+          >
+            {boardBuckets.nextWeek.map(renderRecurringCard)}
+          </BoardColumn>
+
+          <BoardColumn
+            icon="recurring"
+            title="Later This Month"
+            count={boardBuckets.laterThisMonth.length}
+            emptyText="Nothing due later this month."
+          >
+            {boardBuckets.laterThisMonth.map(renderRecurringCard)}
+          </BoardColumn>
+
+          <BoardColumn
+            icon="activity"
+            title="Beyond"
+            count={boardBuckets.beyond.length}
+            emptyText="No quarterly or annual bills beyond 30 days."
+          >
+            {boardBuckets.beyond.map(renderRecurringCard)}
+          </BoardColumn>
+        </div>
+      ) : viewMode === "schedule" ? (
+        <div className="card">
+          <div className="card-header">
+            <div>
+              <h2 className="card-title">Upcoming Bills Schedule ({formatYearMonth(calendarMonth, "long")})</h2>
+              <div style={{ fontSize: 12, color: "var(--text-muted)" }}>
+                Predicted from historical cadence · Click any bill to inspect past charges
+              </div>
+            </div>
           </div>
-        ) : (
+          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(220px, 1fr))", gap: 10 }}>
+            {series.map(renderRecurringCard)}
+          </div>
+        </div>
+      ) : (
+        <div className="card" style={{ padding: 0, overflow: "hidden" }}>
+          <div className="card-header" style={{ padding: "14px 16px 8px", marginBottom: 0 }}>
+            <h2 className="card-title">Detected Recurring Series</h2>
+          </div>
           <div style={{ overflowX: "auto" }}>
             <table className="data-table">
               <thead>
@@ -204,7 +392,7 @@ export const RecurringPage: React.FC = () => {
                   <th>Merchant</th>
                   <th>Category</th>
                   <th>Cadence</th>
-                  <th>Next Due</th>
+                  <th>Next Expected</th>
                   <th>Status</th>
                   <th className="num">Expected</th>
                   <th className="num">Last Charge</th>
@@ -219,7 +407,7 @@ export const RecurringPage: React.FC = () => {
                   >
                     <td style={{ fontWeight: 500 }}>{r.merchant_name}</td>
                     <td>
-                      <span className="badge chip-shared">
+                      <span className="pill-badge tone-neutral">
                         {catById.get(r.category_id ?? "")?.name ?? "Bills"}
                       </span>
                     </td>
@@ -229,11 +417,9 @@ export const RecurringPage: React.FC = () => {
                     </td>
                     <td>
                       {r.status === "price_hike" ? (
-                        <span className="variance-pill variance-spike">
-                          {formatPriceHikeBadge(r)}
-                        </span>
+                        <span className="pill-badge tone-red">{formatPriceHikeBadge(r)}</span>
                       ) : (
-                        <span className="badge badge-local">Active</span>
+                        <span className="pill-badge tone-green">Active</span>
                       )}
                     </td>
                     <td className="num" style={{ color: "var(--text-muted)" }}>
@@ -247,8 +433,8 @@ export const RecurringPage: React.FC = () => {
               </tbody>
             </table>
           </div>
-        )}
-      </div>
+        </div>
+      )}
     </div>
   );
 };
