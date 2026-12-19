@@ -581,19 +581,19 @@ fn is_safe_same_origin_redirect(
     same_port || http_to_https_upgrade
 }
 
-/// Strips query strings and userinfo from any URLs that might appear in transport errors.
+/// Strips credentials, query strings, fragments, and sensitive path segments (like `/claim/<token>`)
+/// from any URLs that might appear in transport errors.
 fn sanitize_error_message(msg: &str) -> String {
     msg.split_whitespace()
         .map(|token| {
-            let trimmed = token.trim_matches(|c| c == '(' || c == ')' || c == '\'' || c == '"');
+            let trimmed = token.trim_matches(|c: char| {
+                matches!(c, '(' | ')' | '\'' | '"' | ':' | ',' | ';' | '[' | ']')
+            });
             if trimmed.starts_with("http://") || trimmed.starts_with("https://") {
-                if let Ok(mut parsed) = url::Url::parse(trimmed) {
-                    let _ = parsed.set_username("");
-                    let _ = parsed.set_password(None);
-                    parsed.set_query(None);
-                    parsed.set_fragment(None);
-                    return parsed.to_string();
+                if let Ok(parsed) = url::Url::parse(trimmed) {
+                    return sanitize_url_for_log(&parsed);
                 }
+                return "(redacted-url)".to_string();
             }
             token.to_string()
         })
@@ -772,6 +772,17 @@ mod tests {
             parse_flexible_date("2026-11-15T18:30:00Z").unwrap(),
             "2026-11-15"
         );
+    }
+
+    #[test]
+    fn sanitize_error_message_redacts_claim_tokens_and_credentials() {
+        let raw = "error sending request for url (https://user:pass@beta-bridge.simplefin.org/simplefin/claim/SECRET_TOKEN_123?foo=bar): connection reset";
+        let sanitized = sanitize_error_message(raw);
+        assert!(sanitized.contains("https://beta-bridge.simplefin.org/simplefin/claim/redacted"));
+        assert!(!sanitized.contains("SECRET_TOKEN_123"));
+        assert!(!sanitized.contains("user"));
+        assert!(!sanitized.contains("pass"));
+        assert!(!sanitized.contains("foo=bar"));
     }
 
     #[tokio::test]

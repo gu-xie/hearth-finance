@@ -205,10 +205,10 @@ pub async fn claim_setup_token(
     }
 
     let access_url = Zeroizing::new(resp.body.trim().to_string());
-    let parsed_access = Url::parse(&access_url)?;
-    if !matches!(parsed_access.scheme(), "https" | "http") {
+    let (parsed_access, auth) = normalize_simplefin_accounts_url(&access_url)?;
+    if auth.is_none() {
         return Err(ConnectorError::InvalidConfig(
-            "claimed SimpleFIN URL must use https or http".to_string(),
+            "claimed SimpleFIN URL is missing embedded credentials".to_string(),
         ));
     }
     let host = parsed_access

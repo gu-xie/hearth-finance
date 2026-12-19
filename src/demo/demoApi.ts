@@ -2067,12 +2067,18 @@ export const demoApi = {
       throw new Error("setup_token is required");
     }
     let conn: Connection;
-    const existing = input.replace_connection_id
-      ? state.connections.find((c) => c.id === input.replace_connection_id)
-      : undefined;
-    if (existing) {
+    const replaceId = input.replace_connection_id?.trim();
+    if (replaceId) {
+      const existing = state.connections.find((c) => c.id === replaceId);
+      if (!existing) {
+        throw new Error(`connection '${replaceId}' not found`);
+      }
+      if (existing.connector_kind !== "simplefin") {
+        throw new Error("replace_connection_id must refer to an existing SimpleFIN connection");
+      }
       existing.display_name = input.display_name?.trim() || existing.display_name;
       existing.status = "healthy";
+      existing.last_sync_at = null;
       existing.last_error = null;
       existing.updated_at = new Date().toISOString();
       conn = { ...existing };

@@ -1000,13 +1000,30 @@ async fn claim_simplefin(
             ),
         )
     } else {
-        let temp_vault = hearth_core::vault::InMemorySecretStore::new();
+        let temp_vault: Arc<dyn hearth_core::vault::SecretStore> =
+            Arc::new(hearth_core::vault::InMemorySecretStore::new());
         let http = AuditedHttpClient::new(
             format!("simplefin-claim-{conn_id}"),
             state.local_only_mode(),
             Some(Arc::clone(&state.db)),
         )?;
-        let host = claim_setup_token(raw_token, &temp_vault, &access_url_key, &http).await?;
+        let host = claim_setup_token(raw_token, temp_vault.as_ref(), &access_url_key, &http).await?;
+        if replacing_existing.is_some() {
+            let probe_http = AuditedHttpClient::new(
+                format!("simplefin-validate-{conn_id}"),
+                state.local_only_mode(),
+                Some(Arc::clone(&state.db)),
+            )?;
+            let probe = SimpleFinConnector::new(
+                SimpleFinConfig {
+                    access_url_secret_key: access_url_key.clone(),
+                    default_lookback_days: 90,
+                },
+                Arc::clone(&temp_vault),
+                probe_http,
+            );
+            probe.health_check().await?;
+        }
         let claimed = temp_vault
             .get(&access_url_key)?
             .ok_or_else(|| ApiError::internal("claimed SimpleFIN access URL missing from staging store"))?;
@@ -1014,6 +1031,31 @@ async fn claim_simplefin(
     };
 
     state.vault.set(&access_url_key, &staged_access_url)?;
+
+    let rollback_vault = |vault: &dyn hearth_core::vault::SecretStore,
+                          key: &str,
+                          prev: Option<&str>| {
+        match prev {
+            Some(secret) => {
+                if let Err(restore_err) = vault.set(key, secret) {
+                    tracing::error!(
+                        secret_key = key,
+                        error = %restore_err,
+                        "failed to restore previous SimpleFIN vault secret after DB rollback"
+                    );
+                }
+            }
+            None => {
+                if let Err(delete_err) = vault.delete(key) {
+                    tracing::error!(
+                        secret_key = key,
+                        error = %delete_err,
+                        "failed to remove staged SimpleFIN vault secret after DB rollback"
+                    );
+                }
+            }
+        }
+    };
 
     let config_json = serde_json::json!({
         "bridge_host": claimed_host,
@@ -1032,7 +1074,7 @@ async fn claim_simplefin(
         existing.updated_at = now.clone();
         let db_res = (|| -> ApiResult<()> {
             let db = state.lock_db()?;
-            db.conn().execute(
+            let updated = db.conn().execute(
                 "UPDATE connections
                  SET display_name = ?1, status = 'healthy', last_sync_at = NULL,
                      last_error = NULL, cursor_json = NULL, config_json = ?2, updated_at = ?3
@@ -1044,12 +1086,20 @@ async fn claim_simplefin(
                     existing.id,
                 ],
             )?;
+            if updated != 1 {
+                return Err(ApiError::not_found(format!(
+                    "connection '{}' no longer exists",
+                    existing.id
+                )));
+            }
             Ok(())
         })();
         if let Err(err) = db_res {
-            if let Some(prev) = previous_secret.as_deref() {
-                let _ = state.vault.set(&access_url_key, prev);
-            }
+            rollback_vault(
+                state.vault.as_ref(),
+                &access_url_key,
+                previous_secret.as_deref().map(String::as_str),
+            );
             return Err(err);
         }
         existing
@@ -1067,7 +1117,7 @@ async fn claim_simplefin(
             created_at: now.clone(),
             updated_at: now,
         };
-        {
+        let db_res = (|| -> ApiResult<()> {
             let db = state.lock_db()?;
             db.conn().execute(
                 "INSERT INTO connections (
@@ -1085,6 +1135,11 @@ async fn claim_simplefin(
                     created.updated_at,
                 ],
             )?;
+            Ok(())
+        })();
+        if let Err(err) = db_res {
+            rollback_vault(state.vault.as_ref(), &access_url_key, None);
+            return Err(err);
         }
         created
     };
