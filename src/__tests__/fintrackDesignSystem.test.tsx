@@ -58,4 +58,21 @@ describe("Fintrack-inspired design system: KPI strip, Household Board, Recurring
     fireEvent.click(screen.getByRole("button", { name: "Expand sidebar" }));
     expect(screen.getByRole("button", { name: "Collapse sidebar" })).toBeInTheDocument();
   });
+
+  it("reveals Hidden Accounts section with explicit Unhide button when an account is hidden", async () => {
+    render(<App initialRoute="accounts" />);
+
+    const hideBtn = await screen.findByRole("button", { name: "Hide Joint Checking" });
+    fireEvent.click(hideBtn);
+
+    const hiddenSection = await screen.findByTestId("hidden-accounts-section");
+    expect(within(hiddenSection).getByText("Hidden Accounts")).toBeInTheDocument();
+    expect(within(hiddenSection).getByText("Joint Checking")).toBeInTheDocument();
+
+    const unhideBtn = within(hiddenSection).getByRole("button", { name: "Unhide Joint Checking" });
+    fireEvent.click(unhideBtn);
+
+    expect(await screen.findByRole("button", { name: "Hide Joint Checking" })).toBeInTheDocument();
+    expect(screen.queryByTestId("hidden-accounts-section")).not.toBeInTheDocument();
+  });
 });

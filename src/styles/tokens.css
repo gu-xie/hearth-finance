@@ -43,8 +43,8 @@
   --fg-disabled: #8f98a6;
   --bg-disabled: #252a34;
 
-  --accent: #7a8596;
-  --accent-hover: #6a7484;
+  --accent: #5e6878;
+  --accent-hover: #505968;
   --accent-text: #dce3ef;
   --accent-soft: rgba(200, 207, 218, 0.11);
   --text-on-accent: #ffffff;
@@ -166,7 +166,7 @@
   /* Semantic Finance, Privacy & Status Tokens (>= 6:1 contrast) */
   --green: #12674e;
   --green-soft: #e4f5eb;
-  --blue: #1662c9;
+  --blue: #114fa6;
   --blue-soft: #e8f0ff;
   --amber: #854803;
   --amber-soft: #fff2cc;
@@ -174,7 +174,7 @@
   --red-soft: #fde8ed;
   --violet: #6533a6;
   --violet-soft: #efe7fb;
-  --orange: #c2510a;
+  --orange: #9a3412;
   --orange-soft: #ffedd5;
 
   --chart-income: #1662c9;

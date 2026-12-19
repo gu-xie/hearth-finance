@@ -4,37 +4,39 @@
 }
 .app-shell .sidebar {
   background: var(--bg-sidebar);
-  transition: width var(--dur-mid) var(--ease-snappy);
+  transition: width var(--dur-mid) var(--ease-snappy), transform var(--dur-mid) var(--ease-snappy);
 }
-.app-shell .sidebar.collapsed {
-  width: var(--sidebar-collapsed-width);
-}
-.app-shell .sidebar.collapsed .brand-lockup span,
-.app-shell .sidebar.collapsed .nav-section-label,
-.app-shell .sidebar.collapsed .nav-item-label,
-.app-shell .sidebar.collapsed .nav-badge,
-.app-shell .sidebar.collapsed .nav-tree,
-.app-shell .sidebar.collapsed .nav-acct-quick,
-.app-shell .sidebar.collapsed .sidebar-trial-pill,
-.app-shell .sidebar.collapsed .sidebar-sample-pill,
-.app-shell .sidebar.collapsed .user-meta,
-.app-shell .sidebar.collapsed .sidebar-signout-btn,
-.app-shell .sidebar.collapsed .sidebar-prefs-bar {
-  display: none;
-}
-.app-shell .sidebar.collapsed .sidebar-header {
-  justify-content: center;
-  padding: 0 8px;
-}
-.app-shell .sidebar.collapsed .nav-item {
-  justify-content: center;
-  padding: 8px;
-}
-.app-shell .sidebar.collapsed .sidebar-account {
-  justify-content: center;
-}
-.app-shell .sidebar.collapsed .sidebar-collapse-btn svg {
-  transform: rotate(180deg);
+@media (min-width: 901px) {
+  .app-shell .sidebar.collapsed {
+    width: var(--sidebar-collapsed-width);
+  }
+  .app-shell .sidebar.collapsed .brand-lockup span,
+  .app-shell .sidebar.collapsed .nav-section-label,
+  .app-shell .sidebar.collapsed .nav-item-label,
+  .app-shell .sidebar.collapsed .nav-badge,
+  .app-shell .sidebar.collapsed .nav-tree,
+  .app-shell .sidebar.collapsed .nav-acct-quick,
+  .app-shell .sidebar.collapsed .sidebar-trial-pill,
+  .app-shell .sidebar.collapsed .sidebar-sample-pill,
+  .app-shell .sidebar.collapsed .user-meta,
+  .app-shell .sidebar.collapsed .sidebar-signout-btn,
+  .app-shell .sidebar.collapsed .sidebar-prefs-bar {
+    display: none;
+  }
+  .app-shell .sidebar.collapsed .sidebar-header {
+    justify-content: center;
+    padding: 0 8px;
+  }
+  .app-shell .sidebar.collapsed .nav-item {
+    justify-content: center;
+    padding: 8px;
+  }
+  .app-shell .sidebar.collapsed .sidebar-account {
+    justify-content: center;
+  }
+  .app-shell .sidebar.collapsed .sidebar-collapse-btn svg {
+    transform: rotate(180deg);
+  }
 }
 .app-shell .sidebar-collapse-btn {
   width: 28px;
@@ -48,6 +50,9 @@
   background: var(--bg-surface-hover);
 }
 @media (max-width: 900px) {
+  .app-shell .sidebar {
+    background: var(--bg-glass);
+  }
   .app-shell .sidebar-collapse-btn {
     display: none;
   }
@@ -341,6 +346,9 @@
 .topbar-vault-dot.offline { background: var(--red); }
 .topbar-vault-dot.neutral { background: var(--text-faint); }
 
+.topbar-mobile-search-btn {
+  display: none;
+}
 @media (max-width: 960px) {
   .app-shell .topbar {
     grid-template-columns: minmax(0, 1fr) auto;
@@ -348,6 +356,9 @@
   }
   .topbar-center {
     display: none;
+  }
+  .topbar-mobile-search-btn {
+    display: inline-flex;
   }
   .topbar-breadcrumb-root,
   .topbar-breadcrumb-sep {
@@ -1829,16 +1840,7 @@
   .tx-ai-bar-row { grid-template-columns: 100px 1fr 34px; gap: 8px; }
 }
 
-/* Ask Hearth Topbar Trigger & Animated Dialog */
-.app-shell .ask-hearth-trigger {
-  background: var(--green-soft);
-  color: var(--green);
-  border-color: color-mix(in srgb, var(--green) 32%, transparent);
-  font-weight: 500;
-}
-.app-shell .ask-hearth-trigger:hover {
-  background: color-mix(in srgb, var(--green) 22%, transparent);
-}
+/* Ask Hearth Animated Dialog */
 .ask-hearth-backdrop {
   backdrop-filter: blur(4px);
   -webkit-backdrop-filter: blur(4px);

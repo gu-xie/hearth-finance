@@ -143,6 +143,11 @@ export const DashboardPage: React.FC = () => {
           if (Array.isArray(triageRes)) {
             setUnreviewedTxs(triageRes.slice(0, 4));
           }
+        } else {
+          setIncomeHistory([]);
+          setPrevMonthIncomeCents(null);
+          setSpendPulse(null);
+          setUnreviewedTxs([]);
         }
       } catch (err) {
         if (!cancelled) {
@@ -172,9 +177,9 @@ export const DashboardPage: React.FC = () => {
   const prevNw = netWorth[Math.max(0, netWorth.length - 2)];
   const nwDelta = latestNw && prevNw ? latestNw.net_worth_cents - prevNw.net_worth_cents : 0;
   const nwDeltaPct = useMemo(() => {
-    if (!latestNw || !prevNw || prevNw.net_worth_cents === 0) return null;
+    if (netWorth.length < 2 || !latestNw || !prevNw || prevNw.net_worth_cents === 0) return null;
     return ((latestNw.net_worth_cents - prevNw.net_worth_cents) / Math.abs(prevNw.net_worth_cents)) * 100;
-  }, [latestNw, prevNw]);
+  }, [netWorth.length, latestNw, prevNw]);
 
   const incomeDeltaPct = useMemo(() => {
     if (!cashFlow || prevMonthIncomeCents === null || prevMonthIncomeCents <= 0) return null;
@@ -196,6 +201,11 @@ export const DashboardPage: React.FC = () => {
   const accountNameById = useMemo(
     () => new Map(accounts.map((a) => [a.id, a.name])),
     [accounts],
+  );
+
+  const activeRecurring = useMemo(
+    () => recurring.filter((r) => r.status !== "paused" && r.status !== "canceled"),
+    [recurring],
   );
 
   const handleSankeySelect = (label: string, kind: "income" | "expense" | "savings") => {
@@ -279,11 +289,11 @@ export const DashboardPage: React.FC = () => {
       <div className="card-header">
         <h2 className="card-title">Upcoming Bills &amp; Alerts</h2>
         <button type="button" className="btn btn-sm btn-ghost" onClick={() => setRoute("recurring")}>
-          All ({recurring.length})
+          All ({activeRecurring.length})
         </button>
       </div>
 
-      {recurring.length === 0 ? (
+      {activeRecurring.length === 0 ? (
         <div className="empty-state" style={{ padding: "20px 14px" }}>
           <div className="empty-state-icon">
             <Icon name="recurring" size={16} />
@@ -300,7 +310,7 @@ export const DashboardPage: React.FC = () => {
         </div>
       ) : (
         <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-          {recurring.slice(0, 5).map((r) => (
+          {activeRecurring.slice(0, 5).map((r) => (
             <div key={r.id} className="dashboard-row bill-row">
               <span className="bill-mark" aria-hidden="true">
                 {r.merchant_name.slice(0, 1)}
@@ -454,7 +464,9 @@ export const DashboardPage: React.FC = () => {
                 of income spent
               </span>
             ) : (
-              <span>No income recorded this month</span>
+              <span className={privacyBlur ? "privacy-blur" : ""}>
+                {privacyBlur ? "Hidden by Privacy Blur" : "No income recorded this month"}
+              </span>
             )}
           </div>
         </div>
@@ -593,12 +605,12 @@ export const DashboardPage: React.FC = () => {
       <BoardColumn
         icon="calendar"
         title="Upcoming Bills"
-        count={recurring.length}
+        count={activeRecurring.length}
         addLabel="View all recurring"
         onAdd={() => setRoute("recurring")}
         emptyText="No recurring bills detected yet."
       >
-        {recurring.slice(0, 4).map((r) => (
+        {activeRecurring.slice(0, 4).map((r) => (
           <FinanceCard
             key={r.id}
             categoryLabel={r.cadence}
@@ -633,13 +645,14 @@ export const DashboardPage: React.FC = () => {
           const pct = Math.min(100, Math.round((Math.abs(row.current_cents) / base) * 100));
           const tone =
             row.variance_pct > 10 ? "red" : row.variance_pct <= 0 ? "green" : "amber";
-          const sign = row.variance_pct > 0 ? "+" : "";
+          const roundedPct = Math.round(row.variance_pct);
+          const sign = roundedPct > 0 ? "+" : "";
           return (
             <FinanceCard
               key={row.category_id}
               categoryLabel={row.group_name}
               categoryIcon="tag"
-              badgeLabel={privacyBlur ? "••%" : `${sign}${Math.round(row.variance_pct)}%`}
+              badgeLabel={privacyBlur ? "••%" : `${sign}${roundedPct}%`}
               badgeTone={tone}
               title={row.category_name}
               amountCents={Math.abs(row.current_cents)}
@@ -782,15 +795,15 @@ export const DashboardPage: React.FC = () => {
               <Icon name="board" size={14} />
               <span>Board</span>
             </button>
-            <button
-              type="button"
-              className="workspace-tab-btn"
-              onClick={() => navigateToTransactions("", "all")}
-            >
-              <Icon name="list" size={14} />
-              <span>Ledger</span>
-            </button>
           </div>
+          <button
+            type="button"
+            className="workspace-tab-btn"
+            onClick={() => navigateToTransactions("", "all")}
+          >
+            <Icon name="list" size={14} />
+            <span>Ledger</span>
+          </button>
         </div>
 
         <div className="workspace-toolbar-right">

@@ -1,5 +1,6 @@
 import React from "react";
 import type { AccountType, User } from "../../contracts/types";
+import { usePrivacyBlurOptional } from "../../state/AppContext";
 import { Icon, type IconName } from "./Icon";
 import { MoneyCell } from "./MoneyCell";
 
@@ -29,7 +30,7 @@ export const BoardColumn: React.FC<BoardColumnProps> = ({
   emptyText,
   children,
 }) => {
-  const hasChildren = React.Children.count(children) > 0;
+  const hasChildren = React.Children.toArray(children).length > 0;
   return (
     <section className="board-column" aria-label={title}>
       <header className="board-col-header">
@@ -99,6 +100,7 @@ export const FinanceCard: React.FC<FinanceCardProps> = ({
   footerRight,
   onClick,
 }) => {
+  const privacyBlur = usePrivacyBlurOptional();
   const inner = (
     <>
       <div className="finance-card-top">
@@ -120,7 +122,10 @@ export const FinanceCard: React.FC<FinanceCardProps> = ({
           {amountSuffix && <span className="finance-card-suffix">{amountSuffix}</span>}
         </div>
         {progressPct !== undefined && (
-          <div className="finance-card-bar-track" aria-hidden="true">
+          <div
+            className={`finance-card-bar-track ${privacyBlur ? "privacy-blur" : ""}`}
+            aria-hidden="true"
+          >
             <div
               className={`finance-card-bar-fill tone-${progressTone}`}
               style={{ width: `${Math.max(4, Math.min(100, progressPct))}%` }}

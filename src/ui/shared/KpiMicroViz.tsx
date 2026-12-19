@@ -1,5 +1,5 @@
 import React from "react";
-import { useApp } from "../../state/AppContext";
+import { usePrivacyBlurOptional } from "../../state/AppContext";
 
 interface DotMatrixVizProps {
   /** Historical numeric values (earliest to latest). */
@@ -23,7 +23,7 @@ export const DotMatrixViz: React.FC<DotMatrixVizProps> = ({
   rows = 6,
   label,
 }) => {
-  const { privacyBlur } = useApp();
+  const privacyBlur = usePrivacyBlurOptional();
 
   if (values.length === 0) {
     return (
@@ -116,7 +116,7 @@ export const HairlineSparkViz: React.FC<HairlineSparkVizProps> = ({
   bars = 24,
   label,
 }) => {
-  const { privacyBlur } = useApp();
+  const privacyBlur = usePrivacyBlurOptional();
 
   if (values.length === 0) {
     return (
@@ -191,11 +191,15 @@ interface ProportionalMeterVizProps {
  * Honest read-only bar (no draggable thumb), explicit zero-income state, and semantic color thresholds.
  */
 export const ProportionalMeterViz: React.FC<ProportionalMeterVizProps> = ({ ratioPct, label }) => {
-  const { privacyBlur } = useApp();
+  const privacyBlur = usePrivacyBlurOptional();
 
   if (ratioPct === null) {
     return (
-      <div className="kpi-micro-viz kpi-meter-wrap" aria-label={label}>
+      <div
+        className={`kpi-micro-viz kpi-meter-wrap ${privacyBlur ? "privacy-blur" : ""}`}
+        role="img"
+        aria-label={privacyBlur ? "Spending ratio hidden by Privacy Blur" : label}
+      >
         <div className="kpi-meter-track">
           <div className="kpi-meter-fill neutral" style={{ width: "0%" }} />
         </div>

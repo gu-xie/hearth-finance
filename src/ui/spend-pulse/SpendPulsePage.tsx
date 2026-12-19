@@ -22,7 +22,7 @@ const BASELINE_OPTIONS: Array<{ id: BaselineWindow; label: string }> = [
 ];
 
 export const SpendPulsePage: React.FC = () => {
-  const { refreshTick, pushToast, navigateToTransactions } = useApp();
+  const { refreshTick, pushToast, navigateToTransactions, privacyBlur } = useApp();
   const [selectedMonth, setSelectedMonth] = useState<string>(() => getCurrentYearMonth());
   const [baseline, setBaseline] = useState<BaselineWindow>("avg_6m");
   const [paceAdjusted, setPaceAdjusted] = useState(true);
@@ -299,8 +299,12 @@ export const SpendPulsePage: React.FC = () => {
                               const tone = ratio > 1.1 ? "over" : ratio > 0.9 ? "warn" : "ok";
                               return (
                                 <div
-                                  className="pace-meter"
-                                  title={`${Math.round(ratio * 100)}% of baseline`}
+                                  className={`pace-meter ${privacyBlur ? "privacy-blur" : ""}`}
+                                  title={
+                                    privacyBlur
+                                      ? "Hidden by Privacy Blur"
+                                      : `${Math.round(ratio * 100)}% of baseline`
+                                  }
                                   aria-hidden="true"
                                 >
                                   <div className={`pace-meter-fill ${tone}`} style={{ width: `${fillPct}%` }} />

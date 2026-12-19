@@ -106,17 +106,14 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
       return false;
     }
   });
-  const toggleSidebarCollapsed = () => {
-    setSidebarCollapsed((prev) => {
-      const next = !prev;
-      try {
-        window.localStorage.setItem("hearth_sidebar_collapsed", next ? "1" : "0");
-      } catch {
-        // ignore storage errors in private browsing
-      }
-      return next;
-    });
-  };
+  useEffect(() => {
+    try {
+      window.localStorage.setItem("hearth_sidebar_collapsed", sidebarCollapsed ? "1" : "0");
+    } catch {
+      // ignore storage errors in private browsing
+    }
+  }, [sidebarCollapsed]);
+  const toggleSidebarCollapsed = () => setSidebarCollapsed((prev) => !prev);
   const [cmdQuery, setCmdQuery] = useState("");
   const [cmdActiveIndex, setCmdActiveIndex] = useState(0);
   const [paletteAccounts, setPaletteAccounts] = useState<Account[]>([]);
@@ -503,6 +500,7 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
               type="button"
               className="btn btn-ghost btn-icon sidebar-collapse-btn"
               onClick={toggleSidebarCollapsed}
+              aria-expanded={!sidebarCollapsed}
               aria-label={sidebarCollapsed ? "Expand sidebar" : "Collapse sidebar"}
               title={sidebarCollapsed ? "Expand sidebar" : "Collapse sidebar"}
             >
@@ -529,6 +527,7 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
                       <button
                         type="button"
                         aria-current={isActive ? "page" : undefined}
+                        aria-label={sidebarCollapsed ? item.label : undefined}
                         className={`nav-item ${isActive ? "active" : ""}`}
                         title={sidebarCollapsed ? item.label : undefined}
                         onClick={() => {
@@ -546,7 +545,7 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
                       </button>
 
                       {item.id === "transactions" && (
-                        <div className="nav-tree" aria-label="Transaction views">
+                        <div className="nav-tree" role="group" aria-label="Transaction views">
                           <button
                             type="button"
                             className="nav-subitem"
@@ -574,10 +573,11 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
                       )}
 
                       {item.id === "accounts" && (
-                        <div className="nav-acct-quick" aria-label="Account categories">
+                        <div className="nav-acct-quick" role="group" aria-label="Account categories">
                           <button
                             type="button"
                             className="nav-acct-row"
+                            title="View checking and credit card accounts"
                             onClick={() => {
                               setRoute("accounts");
                               setMobileMenuOpen(false);
@@ -591,6 +591,7 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
                           <button
                             type="button"
                             className="nav-acct-row"
+                            title="View savings accounts"
                             onClick={() => {
                               setRoute("accounts");
                               setMobileMenuOpen(false);
@@ -604,6 +605,7 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
                           <button
                             type="button"
                             className="nav-acct-row"
+                            title="View investment accounts"
                             onClick={() => {
                               setRoute("accounts");
                               setMobileMenuOpen(false);
@@ -760,6 +762,16 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
             </div>
 
             <div className="topbar-right">
+              <button
+                type="button"
+                className="btn btn-sm btn-icon topbar-mobile-search-btn"
+                onClick={() => setCommandPaletteOpen(true)}
+                aria-label="Search or jump to"
+                title="Search or jump to (⌘K)"
+              >
+                <Icon name="search" size={14} />
+              </button>
+
               {vaultPillState && (
                 <button
                   type="button"

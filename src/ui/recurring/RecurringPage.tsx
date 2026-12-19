@@ -28,7 +28,10 @@ export function normalizeRecurringToMonthlyCents(amountCents: number, cadence: s
   }
 }
 
-function formatPriceHikeBadge(r: RecurringSeries): string {
+function formatPriceHikeBadge(r: RecurringSeries, privacyBlur: boolean): string {
+  if (privacyBlur) {
+    return "Price hike ↑";
+  }
   const deltaCents = Math.abs(r.last_amount_cents) - Math.abs(r.expected_amount_cents);
   const pct = r.price_change_pct != null ? Math.round(r.price_change_pct) : null;
   if (deltaCents > 0 && pct != null) {
@@ -53,7 +56,7 @@ function daysUntilUtcDate(isoDate: string, anchorMs: number): number {
 }
 
 export const RecurringPage: React.FC = () => {
-  const { refreshTick, triggerRefresh, pushToast, navigateToTransactions } = useApp();
+  const { refreshTick, triggerRefresh, pushToast, navigateToTransactions, privacyBlur } = useApp();
   const [series, setSeries] = useState<RecurringSeries[]>(
     () => getCached<RecurringSeries[]>(CACHE_KEYS.recurring) ?? [],
   );
@@ -109,7 +112,8 @@ export const RecurringPage: React.FC = () => {
     [activeSeries],
   );
   const priceHikes = useMemo(() => series.filter((r) => r.status === "price_hike"), [series]);
-  const calendarMonth = series[0]?.next_expected_date.slice(0, 7) || getCurrentYearMonth();
+  const nextUpcoming = activeSeries[0] ?? series[0] ?? null;
+  const calendarMonth = nextUpcoming?.next_expected_date.slice(0, 7) || getCurrentYearMonth();
 
   // Bucket recurring series chronologically relative to the earliest upcoming bill (or today)
   // so both live vaults and synthetic demo fixtures distribute cleanly into 4 horizon columns.
@@ -148,7 +152,7 @@ export const RecurringPage: React.FC = () => {
     const isPaused = r.status === "paused" || r.status === "canceled";
     const badgeTone = isHike ? "red" : isPaused ? "neutral" : "green";
     const badgeLabel = isHike
-      ? formatPriceHikeBadge(r)
+      ? formatPriceHikeBadge(r, privacyBlur)
       : r.status === "paused"
         ? "Paused"
         : r.status === "canceled"
@@ -227,9 +231,9 @@ export const RecurringPage: React.FC = () => {
               </span>
               <span>Next Upcoming Bill</span>
             </span>
-            {series[0] && (
+            {nextUpcoming && (
               <span className="pill-badge tone-neutral tabular-nums">
-                {formatShortUtcDate(series[0].next_expected_date)}
+                {formatShortUtcDate(nextUpcoming.next_expected_date)}
               </span>
             )}
           </div>
@@ -237,14 +241,14 @@ export const RecurringPage: React.FC = () => {
             className="kpi-hero-figure"
             style={{ fontSize: 22, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}
           >
-            {series[0]?.merchant_name ?? "—"}
+            {nextUpcoming?.merchant_name ?? "—"}
           </div>
           <div className="kpi-hero-sub tabular-nums">
-            {series[0] ? (
+            {nextUpcoming ? (
               <>
-                <span>Expected {series[0].next_expected_date}</span>
+                <span>Expected {nextUpcoming.next_expected_date}</span>
                 <span>·</span>
-                <MoneyCell cents={series[0].last_amount_cents} />
+                <MoneyCell cents={nextUpcoming.last_amount_cents} />
               </>
             ) : (
               <span>No upcoming bills yet</span>
@@ -417,7 +421,13 @@ export const RecurringPage: React.FC = () => {
                     </td>
                     <td>
                       {r.status === "price_hike" ? (
-                        <span className="pill-badge tone-red">{formatPriceHikeBadge(r)}</span>
+                        <span className="pill-badge tone-red">
+                          {formatPriceHikeBadge(r, privacyBlur)}
+                        </span>
+                      ) : r.status === "paused" ? (
+                        <span className="pill-badge tone-neutral">Paused</span>
+                      ) : r.status === "canceled" ? (
+                        <span className="pill-badge tone-neutral">Canceled</span>
                       ) : (
                         <span className="pill-badge tone-green">Active</span>
                       )}

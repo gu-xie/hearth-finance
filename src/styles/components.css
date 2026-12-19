@@ -1857,13 +1857,8 @@ button.mobile-menu-btn,
 .dashboard-row + .dashboard-row { border-top: 1px solid var(--border-hairline); padding-top: 16px; }
 .portfolio {
   color: var(--text-primary);
-  background: radial-gradient(ellipse at 100% 0%, rgba(74, 222, 154, 0.1), transparent 58%), #15181e;
-  border: 1px solid rgba(255, 255, 255, 0.08);
-  --green: #6ee7b7;
-  --text-muted: #9aa3b2;
-  --segmented-active-bg: #f3f4f6;
-  --segmented-active-fg: #15181e;
-  --segmented-bg: rgba(255, 255, 255, 0.08);
+  background: var(--bg-surface);
+  border: 1px solid var(--border-hairline);
 }
 .portfolio .hero-figure {
   font-size: clamp(30px, 3vw, 46px);

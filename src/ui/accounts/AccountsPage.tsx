@@ -79,6 +79,7 @@ export const AccountsPage: React.FC = () => {
     setManualAccountModalOpen,
     connectionModalOpen,
     setConnectionModalOpen,
+    privacyBlur,
   } = useApp();
 
   const [accounts, setAccounts] = useState<Account[]>(
@@ -216,23 +217,19 @@ export const AccountsPage: React.FC = () => {
     return counts;
   }, [accounts]);
 
-  const hiddenCount = useMemo(() => accounts.filter((a) => a.is_hidden).length, [accounts]);
-  const displayedAccounts = useMemo(
-    () => (showHidden ? accounts : accounts.filter((a) => !a.is_hidden)),
-    [accounts, showHidden],
-  );
+  const hiddenAccounts = useMemo(() => accounts.filter((a) => a.is_hidden), [accounts]);
+  const hiddenCount = hiddenAccounts.length;
 
+  // Totals & main tables always reflect active (non-hidden) accounts
+  const activeAccounts = useMemo(() => accounts.filter((a) => !a.is_hidden), [accounts]);
   const assets = useMemo(
-    () => displayedAccounts.filter((a) => !LIABILITY_TYPES.has(a.account_type)),
-    [displayedAccounts],
+    () => activeAccounts.filter((a) => !LIABILITY_TYPES.has(a.account_type)),
+    [activeAccounts],
   );
   const liabilities = useMemo(
-    () => displayedAccounts.filter((a) => LIABILITY_TYPES.has(a.account_type)),
-    [displayedAccounts],
+    () => activeAccounts.filter((a) => LIABILITY_TYPES.has(a.account_type)),
+    [activeAccounts],
   );
-
-  // Totals always reflect active (non-hidden) accounts
-  const activeAccounts = useMemo(() => accounts.filter((a) => !a.is_hidden), [accounts]);
   const totalAssets = useMemo(
     () =>
       activeAccounts
@@ -285,6 +282,10 @@ export const AccountsPage: React.FC = () => {
       setCached(CACHE_KEYS.accounts, updated);
       return updated;
     });
+    if (next) {
+      // Automatically reveal the Hidden Accounts section so the user immediately sees how to unhide.
+      setShowHidden(true);
+    }
     pushToast(next ? `Hid ${acct.name} from net worth` : `Restored ${acct.name}`);
     try {
       await api.updateAccount(acct.id, { is_hidden: next });
@@ -780,7 +781,15 @@ export const AccountsPage: React.FC = () => {
           <div className="kpi-hero-figure" style={{ fontSize: 28 }}>
             <MoneyCell cents={netWorthCents} />
           </div>
-          <div className="proportion-bar" role="img" aria-label={`Assets ${assetsPct}% vs Liabilities ${liabilitiesPct}%`}>
+          <div
+            className={`proportion-bar ${privacyBlur ? "privacy-blur" : ""}`}
+            role="img"
+            aria-label={
+              privacyBlur
+                ? "Asset vs liability split hidden by Privacy Blur"
+                : `Assets ${assetsPct}% vs Liabilities ${liabilitiesPct}%`
+            }
+          >
             <div className="proportion-bar-assets" style={{ width: `${assetsPct}%` }} />
             <div className="proportion-bar-liabilities" style={{ width: `${liabilitiesPct}%` }} />
           </div>
@@ -794,7 +803,9 @@ export const AccountsPage: React.FC = () => {
               </span>
               <span>Total Assets</span>
             </span>
-            <span className="pill-badge tone-green tabular-nums">{assetsPct}%</span>
+            <span className={`pill-badge tone-green tabular-nums ${privacyBlur ? "privacy-blur" : ""}`}>
+              {privacyBlur ? "••%" : `${assetsPct}%`}
+            </span>
           </div>
           <div className="kpi-hero-figure" style={{ fontSize: 28, color: "var(--green)" }}>
             <MoneyCell cents={totalAssets} />
@@ -812,7 +823,9 @@ export const AccountsPage: React.FC = () => {
               </span>
               <span>Total Liabilities</span>
             </span>
-            <span className="pill-badge tone-neutral tabular-nums">{liabilitiesPct}%</span>
+            <span className={`pill-badge tone-neutral tabular-nums ${privacyBlur ? "privacy-blur" : ""}`}>
+              {privacyBlur ? "••%" : `${liabilitiesPct}%`}
+            </span>
           </div>
           <div className="kpi-hero-figure" style={{ fontSize: 28 }}>
             <MoneyCell cents={totalLiabilities} />
@@ -1032,6 +1045,132 @@ export const AccountsPage: React.FC = () => {
         liabilities,
         totalLiabilities,
         "Add a credit card, loan, or mortgage to track balances alongside your assets.",
+      )}
+
+      {/* Hidden Accounts Section — always discoverable whenever any account is hidden */}
+      {hiddenAccounts.length > 0 && (
+        <div
+          className="card"
+          data-testid="hidden-accounts-section"
+          style={{ padding: 0, overflow: "hidden", background: "var(--bg-well)" }}
+        >
+          <div className="card-header" style={{ padding: "14px 16px", marginBottom: 0 }}>
+            <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+              <h2 className="card-title">Hidden Accounts</h2>
+              <span className="pill-badge tone-amber tabular-nums">{hiddenAccounts.length}</span>
+              <span style={{ fontSize: 12, color: "var(--text-muted)" }}>
+                Excluded from Net Worth &amp; Cash Flow
+              </span>
+            </div>
+            <button
+              type="button"
+              className="btn btn-sm"
+              onClick={() => setShowHidden((s) => !s)}
+              aria-expanded={showHidden}
+            >
+              <Icon name={showHidden ? "eye-off" : "eye"} size={12} />
+              <span>{showHidden ? "Collapse" : `Show Hidden (${hiddenAccounts.length})`}</span>
+            </button>
+          </div>
+
+          {showHidden && (
+            <div style={{ overflowX: "auto", background: "var(--bg-surface)", borderTop: "1px solid var(--border-hairline)" }}>
+              <table className="data-table">
+                <thead>
+                  <tr>
+                    <th>Account</th>
+                    <th>Institution</th>
+                    <th>Type</th>
+                    <th className="num">Balance</th>
+                    <th className="num">Actions</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {hiddenAccounts.map((a) => {
+                    const isConfirmDelete = confirmDeleteAcctId === a.id;
+                    return (
+                      <tr key={a.id} style={{ opacity: 0.78 }}>
+                        <td>
+                          <div style={{ display: "flex", alignItems: "center", gap: 9 }}>
+                            <AccountTypeTile accountType={a.account_type} size="md" />
+                            <div style={{ minWidth: 0 }}>
+                              <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                                <span style={{ fontWeight: 550, color: "var(--text-primary)" }}>
+                                  {a.name}
+                                </span>
+                                <span className="pill-badge tone-amber" style={{ fontSize: 10 }}>
+                                  Hidden
+                                </span>
+                              </div>
+                              {a.mask && (
+                                <div className="mono" style={{ fontSize: 11, color: "var(--text-muted)" }}>
+                                  •••• {a.mask}
+                                </div>
+                              )}
+                            </div>
+                          </div>
+                        </td>
+                        <td style={{ color: "var(--text-secondary)" }}>{a.institution_name}</td>
+                        <td>
+                          <span className="badge chip-shared" style={{ textTransform: "capitalize" }}>
+                            {a.account_type}
+                          </span>
+                        </td>
+                        <td className="num" style={{ fontWeight: 600 }}>
+                          <MoneyCell cents={a.current_balance_cents} />
+                        </td>
+                        <td className="num">
+                          {isConfirmDelete ? (
+                            <div style={{ display: "inline-flex", alignItems: "center", gap: 4 }}>
+                              <button
+                                type="button"
+                                className="btn btn-sm btn-danger"
+                                onClick={() => void handleDeleteAccount(a)}
+                              >
+                                Delete
+                              </button>
+                              <button
+                                type="button"
+                                className="btn btn-sm btn-ghost"
+                                onClick={() => setConfirmDeleteAcctId(null)}
+                              >
+                                Cancel
+                              </button>
+                            </div>
+                          ) : (
+                            <div style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+                              <button
+                                type="button"
+                                className="btn btn-sm"
+                                onClick={() => void toggleHidden(a)}
+                                aria-label={`Unhide ${a.name}`}
+                              >
+                                <Icon name="eye" size={12} />
+                                <span>Unhide</span>
+                              </button>
+                              <button
+                                type="button"
+                                className="btn btn-ghost btn-icon"
+                                onClick={() => {
+                                  setEditingBalanceId(null);
+                                  setConfirmDeleteAcctId(a.id);
+                                }}
+                                title="Delete account"
+                                aria-label={`Delete ${a.name}`}
+                              >
+                                <Icon name="trash" size={13} />
+                              </button>
+                            </div>
+                          )}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
       )}
 
       {/* Add Manual Account Modal */}
