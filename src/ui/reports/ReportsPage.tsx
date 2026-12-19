@@ -223,12 +223,12 @@ export const ReportsPage: React.FC = () => {
         if (tx.is_hidden || tx.is_transfer) return false;
         const ym = tx.posted_date.slice(0, 7);
         if (!isYearMonth(ym)) return false;
-        const cat = catById.get(tx.category_id ?? tx.ai_suggested_category_id ?? "");
+        const cat = tx.category_id ? catById.get(tx.category_id) : undefined;
         if (cat?.is_transfer) return false;
         return true;
       })
       .map((tx) => {
-        const cat = catById.get(tx.category_id ?? tx.ai_suggested_category_id ?? "");
+        const cat = tx.category_id ? catById.get(tx.category_id) : undefined;
         const ym = tx.posted_date.slice(0, 7);
         const groupName = cat?.group_name ?? "Uncategorized";
         const catName = cat?.name ?? (tx.amount_cents > 0 ? "Other Income" : "Uncategorized");
@@ -664,6 +664,13 @@ export const ReportsPage: React.FC = () => {
     }
   };
 
+  const buildDateRangePrefix = (): string => {
+    if (rangePreset === "ALL") return "";
+    if (rangeStart === rangeEnd) return `month:${rangeStart} `;
+    const endDay = String(getDaysInYearMonth(rangeEnd)).padStart(2, "0");
+    return `after:${rangeStart}-01 before:${rangeEnd}-${endDay} `;
+  };
+
   const handleSankeySelect = (
     label: string,
     kind: "income" | "expense" | "savings",
@@ -686,7 +693,13 @@ export const ReportsPage: React.FC = () => {
         setHoveredLabel(null);
         return;
       }
-      navigateToTransactions(`category:${quoteQueryValue(label)}`, "all");
+      const lower = label.trim().toLowerCase();
+      const datePrefix = buildDateRangePrefix();
+      const catFilter =
+        lower === "other income" || lower === "uncategorized"
+          ? "is:uncategorized"
+          : `category:${quoteQueryValue(label)}`;
+      navigateToTransactions(`${datePrefix}-is:transfer is:inflow ${catFilter}`, "all");
       return;
     }
 
@@ -715,7 +728,13 @@ export const ReportsPage: React.FC = () => {
     if (sankeyModel.isMerchantLevel) {
       navigateToTransactions(label, "all");
     } else {
-      navigateToTransactions(`category:${quoteQueryValue(label)}`, "all");
+      const lower = label.trim().toLowerCase();
+      const datePrefix = buildDateRangePrefix();
+      const catFilter =
+        lower === "other income" || lower === "uncategorized"
+          ? "is:uncategorized"
+          : `category:${quoteQueryValue(label)}`;
+      navigateToTransactions(`${datePrefix}-is:transfer ${catFilter}`, "all");
     }
   };
 

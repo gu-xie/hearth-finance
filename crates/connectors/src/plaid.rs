@@ -466,6 +466,8 @@ pub struct PlaidPersonalFinanceCategory {
     pub primary: Option<String>,
     #[serde(default)]
     pub detailed: Option<String>,
+    #[serde(default)]
+    pub confidence_level: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -484,6 +486,8 @@ pub struct PlaidTransactionPayload {
     pub merchant_name: Option<String>,
     #[serde(default)]
     pub pending: bool,
+    #[serde(default)]
+    pub payment_channel: Option<String>,
     #[serde(default)]
     pub personal_finance_category: Option<PlaidPersonalFinanceCategory>,
 }
@@ -610,10 +614,16 @@ pub fn map_plaid_transaction(tx: &PlaidTransactionPayload) -> ConnectorTransacti
         .map(String::from)
         .unwrap_or_else(|| tx.name.trim().to_string());
 
-    let category_hint = tx
-        .personal_finance_category
-        .as_ref()
-        .and_then(|c| c.primary.clone());
+    let category_hint = tx.personal_finance_category.as_ref().and_then(|c| {
+        let primary = c.primary.as_deref().map(str::trim).filter(|s| !s.is_empty());
+        let detailed = c.detailed.as_deref().map(str::trim).filter(|s| !s.is_empty());
+        match (primary, detailed) {
+            (Some(p), Some(d)) if !d.eq_ignore_ascii_case(p) => Some(format!("{p} > {d}")),
+            (Some(p), _) => Some(p.to_string()),
+            (None, Some(d)) => Some(d.to_string()),
+            (None, None) => None,
+        }
+    });
 
     ConnectorTransaction {
         external_id: Some(tx.transaction_id.clone()),

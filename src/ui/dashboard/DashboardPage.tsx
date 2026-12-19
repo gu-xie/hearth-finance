@@ -210,8 +210,20 @@ export const DashboardPage: React.FC = () => {
 
   const handleSankeySelect = (label: string, kind: "income" | "expense" | "savings") => {
     if (kind === "savings") return;
-    const query = label.includes(" ") ? `category:"${label}"` : `category:${label}`;
-    navigateToTransactions(query, "all");
+    const targetMonth = cashFlow?.month ?? currentMonth;
+    const parts: string[] = [`month:${targetMonth}`, "-is:transfer"];
+    if (kind === "income") {
+      parts.push("is:inflow");
+    } else {
+      parts.push("is:outflow");
+    }
+    const lower = label.trim().toLowerCase();
+    if (lower === "other income" || lower === "uncategorized") {
+      parts.push("is:uncategorized");
+    } else {
+      parts.push(label.includes(" ") ? `category:"${label}"` : `category:${label}`);
+    }
+    navigateToTransactions(parts.join(" "), "all");
   };
 
   const isVaultConnecting = !demoMode && vaultConnectionPhase === "connecting" && vaultState !== "ready";

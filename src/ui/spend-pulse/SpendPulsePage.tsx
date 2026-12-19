@@ -87,8 +87,8 @@ export const SpendPulsePage: React.FC = () => {
   }, [report?.rows]);
 
   const drillIntoCategory = (categoryName: string) => {
-    const q = categoryName.includes(" ") ? `category:"${categoryName}"` : `category:${categoryName}`;
-    navigateToTransactions(q, "all");
+    const catTok = categoryName.includes(" ") ? `category:"${categoryName}"` : `category:${categoryName}`;
+    navigateToTransactions(`month:${displayMonth} -is:transfer ${catTok}`, "all");
   };
 
   const drillIntoMerchant = (merchantName: string) => {

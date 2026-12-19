@@ -316,6 +316,10 @@ pub struct Transaction {
     pub ai_privacy_scope: Option<PrivacyScope>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ai_latency_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider_category: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub payment_channel: Option<String>,
     pub user_locked_category: bool,
     pub tag_ids: Vec<String>,
     pub created_at: String,

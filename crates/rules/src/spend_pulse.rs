@@ -483,7 +483,8 @@ pub fn compute_spend_pulse_from_db(
                 t.is_pending, t.is_reviewed, t.is_hidden, t.is_transfer, t.transfer_pair_id,
                 t.parent_transaction_id, t.ai_confidence, t.ai_provider_id, t.ai_suggested_category_id,
                 t.user_locked_category, t.created_at, t.updated_at,
-                t.ai_scores_json, t.ai_privacy_scope, t.ai_latency_ms
+                t.ai_scores_json, t.ai_privacy_scope, t.ai_latency_ms,
+                t.provider_category, t.payment_channel
          FROM transactions t
          JOIN accounts a ON a.id = t.account_id
          WHERE (a.visibility = 'shared' OR a.owner_user_id = ?1)
@@ -528,6 +529,8 @@ pub fn compute_spend_pulse_from_db(
                 ai_scores,
                 ai_privacy_scope,
                 ai_latency_ms,
+                provider_category: r.get(27)?,
+                payment_channel: r.get(28)?,
                 user_locked_category: r.get::<_, i64>(21)? != 0,
                 tag_ids: Vec::new(),
                 created_at: r.get(22)?,
@@ -586,6 +589,8 @@ mod tests {
             ai_scores: None,
             ai_privacy_scope: None,
             ai_latency_ms: None,
+            provider_category: None,
+            payment_channel: None,
             user_locked_category: false,
             tag_ids: Vec::new(),
             created_at: "2026-01-01T00:00:00Z".to_string(),

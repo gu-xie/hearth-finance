@@ -189,6 +189,8 @@ pub fn row_to_transaction(row: &Row<'_>) -> rusqlite::Result<Transaction> {
         ai_scores,
         ai_privacy_scope,
         ai_latency_ms,
+        provider_category: row.get(27).ok().flatten(),
+        payment_channel: row.get(28).ok().flatten(),
         user_locked_category: row.get::<_, i64>(21)? != 0,
         tag_ids: Vec::new(),
         created_at: row.get(22)?,
@@ -302,7 +304,8 @@ pub fn load_visible_transactions(
                 t.is_transfer, t.transfer_pair_id, t.parent_transaction_id,
                 t.ai_confidence, t.ai_provider_id, t.ai_suggested_category_id,
                 t.user_locked_category, t.created_at, t.updated_at,
-                t.ai_scores_json, t.ai_privacy_scope, t.ai_latency_ms
+                t.ai_scores_json, t.ai_privacy_scope, t.ai_latency_ms,
+                t.provider_category, t.payment_channel
          FROM transactions t
          JOIN accounts a ON a.id = t.account_id
          WHERE a.visibility = 'shared' OR a.owner_user_id = ?1
@@ -328,7 +331,8 @@ pub fn load_visible_transaction_by_id(
                     t.is_transfer, t.transfer_pair_id, t.parent_transaction_id,
                     t.ai_confidence, t.ai_provider_id, t.ai_suggested_category_id,
                     t.user_locked_category, t.created_at, t.updated_at,
-                    t.ai_scores_json, t.ai_privacy_scope, t.ai_latency_ms
+                    t.ai_scores_json, t.ai_privacy_scope, t.ai_latency_ms,
+                    t.provider_category, t.payment_channel
              FROM transactions t
              JOIN accounts a ON a.id = t.account_id
              WHERE t.id = ?1 AND (a.visibility = 'shared' OR a.owner_user_id = ?2)",
@@ -403,6 +407,8 @@ pub fn seed_default_categories_if_empty(conn: &Connection) -> ApiResult<()> {
         ("cat-paycheck", "Income", "Paycheck", "briefcase", "#22c55e", 1, 0, 1, 1),
         ("cat-interest", "Income", "Interest & Dividends", "trending-up", "#10b981", 1, 0, 1, 2),
         ("cat-transfer", "Transfers", "Transfer", "repeat", "#64748b", 0, 1, 1, 5),
+        ("cat-cc-payment", "Transfers", "Credit Card Payment", "credit-card", "#64748b", 0, 1, 1, 6),
+        ("cat-investments", "Transfers", "Investments", "trending-up", "#6366f1", 0, 1, 1, 7),
         ("cat-groceries", "Food & Dining", "Groceries", "shopping-cart", "#34d399", 0, 0, 1, 10),
         ("cat-dining", "Food & Dining", "Dining", "utensils", "#fb923c", 0, 0, 1, 11),
         ("cat-coffee", "Food & Dining", "Coffee & Cafes", "coffee", "#f59e0b", 0, 0, 1, 12),
@@ -416,6 +422,25 @@ pub fn seed_default_categories_if_empty(conn: &Connection) -> ApiResult<()> {
         ("cat-entertainment", "Lifestyle", "Entertainment", "film", "#c084fc", 0, 0, 1, 70),
     ];
     for (id, grp, name, icon, color, inc, xfer, sys, order) in defaults {
+        conn.execute(
+            "INSERT OR IGNORE INTO categories (id, group_name, name, icon, color, is_income, is_transfer, is_system, sort_order)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+            rusqlite::params![id, grp, name, icon, color, inc, xfer, sys, order],
+        )?;
+    }
+    Ok(())
+}
+
+/// Ensures essential system transfer/brokerage categories (`Transfer`, `Credit Card Payment`,
+/// `Investments`) exist on existing vaults so transfer/brokerage auto-categorization always has
+/// a valid target without overwriting user-renamed categories.
+pub fn ensure_system_transfer_categories(conn: &Connection) -> ApiResult<()> {
+    let required = [
+        ("cat-transfer", "Transfers", "Transfer", "repeat", "#64748b", 0, 1, 1, 5),
+        ("cat-cc-payment", "Transfers", "Credit Card Payment", "credit-card", "#64748b", 0, 1, 1, 6),
+        ("cat-investments", "Transfers", "Investments", "trending-up", "#6366f1", 0, 1, 1, 7),
+    ];
+    for (id, grp, name, icon, color, inc, xfer, sys, order) in required {
         conn.execute(
             "INSERT OR IGNORE INTO categories (id, group_name, name, icon, color, is_income, is_transfer, is_system, sort_order)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",

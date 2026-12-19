@@ -10,6 +10,7 @@ use zeroize::{Zeroize, ZeroizeOnDrop};
 
 const INITIAL_MIGRATION_SQL: &str = include_str!("../migrations/0001_initial.sql");
 const MIGRATION_0002_SQL: &str = include_str!("../migrations/0002_ai_scores.sql");
+const MIGRATION_0003_SQL: &str = include_str!("../migrations/0003_tx_enrichment.sql");
 
 #[derive(Debug, Error)]
 pub enum DbError {
@@ -166,6 +167,15 @@ impl Database {
             let now = Utc::now().to_rfc3339();
             self.conn.execute(
                 "INSERT OR IGNORE INTO schema_migrations (version, applied_at) VALUES (2, ?1);",
+                [now],
+            )?;
+        }
+
+        if current_version < 3 {
+            self.conn.execute_batch(MIGRATION_0003_SQL)?;
+            let now = Utc::now().to_rfc3339();
+            self.conn.execute(
+                "INSERT OR IGNORE INTO schema_migrations (version, applied_at) VALUES (3, ?1);",
                 [now],
             )?;
         }
@@ -359,33 +369,48 @@ mod tests {
             .unwrap();
         }
 
-        // Reopen with Database::open_file -> automatically applies migration 0002.
-        let upgraded = Database::open_file(&db_path, &key).expect("upgrade v1 -> v2");
+        // Reopen with Database::open_file -> automatically applies migrations 0002 & 0003.
+        let upgraded = Database::open_file(&db_path, &key).expect("upgrade v1 -> v3");
         let conn = upgraded.conn();
 
         let version: i64 = conn
             .query_row("SELECT MAX(version) FROM schema_migrations", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(version, 2);
+        assert_eq!(version, 3);
 
-        // Existing transaction is preserved with NULL AI score columns.
-        let (merchant, scores, scope, latency): (
-            String,
-            Option<String>,
-            Option<String>,
-            Option<i64>,
-        ) = conn
+        // Existing transaction is preserved with NULL AI score & provider enrichment columns.
+        struct LegacyRow {
+            merchant: String,
+            scores: Option<String>,
+            scope: Option<String>,
+            latency: Option<i64>,
+            pcat: Option<String>,
+            pchan: Option<String>,
+        }
+        let legacy = conn
             .query_row(
-                "SELECT merchant_name, ai_scores_json, ai_privacy_scope, ai_latency_ms
+                "SELECT merchant_name, ai_scores_json, ai_privacy_scope, ai_latency_ms,
+                        provider_category, payment_channel
                  FROM transactions WHERE id = 'tx-legacy'",
                 [],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+                |r| {
+                    Ok(LegacyRow {
+                        merchant: r.get(0)?,
+                        scores: r.get(1)?,
+                        scope: r.get(2)?,
+                        latency: r.get(3)?,
+                        pcat: r.get(4)?,
+                        pchan: r.get(5)?,
+                    })
+                },
             )
             .unwrap();
-        assert_eq!(merchant, "Legacy Coffee");
-        assert!(scores.is_none());
-        assert!(scope.is_none());
-        assert!(latency.is_none());
+        assert_eq!(legacy.merchant, "Legacy Coffee");
+        assert!(legacy.scores.is_none());
+        assert!(legacy.scope.is_none());
+        assert!(legacy.latency.is_none());
+        assert!(legacy.pcat.is_none());
+        assert!(legacy.pchan.is_none());
 
         // New columns accept writes cleanly, and re-running migrate() is idempotent.
         conn.execute(

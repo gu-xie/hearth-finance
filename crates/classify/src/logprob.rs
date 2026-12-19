@@ -233,11 +233,27 @@ impl DecisionProvider for LogprobProvider {
             self.audit.as_ref(),
         )?;
 
+        let custom_criteria = req
+            .context
+            .get("label_criteria")
+            .and_then(|v| v.as_object());
         let options_list: String = req
             .labels
             .iter()
             .enumerate()
-            .map(|(idx, label)| format!("{}) {label}", (b'A' + idx as u8) as char))
+            .map(|(idx, label)| {
+                let letter = (b'A' + idx as u8) as char;
+                if let Some(desc) = custom_criteria
+                    .and_then(|m| m.get(label))
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    format!("{letter}) {label} — {desc}")
+                } else {
+                    format!("{letter}) {label}")
+                }
+            })
             .collect::<Vec<_>>()
             .join("\n");
 

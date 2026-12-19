@@ -1,6 +1,7 @@
 //! Hearth Money Axum HTTP/SSE Server (`hearth-server`).
 
 pub mod auth;
+pub mod categorize;
 pub mod db_helpers;
 pub mod error;
 pub mod routes;

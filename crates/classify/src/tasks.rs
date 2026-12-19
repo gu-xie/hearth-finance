@@ -3,9 +3,14 @@
 //! - `confirm_duplicate_or_transfer` (`yes_no`)
 //! - `score_anomaly` (`score`)
 
-use crate::{ClassifyError, DecisionProvider};
+use crate::{
+    build_category_criteria, select_candidate_categories, ClassifyError, DecisionProvider,
+    TransactionAccountContext,
+};
 use chrono::NaiveDate;
-use hearth_core::types::{Category, DecisionKind, DecisionRequest, DecisionResponse, Transaction};
+use hearth_core::types::{
+    AccountType, Category, DecisionKind, DecisionRequest, DecisionResponse, Transaction,
+};
 
 /// Result of running AI categorization on a single transaction.
 #[derive(Debug, Clone, PartialEq)]
@@ -45,6 +50,27 @@ pub async fn categorize_transaction(
     rule_matched: bool,
     auto_apply_threshold: f64,
 ) -> Result<CategorizationOutcome, ClassifyError> {
+    categorize_transaction_with_context(
+        provider,
+        tx,
+        None,
+        categories,
+        rule_matched,
+        auto_apply_threshold,
+    )
+    .await
+}
+
+/// Runs AI categorization with optional account metadata (`account_type`, `institution_name`),
+/// direction-aware candidate filtering, duplicate alias deduplication, and rich category criteria.
+pub async fn categorize_transaction_with_context(
+    provider: &dyn DecisionProvider,
+    tx: &Transaction,
+    account_ctx: Option<&TransactionAccountContext>,
+    categories: &[Category],
+    rule_matched: bool,
+    auto_apply_threshold: f64,
+) -> Result<CategorizationOutcome, ClassifyError> {
     if tx.user_locked_category {
         return Ok(CategorizationOutcome::SkippedUserLocked);
     }
@@ -52,25 +78,62 @@ pub async fn categorize_transaction(
         return Ok(CategorizationOutcome::SkippedRuleMatched);
     }
 
-    let candidate_cats: Vec<&Category> = categories
-        .iter()
-        .filter(|c| !c.is_transfer)
-        .collect();
+    let candidate_cats = select_candidate_categories(tx, account_ctx, categories);
     if candidate_cats.is_empty() {
         return Err(ClassifyError::InvalidRequest(
-            "no non-transfer categories available for classification".to_string(),
+            "no candidate categories available for classification".to_string(),
         ));
     }
 
     let labels: Vec<String> = candidate_cats.iter().map(|c| c.name.clone()).collect();
-    let prompt = format!(
-        "Merchant: {} | Raw: {} | Amount: {} | Date: {} | Notes: {}",
+    let label_criteria = build_category_criteria(&candidate_cats);
+
+    let acct_type = account_ctx.and_then(|a| a.account_type);
+    let direction_label = match (tx.amount_cents < 0, acct_type) {
+        (true, Some(AccountType::Credit)) => "Credit Card Purchase (Outflow)",
+        (false, Some(AccountType::Credit)) => "Credit Card Payment or Refund (Inflow)",
+        (true, _) => "Debit / Expense (Outflow)",
+        (false, _) => "Deposit / Credit (Inflow)",
+    };
+
+    let mut prompt = format!(
+        "Direction: {} | Merchant: {} | Raw: {} | Amount: {} | Date: {}",
+        direction_label,
         tx.merchant_name,
         tx.raw_name,
         format_cents(tx.amount_cents),
         tx.posted_date,
-        tx.notes
     );
+    if let Some(ctx) = account_ctx {
+        let mut parts = Vec::new();
+        if let Some(t) = ctx.account_type {
+            parts.push(t.as_str().to_string());
+        }
+        if let Some(inst) = ctx
+            .institution_name
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            parts.push(inst.to_string());
+        }
+        if !parts.is_empty() {
+            prompt.push_str(&format!(" | Account: {}", parts.join(" / ")));
+        }
+    }
+    if let Some(ref pcat) = tx.provider_category {
+        if !pcat.trim().is_empty() {
+            prompt.push_str(&format!(" | BankCategory: {}", pcat.trim()));
+        }
+    }
+    if let Some(ref chan) = tx.payment_channel {
+        if !chan.trim().is_empty() {
+            prompt.push_str(&format!(" | Channel: {}", chan.trim()));
+        }
+    }
+    if !tx.notes.trim().is_empty() {
+        prompt.push_str(&format!(" | Notes: {}", tx.notes.trim()));
+    }
 
     let req = DecisionRequest {
         task: "categorize_transaction".to_string(),
@@ -79,9 +142,11 @@ pub async fn categorize_transaction(
         labels,
         context: serde_json::json!({
             "account_id": tx.account_id,
+            "account_type": acct_type.map(|t| t.as_str()),
             "amount_cents": tx.amount_cents,
             "currency": tx.currency,
             "is_pending": tx.is_pending,
+            "label_criteria": label_criteria,
         }),
     };
 
@@ -271,6 +336,8 @@ mod tests {
             ai_scores: None,
             ai_privacy_scope: None,
             ai_latency_ms: None,
+            provider_category: None,
+            payment_channel: None,
             user_locked_category: locked,
             tag_ids: Vec::new(),
             created_at: "2026-12-12T00:00:00Z".to_string(),

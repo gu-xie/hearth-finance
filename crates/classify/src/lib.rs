@@ -11,6 +11,7 @@
 
 pub mod discovery;
 pub mod gemini;
+pub mod heuristics;
 pub mod jev;
 pub mod logprob;
 pub mod mock;
@@ -42,8 +43,13 @@ pub use mock::MockDecisionProvider;
 pub use router::{
     build_decision_router, CompareMetrics, CompareRouter, FallbackRouter, OffProvider,
 };
+pub use heuristics::{
+    build_category_criteria, classify_deterministic, select_candidate_categories,
+    DeterministicMatch, TransactionAccountContext,
+};
 pub use tasks::{
-    categorize_transaction, confirm_duplicate_or_transfer, score_anomaly, CategorizationOutcome,
+    categorize_transaction, categorize_transaction_with_context, confirm_duplicate_or_transfer,
+    score_anomaly, CategorizationOutcome,
 };
 
 #[derive(Debug, Error)]

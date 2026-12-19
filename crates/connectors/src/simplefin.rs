@@ -478,7 +478,7 @@ pub fn map_simplefin_batch(payload: SimpleFinResponse) -> Result<ConnectorSyncBa
         } else {
             acct.name.trim().to_string()
         };
-        let account_type = infer_account_type(&account_name, balance_cents);
+        let account_type = infer_account_type(&account_name, &institution_name, balance_cents);
         let currency = if acct.currency.trim().is_empty() {
             "USD".to_string()
         } else {
@@ -564,30 +564,74 @@ fn unix_to_iso_date(ts: i64) -> String {
         .to_string()
 }
 
-fn infer_account_type(name: &str, balance_cents: i64) -> AccountType {
+pub fn infer_account_type(name: &str, institution: &str, balance_cents: i64) -> AccountType {
     let lower = name.to_ascii_lowercase();
-    if lower.contains("checking") || lower.contains("chk") {
-        AccountType::Checking
-    } else if lower.contains("saving") || lower.contains("hysa") || lower.contains("money market") {
-        AccountType::Savings
-    } else if lower.contains("mortgage") {
-        AccountType::Mortgage
-    } else if lower.contains("loan") || lower.contains("auto") || lower.contains("student") {
-        AccountType::Loan
-    } else if lower.contains("credit")
+    let inst = institution.to_ascii_lowercase();
+
+    if lower.contains("credit")
         || lower.contains("card")
         || lower.contains("sapphire")
         || lower.contains("amex")
         || lower.contains("visa")
         || lower.contains("mastercard")
+        || lower.contains("freedom")
+        || lower.contains("venture")
+        || lower.contains("quicksilver")
+        || lower.contains("savor")
+        || lower.contains("autograph")
     {
         AccountType::Credit
+    } else if lower.contains("checking")
+        || lower.contains("chk")
+        || lower.contains("spending")
+        || lower.contains("cash management")
+        || lower.contains("everyday cash")
+    {
+        AccountType::Checking
+    } else if lower.contains("saving")
+        || lower.contains("hysa")
+        || lower.contains("money market")
+        || lower.contains("cash reserve")
+    {
+        AccountType::Savings
+    } else if lower.contains("mortgage") {
+        AccountType::Mortgage
+    } else if lower.contains("loan") || lower.contains("auto") || lower.contains("student") {
+        AccountType::Loan
     } else if lower.contains("401k")
+        || lower.contains("403b")
         || lower.contains("ira")
+        || lower.contains("roth")
+        || lower.contains("529")
         || lower.contains("brokerage")
         || lower.contains("invest")
+        || lower.contains("individual")
+        || lower.contains("margin")
+        || lower.contains("options")
+        || lower.contains("crypto")
         || lower.contains("vanguard")
         || lower.contains("fidelity")
+        || lower.contains("robinhood")
+        || lower.contains("schwab")
+        || lower.contains("betterment")
+        || lower.contains("wealthfront")
+        || lower.contains("etrade")
+        || lower.contains("e*trade")
+        || lower.contains("webull")
+        || lower.contains("merrill")
+        || inst.contains("robinhood")
+        || inst.contains("schwab")
+        || inst.contains("vanguard")
+        || inst.contains("fidelity")
+        || inst.contains("betterment")
+        || inst.contains("wealthfront")
+        || inst.contains("etrade")
+        || inst.contains("e*trade")
+        || inst.contains("webull")
+        || inst.contains("interactive brokers")
+        || inst.contains("ibkr")
+        || inst.contains("merrill")
+        || inst.contains("coinbase")
     {
         AccountType::Investment
     } else if balance_cents < 0 {
@@ -667,6 +711,30 @@ mod tests {
         assert_eq!(batch.transactions[1].external_id.as_deref(), Some("TRN-101"));
         assert_eq!(batch.transactions[1].amount_cents, -8400);
         assert!(batch.transactions[1].is_pending);
+    }
+
+    #[test]
+    fn infers_brokerage_credit_and_checking_accounts_accurately() {
+        assert_eq!(
+            infer_account_type("Individual", "Robinhood", 250_000),
+            AccountType::Investment
+        );
+        assert_eq!(
+            infer_account_type("Robinhood Gold Card", "Robinhood", -45_000),
+            AccountType::Credit
+        );
+        assert_eq!(
+            infer_account_type("Checking", "Betterment", 120_000),
+            AccountType::Checking
+        );
+        assert_eq!(
+            infer_account_type("Brokerage (...1234)", "Charles Schwab US", 900_000),
+            AccountType::Investment
+        );
+        assert_eq!(
+            infer_account_type("360 Performance Savings", "Capital One", 500_000),
+            AccountType::Savings
+        );
     }
 
     #[test]

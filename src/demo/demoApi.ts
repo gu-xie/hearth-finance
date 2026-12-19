@@ -7,6 +7,7 @@ import type {
   AuthStatus,
   BaselineWindow,
   CashFlowReport,
+  CategorizeSummary,
   Category,
   CheckAiProviderInput,
   Connection,
@@ -1408,17 +1409,41 @@ function parseSearchQuery(txs: Transaction[], query: string): Transaction[] {
       } else if (lower === "is:pending") {
         if (!tx.is_pending) return false;
       } else if (lower === "is:transfer") {
-        if (!tx.is_transfer) return false;
+        const cat = tx.category_id ? catById.get(tx.category_id) : null;
+        if (!tx.is_transfer && !cat?.is_transfer) return false;
+      } else if (lower === "-is:transfer" || lower === "is:not-transfer" || lower === "is:non-transfer") {
+        const cat = tx.category_id ? catById.get(tx.category_id) : null;
+        if (tx.is_transfer || cat?.is_transfer) return false;
+      } else if (lower === "is:uncategorized") {
+        if (tx.category_id !== null) return false;
+      } else if (lower === "is:categorized") {
+        if (tx.category_id === null) return false;
+      } else if (lower === "is:inflow" || lower === "is:income") {
+        if (tx.amount_cents <= 0) return false;
+      } else if (lower === "is:outflow" || lower === "is:expense") {
+        if (tx.amount_cents >= 0) return false;
+      } else if (lower.startsWith("month:")) {
+        const ym = lower.slice("month:".length).trim();
+        if (ym && !tx.posted_date.startsWith(`${ym}-`)) return false;
+      } else if (lower.startsWith("after:")) {
+        const dt = lower.slice("after:".length).trim();
+        if (dt && tx.posted_date < dt) return false;
+      } else if (lower.startsWith("before:")) {
+        const dt = lower.slice("before:".length).trim();
+        if (dt && tx.posted_date > dt) return false;
       } else if (lower.startsWith("category:")) {
-        const needle = lower.slice("category:".length);
-        const catId = tx.category_id ?? tx.ai_suggested_category_id;
-        const cat = catId ? catById.get(catId) : null;
-        if (
-          !cat ||
-          (!cat.name.toLowerCase().includes(needle) &&
-            !cat.group_name.toLowerCase().includes(needle))
-        ) {
-          return false;
+        const needle = lower.slice("category:".length).trim();
+        if (needle === "uncategorized" || needle === "other income") {
+          if (tx.category_id !== null) return false;
+        } else {
+          const cat = tx.category_id ? catById.get(tx.category_id) : null;
+          if (
+            !cat ||
+            (!cat.name.toLowerCase().includes(needle) &&
+              !cat.group_name.toLowerCase().includes(needle))
+          ) {
+            return false;
+          }
         }
       } else if (lower.startsWith("account:")) {
         const needle = lower.slice("account:".length);
@@ -1833,6 +1858,36 @@ export const demoApi = {
       },
     });
     return snapshots.length;
+  },
+
+  async categorizeTransactions(opts?: {
+    recategorize_suggested?: boolean;
+    detect_transfers?: boolean;
+  }): Promise<CategorizeSummary> {
+    let examined = 0;
+    let applied = 0;
+    for (const tx of state.transactions) {
+      if (tx.is_hidden || tx.user_locked_category || tx.category_id) continue;
+      if (!opts?.recategorize_suggested && tx.ai_suggested_category_id) continue;
+      examined += 1;
+      if (tx.ai_suggested_category_id) {
+        tx.category_id = tx.ai_suggested_category_id;
+        tx.ai_suggested_category_id = null;
+        applied += 1;
+      }
+    }
+    return {
+      total_examined: examined,
+      transfer_pairs_linked: 0,
+      rule_matched: 0,
+      history_matched: 0,
+      deterministic_categorized: 0,
+      ai_auto_applied: applied,
+      ai_suggested: 0,
+      ai_deduplicated: 0,
+      queued_background: 0,
+      failed: 0,
+    };
   },
 
   async undo(): Promise<{ undone: boolean; description?: string }> {
@@ -2328,7 +2383,8 @@ export const demoApi = {
     let expensesCents = 0;
 
     for (const tx of txs) {
-      const cat = catById.get(tx.category_id ?? tx.ai_suggested_category_id ?? "");
+      const cat = tx.category_id ? catById.get(tx.category_id) : undefined;
+      if (cat?.is_transfer) continue;
       if (tx.amount_cents > 0) {
         incomeCents += tx.amount_cents;
         const label = cat?.name ?? "Other Income";

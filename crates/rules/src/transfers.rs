@@ -239,6 +239,8 @@ mod tests {
             ai_scores: None,
             ai_privacy_scope: None,
             ai_latency_ms: None,
+            provider_category: None,
+            payment_channel: None,
             user_locked_category: false,
             tag_ids: Vec::new(),
             created_at: "2026-01-01T00:00:00Z".to_string(),

@@ -150,10 +150,25 @@ export interface Transaction {
   ai_scores?: Record<string, number>;
   ai_privacy_scope?: PrivacyScope;
   ai_latency_ms?: number;
+  provider_category?: string | null;
+  payment_channel?: string | null;
   user_locked_category: boolean;
   tag_ids: string[];
   created_at: string;
   updated_at: string;
+}
+
+export interface CategorizeSummary {
+  total_examined: number;
+  transfer_pairs_linked: number;
+  rule_matched: number;
+  history_matched: number;
+  deterministic_categorized: number;
+  ai_auto_applied: number;
+  ai_suggested: number;
+  ai_deduplicated: number;
+  queued_background: number;
+  failed: number;
 }
 
 export interface TransactionSplitInput {

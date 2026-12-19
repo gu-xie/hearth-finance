@@ -309,6 +309,6 @@ describe("Issue #24 UX Polish: Command Palette, Onboarding, Charts, Accounts & M
 
     await screen.findByText("Triage Inbox & Ledger");
     const searchInput = screen.getByPlaceholderText(/Search or filter/i) as HTMLInputElement;
-    expect(searchInput.value).toBe("category:Housing");
+    expect(searchInput.value).toMatch(/^month:\d{4}-\d{2} -is:transfer is:outflow category:Housing$/);
   });
 });
