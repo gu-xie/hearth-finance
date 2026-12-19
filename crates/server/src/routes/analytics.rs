@@ -129,7 +129,6 @@ async fn get_cash_flow(
         let cat = tx
             .category_id
             .as_deref()
-            .or(tx.ai_suggested_category_id.as_deref())
             .and_then(|cid| cat_map.get(cid));
 
         if let Some(c) = cat {

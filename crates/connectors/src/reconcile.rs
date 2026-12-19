@@ -500,13 +500,14 @@ pub fn apply_reconciliation_to_db(
                         amount_cents, currency, raw_name, merchant_name, category_id, notes,
                         is_pending, is_reviewed, is_hidden, is_transfer, transfer_pair_id,
                         parent_transaction_id, ai_confidence, ai_provider_id,
-                        ai_suggested_category_id, user_locked_category, created_at, updated_at
+                        ai_suggested_category_id, provider_category, user_locked_category,
+                        created_at, updated_at
                      ) VALUES (
                         ?1, ?2, ?3, ?4, ?5, ?6,
                         ?7, ?8, ?9, ?10, NULL, ?11,
                         ?12, 0, 0, 0, NULL,
                         NULL, NULL, NULL,
-                        NULL, 0, ?13, ?13
+                        NULL, ?13, 0, ?14, ?14
                      )",
                     rusqlite::params![
                         id,
@@ -521,6 +522,7 @@ pub fn apply_reconciliation_to_db(
                         merchant,
                         notes,
                         i32::from(decision.incoming.is_pending),
+                        decision.incoming.category_hint,
                         now,
                     ],
                 )?;
@@ -539,8 +541,9 @@ pub fn apply_reconciliation_to_db(
                          raw_name = ?4,
                          is_pending = ?5,
                          fingerprint = ?6,
-                         updated_at = ?7
-                     WHERE id = ?8",
+                         provider_category = COALESCE(?7, provider_category),
+                         updated_at = ?8
+                     WHERE id = ?9",
                     rusqlite::params![
                         decision.incoming.posted_date,
                         decision.incoming.authorized_date,
@@ -548,6 +551,7 @@ pub fn apply_reconciliation_to_db(
                         decision.incoming.raw_name,
                         i32::from(decision.incoming.is_pending),
                         fingerprint,
+                        decision.incoming.category_hint,
                         now,
                         existing_id,
                     ],
@@ -569,8 +573,9 @@ pub fn apply_reconciliation_to_db(
                          raw_name = ?5,
                          is_pending = 0,
                          fingerprint = ?6,
-                         updated_at = ?7
-                     WHERE id = ?8",
+                         provider_category = COALESCE(?7, provider_category),
+                         updated_at = ?8
+                     WHERE id = ?9",
                     rusqlite::params![
                         decision.incoming.external_id,
                         decision.incoming.posted_date,
@@ -578,6 +583,7 @@ pub fn apply_reconciliation_to_db(
                         decision.incoming.amount_cents,
                         decision.incoming.raw_name,
                         fingerprint,
+                        decision.incoming.category_hint,
                         now,
                         existing_id,
                     ],
@@ -613,7 +619,8 @@ pub fn load_account_transactions(
                 is_pending, is_reviewed, is_hidden, is_transfer, transfer_pair_id,
                 parent_transaction_id, ai_confidence, ai_provider_id,
                 ai_suggested_category_id, user_locked_category, created_at, updated_at,
-                ai_scores_json, ai_privacy_scope, ai_latency_ms
+                ai_scores_json, ai_privacy_scope, ai_latency_ms,
+                provider_category, payment_channel
          FROM transactions
          WHERE account_id = ?1 AND parent_transaction_id IS NULL
          ORDER BY posted_date DESC, created_at DESC",
@@ -656,6 +663,8 @@ pub fn load_account_transactions(
                 ai_scores,
                 ai_privacy_scope,
                 ai_latency_ms,
+                provider_category: r.get(27)?,
+                payment_channel: r.get(28)?,
                 user_locked_category: r.get::<_, i32>(21)? != 0,
                 tag_ids: Vec::new(),
                 created_at: r.get(22)?,

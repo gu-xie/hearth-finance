@@ -3,16 +3,14 @@
 //! deterministic `rules` -> `DecisionProvider` categorization).
 
 use crate::auth::AuthUser;
-use crate::db_helpers::{
-    load_all_categories, load_all_rules, row_to_connection, row_to_transaction,
-};
+use crate::categorize::{run_categorization_pipeline, CategorizeOptions};
+use crate::db_helpers::row_to_connection;
 use crate::error::{ApiError, ApiResult};
 use crate::state::AppState;
 use axum::extract::{Path, State};
 use axum::routing::{delete, get, post};
 use axum::{Json, Router};
 use chrono::{DateTime, Duration, Utc};
-use hearth_classify::{categorize_transaction, CategorizationOutcome};
 use hearth_connectors::plaid::{
     PlaidConfig, PlaidConnector, PlaidEnvironment, PlaidLinkTokenOptions,
 };
@@ -25,10 +23,9 @@ use hearth_core::types::{
     AccountVisibility, Connection as HearthConnection, ConnectionStatus, ConnectorKind, UserRole,
 };
 use hearth_core::vault::SecretStore;
-use hearth_rules::apply_rules;
 use rusqlite::OptionalExtension;
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::HashMap;
 use std::sync::Arc;
 use url::Url;
 use uuid::Uuid;
@@ -477,20 +474,6 @@ pub struct SyncResult {
     pub warnings: Vec<String>,
 }
 
-fn serialize_top_ai_scores(scores: &BTreeMap<String, f64>) -> Option<String> {
-    if scores.is_empty() {
-        return None;
-    }
-    let mut pairs: Vec<(&String, &f64)> = scores.iter().collect();
-    pairs.sort_by(|a, b| b.1.total_cmp(a.1));
-    let top: BTreeMap<String, f64> = pairs
-        .into_iter()
-        .take(3)
-        .map(|(k, &v)| (k.clone(), (v * 1000.0).round() / 1000.0))
-        .collect();
-    serde_json::to_string(&top).ok()
-}
-
 async fn run_connection_sync(
     state: &AppState,
     record: &HearthConnection,
@@ -578,12 +561,14 @@ async fn run_connection_sync(
                 conn.execute(
                     "UPDATE accounts
                      SET name = ?1, mask = ?2, institution_name = ?3,
-                         current_balance_cents = ?4, available_balance_cents = ?5, updated_at = ?6
-                     WHERE id = ?7",
+                         account_type = CASE WHEN is_manual = 0 THEN ?4 ELSE account_type END,
+                         current_balance_cents = ?5, available_balance_cents = ?6, updated_at = ?7
+                     WHERE id = ?8",
                     rusqlite::params![
                         acct.name,
                         acct.mask,
                         acct.institution_name,
+                        acct.account_type.as_str(),
                         acct.current_balance_cents,
                         acct.available_balance_cents,
                         now_str,
@@ -660,6 +645,12 @@ async fn run_connection_sync(
             result.promoted_pending += summary.promoted_pending;
         }
 
+        for local_id in ext_to_local_acct.values() {
+            if !newly_synced_account_ids.contains(local_id) {
+                newly_synced_account_ids.push(local_id.clone());
+            }
+        }
+
         let warning_summary = if batch.warnings.is_empty() {
             None
         } else {
@@ -674,138 +665,23 @@ async fn run_connection_sync(
         )?;
     }
 
-    // Post-sync pipeline: deterministic rules first, then DecisionProvider for uncategorized txs.
-    if result.added > 0 {
-        let (rules, categories, uncategorized_txs, threshold) = {
-            let db = state.lock_db()?;
-            let conn = db.conn();
-            let rules = load_all_rules(conn)?;
-            let categories = load_all_categories(conn)?;
-            let mut stmt = conn.prepare(
-                "SELECT id, account_id, external_id, fingerprint, posted_date,
-                        authorized_date, amount_cents, currency, raw_name, merchant_name,
-                        category_id, notes, is_pending, is_reviewed, is_hidden,
-                        is_transfer, transfer_pair_id, parent_transaction_id,
-                        ai_confidence, ai_provider_id, ai_suggested_category_id,
-                        user_locked_category, created_at, updated_at,
-                        ai_scores_json, ai_privacy_scope, ai_latency_ms
-                 FROM transactions
-                 WHERE category_id IS NULL AND user_locked_category = 0 AND is_hidden = 0
-                 ORDER BY created_at DESC LIMIT 100",
-            )?;
-            let txs = stmt
-                .query_map([], row_to_transaction)?
-                .collect::<Result<Vec<_>, _>>()?;
-            let threshold = state
-                .config
-                .read()
-                .map(|c| c.ai.decision.auto_apply_threshold)
-                .unwrap_or(0.85);
-            (rules, categories, txs, threshold)
-        };
-
-        let decision_provider = state
-            .decision_provider
-            .read()
-            .map_err(|_| ApiError::internal("decision provider lock poisoned"))?
-            .clone();
-
-        for tx in uncategorized_txs {
-            if !newly_synced_account_ids.contains(&tx.account_id) {
-                continue;
-            }
-            let app = apply_rules(&rules, &tx)?;
-            let rule_matched = !app.matched_rule_ids.is_empty();
-            if rule_matched {
-                let db = state.lock_db()?;
-                let now_u = Utc::now().to_rfc3339();
-                db.conn().execute(
-                    "UPDATE transactions
-                     SET category_id = ?1, merchant_name = ?2, is_hidden = ?3, is_reviewed = ?4, updated_at = ?5
-                     WHERE id = ?6",
-                    rusqlite::params![
-                        app.transaction.category_id,
-                        app.transaction.merchant_name,
-                        i32::from(app.transaction.is_hidden),
-                        i32::from(app.transaction.is_reviewed),
-                        now_u,
-                        tx.id,
-                    ],
-                )?;
-                continue;
-            }
-
-            if let Ok(outcome) = categorize_transaction(
-                decision_provider.as_ref(),
-                &tx,
-                &categories,
-                false,
-                threshold,
-            )
-            .await
-            {
-                let db = state.lock_db()?;
-                let now_u = Utc::now().to_rfc3339();
-                match outcome {
-                    CategorizationOutcome::AutoApplied {
-                        category_id,
-                        confidence,
-                        provider_id,
-                        response,
-                    } => {
-                        let scores_json = serialize_top_ai_scores(&response.scores);
-                        let scope_str = response.privacy_scope.as_str();
-                        let latency_ms = i64::try_from(response.latency_ms).unwrap_or(0);
-                        db.conn().execute(
-                            "UPDATE transactions
-                             SET category_id = ?1, ai_confidence = ?2, ai_provider_id = ?3,
-                                 ai_scores_json = ?4, ai_privacy_scope = ?5, ai_latency_ms = ?6,
-                                 updated_at = ?7
-                             WHERE id = ?8 AND user_locked_category = 0",
-                            rusqlite::params![
-                                category_id,
-                                confidence,
-                                provider_id,
-                                scores_json,
-                                scope_str,
-                                latency_ms,
-                                now_u,
-                                tx.id
-                            ],
-                        )?;
-                    }
-                    CategorizationOutcome::NeedsTriage {
-                        suggested_category_id,
-                        confidence,
-                        provider_id,
-                        response,
-                    } => {
-                        let scores_json = serialize_top_ai_scores(&response.scores);
-                        let scope_str = response.privacy_scope.as_str();
-                        let latency_ms = i64::try_from(response.latency_ms).unwrap_or(0);
-                        db.conn().execute(
-                            "UPDATE transactions
-                             SET ai_suggested_category_id = ?1, ai_confidence = ?2, ai_provider_id = ?3,
-                                 ai_scores_json = ?4, ai_privacy_scope = ?5, ai_latency_ms = ?6,
-                                 updated_at = ?7
-                             WHERE id = ?8 AND user_locked_category = 0",
-                            rusqlite::params![
-                                suggested_category_id,
-                                confidence,
-                                provider_id,
-                                scores_json,
-                                scope_str,
-                                latency_ms,
-                                now_u,
-                                tx.id
-                            ],
-                        )?;
-                    }
-                    CategorizationOutcome::SkippedUserLocked
-                    | CategorizationOutcome::SkippedRuleMatched => {}
-                }
-            }
-        }
+    // Post-sync pipeline: transfer pairing -> rules -> history -> deterministic -> bounded concurrent AI.
+    if result.added > 0 || result.promoted_pending > 0 {
+        let _ = run_categorization_pipeline(
+            state,
+            CategorizeOptions {
+                account_ids: if newly_synced_account_ids.is_empty() {
+                    None
+                } else {
+                    Some(newly_synced_account_ids)
+                },
+                user_id: None,
+                recategorize_suggested: false,
+                detect_transfers: true,
+                max_inline_ai_groups: Some(40),
+            },
+        )
+        .await;
     }
 
     state.emit_event(

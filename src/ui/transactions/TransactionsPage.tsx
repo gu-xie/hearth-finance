@@ -105,6 +105,7 @@ export const TransactionsPage: React.FC = () => {
   const [expandedId, setExpandedId] = useState<string | null>(null);
   const [similarPrompt, setSimilarPrompt] = useState<SimilarPrompt | null>(null);
   const [applyingSimilar, setApplyingSimilar] = useState(false);
+  const [categorizing, setCategorizing] = useState(false);
 
   // Inline drawer pickers / modals
   const [tagPickerOpen, setTagPickerOpen] = useState(false);
@@ -683,6 +684,38 @@ export const TransactionsPage: React.FC = () => {
     }
   };
 
+  const handleAutoCategorize = async () => {
+    if (categorizing) return;
+    setCategorizing(true);
+    try {
+      const res = await api.categorizeTransactions({
+        recategorize_suggested: true,
+        detect_transfers: true,
+      });
+      invalidateCache(["transactions:", "accounts", "categories", ...ANALYTICS_CACHE_PREFIXES]);
+      triggerRefresh();
+      const autoApplied =
+        res.transfer_pairs_linked * 2 +
+        res.rule_matched +
+        res.history_matched +
+        res.deterministic_categorized +
+        res.ai_auto_applied;
+      if (autoApplied > 0 || res.ai_suggested > 0) {
+        const parts: string[] = [];
+        if (autoApplied > 0) parts.push(`${autoApplied} categorized`);
+        if (res.ai_suggested > 0) parts.push(`${res.ai_suggested} suggested`);
+        if (res.transfer_pairs_linked > 0) parts.push(`${res.transfer_pairs_linked} transfer pairs linked`);
+        pushToast(`Auto-categorize finished: ${parts.join(" · ")}`);
+      } else {
+        pushToast("Auto-categorize finished — no additional matches found");
+      }
+    } catch (err) {
+      pushToast(err instanceof Error ? err.message : "Auto-categorize failed");
+    } finally {
+      setCategorizing(false);
+    }
+  };
+
   const handleApplySimilar = async (saveRule: boolean) => {
     if (!similarPrompt || applyingSimilar) return;
     setApplyingSimilar(true);
@@ -1072,15 +1105,29 @@ export const TransactionsPage: React.FC = () => {
                 )}
                 {" · "}Rules with “Mark reviewed” skip this inbox.
               </span>
-              {autoCategorizedIds.length > 0 && (
-                <button
-                  type="button"
-                  className="btn btn-sm"
-                  onClick={() => void handleApproveCategorized()}
-                >
-                  <Icon name="check" size={12} /> Approve {autoCategorizedIds.length} categorized
-                </button>
-              )}
+              <div style={{ display: "flex", alignItems: "center", gap: 6, flexShrink: 0 }}>
+                {needsCategoryCount > 0 && (
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    data-testid="auto-categorize-btn"
+                    disabled={categorizing}
+                    onClick={() => void handleAutoCategorize()}
+                  >
+                    <Icon name="sparkles" size={12} />{" "}
+                    {categorizing ? "Categorizing..." : `Auto-categorize (${needsCategoryCount})`}
+                  </button>
+                )}
+                {autoCategorizedIds.length > 0 && (
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    onClick={() => void handleApproveCategorized()}
+                  >
+                    <Icon name="check" size={12} /> Approve {autoCategorizedIds.length} categorized
+                  </button>
+                )}
+              </div>
             </div>
           )}
         </div>

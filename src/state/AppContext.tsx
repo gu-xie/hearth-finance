@@ -702,6 +702,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode; initialRoute?: R
     const refreshEvents = new Set([
       "sync_completed",
       "sync_error",
+      "categorization_completed",
       "transaction_updated",
       "import_completed",
       "demo_reset",

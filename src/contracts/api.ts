@@ -12,6 +12,7 @@ import type {
   AuthStatus,
   BaselineWindow,
   CashFlowReport,
+  CategorizeSummary,
   Category,
   CheckAiProviderInput,
   CloudVaultInfo,
@@ -347,6 +348,19 @@ export const api = {
     withFallback(
       () => fetchJson<number>("/transactions/bulk", { method: "POST", body: JSON.stringify({ ids, ...patch }) }),
       () => demoApi.bulkUpdateTransactions(ids, patch),
+    ),
+
+  categorizeTransactions: (opts?: {
+    recategorize_suggested?: boolean;
+    detect_transfers?: boolean;
+  }): Promise<CategorizeSummary> =>
+    withFallback(
+      () =>
+        fetchJson<CategorizeSummary>("/transactions/categorize", {
+          method: "POST",
+          body: JSON.stringify(opts ?? { recategorize_suggested: true, detect_transfers: true }),
+        }),
+      () => demoApi.categorizeTransactions(opts),
     ),
 
   undo: (): Promise<{ undone: boolean; description?: string }> =>

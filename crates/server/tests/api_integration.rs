@@ -1932,3 +1932,214 @@ async fn bulk_merchant_rename_and_undo_reverts_cleanly() {
     assert!(rows_after.iter().all(|r| r["merchant_name"] == "SQ *CORNER CAFE"));
     assert!(rows_after.iter().all(|r| r["category_id"].is_null()));
 }
+
+#[tokio::test]
+async fn categorize_pipeline_and_cash_flow_ledger_filter_parity() {
+    let state = AppState::new_in_memory_fresh().expect("fresh state");
+    let app = build_router(state.clone());
+
+    let (status, headers, _) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/auth/setup",
+        None,
+        Some(json!({
+            "email": "cat@hearth.local",
+            "display_name": "Cat",
+            "password": "cat-password-123"
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let cookie = extract_session_cookie(&headers);
+
+    // Create checking, credit, and brokerage accounts.
+    let (_, _, checking) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/accounts",
+        Some(&cookie),
+        Some(json!({
+            "name": "Main Checking",
+            "institution_name": "Chase Bank",
+            "account_type": "checking",
+            "current_balance_cents": 500_000
+        })),
+    )
+    .await;
+    let checking_id = checking["id"].as_str().unwrap().to_string();
+
+    let (_, _, credit) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/accounts",
+        Some(&cookie),
+        Some(json!({
+            "name": "Sapphire Card",
+            "institution_name": "Chase Bank",
+            "account_type": "credit",
+            "current_balance_cents": -120_000
+        })),
+    )
+    .await;
+    let credit_id = credit["id"].as_str().unwrap().to_string();
+
+    let (_, _, brokerage) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/accounts",
+        Some(&cookie),
+        Some(json!({
+            "name": "Individual",
+            "institution_name": "Robinhood",
+            "account_type": "investment",
+            "current_balance_cents": 2_000_000
+        })),
+    )
+    .await;
+    let brokerage_id = brokerage["id"].as_str().unwrap().to_string();
+
+    // Seed diverse transactions:
+    // 1) Paired CC payment across checking <-> credit
+    // 2) Single-sided CC autopay
+    // 3) Options buy & sell trades (must be Investments + is_transfer, excluded from Cash Flow)
+    // 4) Confirmed December interest (+$1.50) and November interest (+$2.00)
+    // 5) Uncategorized inflow (+$50.00) with a low-confidence ai_suggested_category_id = cat-interest
+    //    (must NOT inflate Interest & Dividends in Cash Flow!)
+    // 6) Uncategorized outflow (-$25.00)
+    struct TxFixture<'a> {
+        acct_id: &'a str,
+        date: &'a str,
+        amt: i64,
+        merch: &'a str,
+        raw: &'a str,
+    }
+    let fixtures = [
+        TxFixture { acct_id: &checking_id, date: "2026-12-10", amt: -100_000, merch: "Chase Credit Card", raw: "Payment to Chase card ending in 4493" },
+        TxFixture { acct_id: &credit_id, date: "2026-12-11", amt: 100_000, merch: "Automatic Payment", raw: "AUTOMATIC PAYMENT - THANK YOU" },
+        TxFixture { acct_id: &credit_id, date: "2026-12-12", amt: 45_000, merch: "Capital One Credit Card", raw: "CAPITAL ONE AUTOPAY PYMT" },
+        TxFixture { acct_id: &brokerage_id, date: "2026-12-12", amt: -500_000, merch: "Buy Spy Call With Strike of for Each", raw: "buy 5.000 SPY call with strike of $600" },
+        TxFixture { acct_id: &brokerage_id, date: "2026-12-12", amt: 520_000, merch: "Sell Spy Call With Strike of for Each", raw: "sell 5.000 SPY call with strike of $600" },
+        TxFixture { acct_id: &checking_id, date: "2026-12-05", amt: 150, merch: "Monthly Interest Paid", raw: "Monthly Interest Paid" },
+        TxFixture { acct_id: &checking_id, date: "2026-11-30", amt: 200, merch: "Monthly Interest Paid", raw: "Monthly Interest Paid" },
+        TxFixture { acct_id: &checking_id, date: "2026-12-14", amt: 5_000, merch: "Mystery Refund", raw: "MYSTERY CREDIT 999" },
+        TxFixture { acct_id: &credit_id, date: "2026-12-14", amt: -2_500, merch: "Mystery Corner Shop", raw: "MYSTERY CORNER 123" },
+    ];
+
+    for f in fixtures {
+        let (st, _, _) = send_json(
+            &app,
+            Method::POST,
+            "/api/v1/transactions",
+            Some(&cookie),
+            Some(json!({
+                "account_id": f.acct_id,
+                "posted_date": f.date,
+                "amount_cents": f.amt,
+                "merchant_name": f.merch,
+                "raw_name": f.raw,
+                "category_id": null
+            })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+    }
+
+    // Attach an unconfirmed ai_suggested_category_id = 'cat-interest' to Mystery Refund to verify
+    // Cash Flow does NOT count unconfirmed AI suggestions in Interest & Dividends.
+    {
+        let db = state.lock_db().unwrap();
+        db.conn()
+            .execute(
+                "UPDATE transactions SET ai_suggested_category_id = 'cat-interest', ai_confidence = 0.60
+                 WHERE merchant_name = 'Mystery Refund'",
+                [],
+            )
+            .unwrap();
+    }
+
+    // Run backfill categorization endpoint.
+    let (status, _, summary) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/transactions/categorize",
+        Some(&cookie),
+        Some(json!({ "recategorize_suggested": true, "detect_transfers": true })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(summary["transfer_pairs_linked"].as_u64().unwrap() >= 1);
+    assert!(summary["deterministic_categorized"].as_u64().unwrap() >= 4);
+
+    // Check December 2026 Cash Flow:
+    // - Options trades & CC payments must be excluded as transfers!
+    // - Interest & Dividends must be ONLY $1.50 (150 cents), NOT $50.00 or $5,200!
+    // - Other Income must be $50.00 (5000 cents).
+    // - Uncategorized spending must be $25.00 (2500 cents).
+    let (status, _, cf) = send_json(
+        &app,
+        Method::GET,
+        "/api/v1/analytics/cash-flow?month=2026-12",
+        Some(&cookie),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(cf["income_cents"], json!(5_150));
+    assert_eq!(cf["expenses_cents"], json!(2_500));
+
+    let inc_sources = cf["income_sources"].as_array().unwrap();
+    let int_node = inc_sources
+        .iter()
+        .find(|n| n["label"] == "Interest & Dividends")
+        .expect("Interest & Dividends node");
+    assert_eq!(int_node["amount_cents"], json!(150));
+
+    let other_node = inc_sources
+        .iter()
+        .find(|n| n["label"] == "Other Income")
+        .expect("Other Income node");
+    assert_eq!(other_node["amount_cents"], json!(5_000));
+
+    // Drill-down filter parity:
+    // 1. Clicking "Interest & Dividends" in Dec 2026 matches EXACTLY the 150-cent Dec row (excludes Nov 30!).
+    let (status, _, dec_int) = send_json(
+        &app,
+        Method::GET,
+        "/api/v1/transactions?q=month%3A2026-12%20-is%3Atransfer%20is%3Ainflow%20category%3A%22Interest%20%26%20Dividends%22",
+        Some(&cookie),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let dec_int_rows = dec_int.as_array().unwrap();
+    assert_eq!(dec_int_rows.len(), 1);
+    assert_eq!(dec_int_rows[0]["posted_date"], json!("2026-12-05"));
+    assert_eq!(dec_int_rows[0]["amount_cents"], json!(150));
+
+    // 2. Clicking "Other Income" in Dec 2026 matches the 5000-cent uncategorized inflow.
+    let (status, _, dec_other) = send_json(
+        &app,
+        Method::GET,
+        "/api/v1/transactions?q=month%3A2026-12%20-is%3Atransfer%20is%3Ainflow%20is%3Auncategorized",
+        Some(&cookie),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let dec_other_rows = dec_other.as_array().unwrap();
+    assert_eq!(dec_other_rows.len(), 1);
+    assert_eq!(dec_other_rows[0]["merchant_name"], json!("Mystery Refund"));
+
+    // 3. `category:"Other Income"` alias also matches uncategorized rows.
+    let (status, _, other_alias) = send_json(
+        &app,
+        Method::GET,
+        "/api/v1/transactions?q=month%3A2026-12%20-is%3Atransfer%20is%3Ainflow%20category%3A%22Other%20Income%22",
+        Some(&cookie),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(other_alias.as_array().unwrap().len(), 1);
+}

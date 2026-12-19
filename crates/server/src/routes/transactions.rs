@@ -2,6 +2,7 @@
 //! sum-validated splits, bulk edits, and `POST /api/v1/undo` via `op_log`.
 
 use crate::auth::AuthUser;
+use crate::categorize::{run_categorization_pipeline, CategorizeOptions, CategorizeSummary};
 use crate::db_helpers::{
     attach_tags_to_transactions, is_account_visible, load_visible_transaction_by_id,
     record_op_log, row_to_transaction,
@@ -22,6 +23,7 @@ pub fn router() -> Router<AppState> {
     Router::new()
         .route("/transactions", get(list_transactions).post(create_transaction))
         .route("/transactions/bulk", post(bulk_update_transactions))
+        .route("/transactions/categorize", post(categorize_transactions_batch))
         .route(
             "/transactions/{id}",
             patch(update_transaction).delete(delete_transaction),
@@ -48,10 +50,15 @@ struct ParsedSearch {
     category_filter: Option<String>,
     account_filter: Option<String>,
     tag_filter: Option<String>,
+    month_filter: Option<String>,
+    after_date: Option<String>,
+    before_date: Option<String>,
     is_unreviewed: Option<bool>,
     is_pending: Option<bool>,
     is_hidden: Option<bool>,
     is_transfer: Option<bool>,
+    is_uncategorized: Option<bool>,
+    direction: Option<i8>, // 1 = inflow, -1 = outflow
 }
 
 fn parse_dollars_to_cents(s: &str) -> Option<i64> {
@@ -99,8 +106,32 @@ fn parse_search_query(raw: &str) -> ParsedSearch {
                 parsed.amount_max_abs_cents = Some(c);
             }
         } else if let Some(rest) = lower.strip_prefix("category:") {
-            if !rest.is_empty() {
-                parsed.category_filter = Some(rest.to_string());
+            let trimmed = rest.trim();
+            if trimmed == "uncategorized" || trimmed == "other income" {
+                parsed.is_uncategorized = Some(true);
+            } else if !trimmed.is_empty() {
+                parsed.category_filter = Some(trimmed.to_string());
+            }
+        } else if let Some(rest) = lower.strip_prefix("month:") {
+            let trimmed = rest.trim();
+            if trimmed.len() == 7
+                && trimmed.as_bytes()[4] == b'-'
+                && trimmed
+                    .bytes()
+                    .enumerate()
+                    .all(|(i, b)| i == 4 || b.is_ascii_digit())
+            {
+                parsed.month_filter = Some(trimmed.to_string());
+            }
+        } else if let Some(rest) = lower.strip_prefix("after:") {
+            let trimmed = rest.trim();
+            if !trimmed.is_empty() {
+                parsed.after_date = Some(trimmed.to_string());
+            }
+        } else if let Some(rest) = lower.strip_prefix("before:") {
+            let trimmed = rest.trim();
+            if !trimmed.is_empty() {
+                parsed.before_date = Some(trimmed.to_string());
             }
         } else if let Some(rest) = lower.strip_prefix("account:") {
             if !rest.is_empty() {
@@ -110,6 +141,8 @@ fn parse_search_query(raw: &str) -> ParsedSearch {
             if !rest.is_empty() {
                 parsed.tag_filter = Some(rest.to_string());
             }
+        } else if lower == "-is:transfer" {
+            parsed.is_transfer = Some(false);
         } else if let Some(rest) = lower.strip_prefix("is:") {
             match rest {
                 "unreviewed" => parsed.is_unreviewed = Some(true),
@@ -118,6 +151,11 @@ fn parse_search_query(raw: &str) -> ParsedSearch {
                 "posted" => parsed.is_pending = Some(false),
                 "hidden" => parsed.is_hidden = Some(true),
                 "transfer" => parsed.is_transfer = Some(true),
+                "not-transfer" | "non-transfer" => parsed.is_transfer = Some(false),
+                "uncategorized" => parsed.is_uncategorized = Some(true),
+                "categorized" => parsed.is_uncategorized = Some(false),
+                "inflow" | "income" => parsed.direction = Some(1),
+                "outflow" | "expense" => parsed.direction = Some(-1),
                 _ => {}
             }
         } else {
@@ -151,7 +189,8 @@ async fn list_transactions(
                 t.is_transfer, t.transfer_pair_id, t.parent_transaction_id,
                 t.ai_confidence, t.ai_provider_id, t.ai_suggested_category_id,
                 t.user_locked_category, t.created_at, t.updated_at,
-                t.ai_scores_json, t.ai_privacy_scope, t.ai_latency_ms
+                t.ai_scores_json, t.ai_privacy_scope, t.ai_latency_ms,
+                t.provider_category, t.payment_channel
          FROM transactions t
          JOIN accounts a ON a.id = t.account_id
          LEFT JOIN categories c ON c.id = t.category_id",
@@ -196,8 +235,40 @@ async fn list_transactions(
     }
 
     if let Some(xfer) = parsed.is_transfer {
-        sql.push_str(" AND t.is_transfer = ?");
-        params.push(i64::from(xfer).into());
+        if xfer {
+            sql.push_str(" AND (t.is_transfer = 1 OR COALESCE(c.is_transfer, 0) = 1)");
+        } else {
+            sql.push_str(" AND t.is_transfer = 0 AND COALESCE(c.is_transfer, 0) = 0");
+        }
+    }
+
+    if let Some(uncat) = parsed.is_uncategorized {
+        if uncat {
+            sql.push_str(" AND t.category_id IS NULL");
+        } else {
+            sql.push_str(" AND t.category_id IS NOT NULL");
+        }
+    }
+
+    if let Some(dir) = parsed.direction {
+        if dir > 0 {
+            sql.push_str(" AND t.amount_cents > 0");
+        } else if dir < 0 {
+            sql.push_str(" AND t.amount_cents < 0");
+        }
+    }
+
+    if let Some(month) = parsed.month_filter {
+        sql.push_str(" AND t.posted_date LIKE ?");
+        params.push(format!("{month}-%").into());
+    }
+    if let Some(after) = parsed.after_date {
+        sql.push_str(" AND t.posted_date >= ?");
+        params.push(after.into());
+    }
+    if let Some(before) = parsed.before_date {
+        sql.push_str(" AND t.posted_date <= ?");
+        params.push(before.into());
     }
 
     if let Some(acct_id) = q.account_id.as_deref().filter(|s| !s.is_empty()) {
@@ -336,6 +407,8 @@ async fn create_transaction(
         ai_scores: None,
         ai_privacy_scope: None,
         ai_latency_ms: None,
+        provider_category: None,
+        payment_channel: None,
         user_locked_category: req.category_id.is_some(),
         tag_ids: req.tag_ids.clone(),
         created_at: now.clone(),
@@ -384,6 +457,23 @@ async fn update_transaction(
             if req.user_locked_category.is_none() {
                 after.user_locked_category = after.category_id.is_some();
             }
+            if let Some(ref cid) = after.category_id {
+                let cat_is_transfer: Option<i64> = db
+                    .conn()
+                    .query_row(
+                        "SELECT is_transfer FROM categories WHERE id = ?1",
+                        [cid],
+                        |r| r.get(0),
+                    )
+                    .optional()?;
+                if cat_is_transfer == Some(1) {
+                    after.is_transfer = true;
+                } else if cat_is_transfer == Some(0) && after.transfer_pair_id.is_none() {
+                    after.is_transfer = false;
+                }
+            } else if after.transfer_pair_id.is_none() {
+                after.is_transfer = false;
+            }
         }
         if let Some(locked) = req.user_locked_category {
             after.user_locked_category = locked;
@@ -411,15 +501,16 @@ async fn update_transaction(
         db.conn().execute(
             "UPDATE transactions
              SET category_id = ?1, merchant_name = ?2, notes = ?3,
-                 is_reviewed = ?4, is_hidden = ?5, user_locked_category = ?6,
-                 updated_at = ?7
-             WHERE id = ?8",
+                 is_reviewed = ?4, is_hidden = ?5, is_transfer = ?6,
+                 user_locked_category = ?7, updated_at = ?8
+             WHERE id = ?9",
             rusqlite::params![
                 after.category_id,
                 after.merchant_name,
                 after.notes,
                 i32::from(after.is_reviewed),
                 i32::from(after.is_hidden),
+                i32::from(after.is_transfer),
                 i32::from(after.user_locked_category),
                 after.updated_at,
                 after.id,
@@ -541,6 +632,8 @@ async fn split_transaction(
             ai_scores: None,
             ai_privacy_scope: None,
             ai_latency_ms: None,
+            provider_category: None,
+            payment_channel: None,
             user_locked_category: sp.category_id.is_some(),
             tag_ids: sp.tag_ids.clone(),
             created_at: now.clone(),
@@ -593,6 +686,19 @@ async fn bulk_update_transactions(
     let now = Utc::now().to_rfc3339();
     let mut before_list: Vec<Transaction> = Vec::new();
 
+    let cat_is_transfer: Option<bool> = match req.category_id.as_ref().and_then(|o| o.as_deref()) {
+        Some(cid) => db
+            .conn()
+            .query_row(
+                "SELECT is_transfer FROM categories WHERE id = ?1",
+                [cid],
+                |r| r.get::<_, i64>(0),
+            )
+            .optional()?
+            .map(|v| v != 0),
+        None => None,
+    };
+
     for id in &req.ids {
         let Some(before) = load_visible_transaction_by_id(db.conn(), id, &user.id)? else {
             continue;
@@ -604,6 +710,14 @@ async fn bulk_update_transactions(
         if let Some(ref cat_opt) = req.category_id {
             after.category_id = cat_opt.clone();
             after.user_locked_category = after.category_id.is_some();
+            match cat_is_transfer {
+                Some(true) => after.is_transfer = true,
+                Some(false) if after.transfer_pair_id.is_none() => after.is_transfer = false,
+                None if after.category_id.is_none() && after.transfer_pair_id.is_none() => {
+                    after.is_transfer = false;
+                }
+                _ => {}
+            }
         }
         if let Some(ref merchant) = trimmed_merchant {
             after.merchant_name = merchant.clone();
@@ -615,12 +729,13 @@ async fn bulk_update_transactions(
         db.conn().execute(
             "UPDATE transactions
              SET is_reviewed = ?1, category_id = ?2, merchant_name = ?3,
-                 user_locked_category = ?4, updated_at = ?5
-             WHERE id = ?6",
+                 is_transfer = ?4, user_locked_category = ?5, updated_at = ?6
+             WHERE id = ?7",
             rusqlite::params![
                 i32::from(after.is_reviewed),
                 after.category_id,
                 after.merchant_name,
+                i32::from(after.is_transfer),
                 i32::from(after.user_locked_category),
                 now,
                 after.id,
@@ -646,6 +761,42 @@ async fn bulk_update_transactions(
     }
 
     Ok(Json(count))
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct CategorizeBatchRequest {
+    #[serde(default = "default_true")]
+    recategorize_suggested: bool,
+    #[serde(default = "default_true")]
+    detect_transfers: bool,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+async fn categorize_transactions_batch(
+    State(state): State<AppState>,
+    AuthUser(user): AuthUser,
+    body: Option<Json<CategorizeBatchRequest>>,
+) -> ApiResult<Json<CategorizeSummary>> {
+    let req = body.map(|Json(b)| b).unwrap_or_else(|| CategorizeBatchRequest {
+        recategorize_suggested: true,
+        detect_transfers: true,
+    });
+    let summary = run_categorization_pipeline(
+        &state,
+        CategorizeOptions {
+            account_ids: None,
+            user_id: Some(user.id),
+            recategorize_suggested: req.recategorize_suggested,
+            detect_transfers: req.detect_transfers,
+            max_inline_ai_groups: None,
+        },
+    )
+    .await?;
+    state.emit_event("categorization_completed", serde_json::json!(&summary));
+    Ok(Json(summary))
 }
 
 #[derive(Debug, Serialize)]
@@ -824,14 +975,16 @@ fn insert_transaction_row(conn: &Connection, tx: &Transaction) -> ApiResult<()> 
             is_pending, is_reviewed, is_hidden, is_transfer, transfer_pair_id,
             parent_transaction_id, ai_confidence, ai_provider_id,
             ai_suggested_category_id, user_locked_category, created_at, updated_at,
-            ai_scores_json, ai_privacy_scope, ai_latency_ms
+            ai_scores_json, ai_privacy_scope, ai_latency_ms,
+            provider_category, payment_channel
          ) VALUES (
             ?1, ?2, ?3, ?4, ?5, ?6,
             ?7, ?8, ?9, ?10, ?11, ?12,
             ?13, ?14, ?15, ?16, ?17,
             ?18, ?19, ?20,
             ?21, ?22, ?23, ?24,
-            ?25, ?26, ?27
+            ?25, ?26, ?27,
+            ?28, ?29
          )",
         rusqlite::params![
             tx.id,
@@ -861,6 +1014,8 @@ fn insert_transaction_row(conn: &Connection, tx: &Transaction) -> ApiResult<()> 
             ai_scores_json,
             ai_privacy_scope,
             ai_latency_ms,
+            tx.provider_category,
+            tx.payment_channel,
         ],
     )?;
     replace_transaction_tags(conn, &tx.id, &tx.tag_ids)?;

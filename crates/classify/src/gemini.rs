@@ -116,10 +116,15 @@ fn build_wire_payload<'a>(
 
     let instructions = match req.task.as_str() {
         "categorize_transaction" => {
-            "Choose the single best household finance category for this transaction.".to_string()
+            "Choose the single best household finance category for this bank or credit card transaction based on the merchant, raw statement text, account type, direction (outflow vs inflow), and category definitions.".to_string()
         }
         other => format!("Evaluate the input for task '{other}' and choose the best matching option."),
     };
+
+    let custom_criteria = req
+        .context
+        .get("label_criteria")
+        .and_then(|v| v.as_object());
 
     let mut questions = BTreeMap::new();
     match req.kind {
@@ -134,7 +139,14 @@ fn build_wire_payload<'a>(
             }
             let mut criteria = BTreeMap::new();
             for label in &req.labels {
-                criteria.insert(label.clone(), format!("Matches category or label '{label}'."));
+                let desc = custom_criteria
+                    .and_then(|m| m.get(label))
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(String::from)
+                    .unwrap_or_else(|| format!("Matches category or label '{label}'."));
+                criteria.insert(label.clone(), desc);
             }
             questions.insert(
                 "result",
