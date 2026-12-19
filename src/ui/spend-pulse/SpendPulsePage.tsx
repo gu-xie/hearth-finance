@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useState } from "react";
 import { api } from "../../contracts/api";
 import type { BaselineWindow, SpendPulseReport, SpendPulseRow } from "../../contracts/types";
 import { useApp } from "../../state/AppContext";
+import { CACHE_KEYS, getCached, setCached } from "../../state/dataCache";
 import {
   formatYearMonth,
   getCurrentYearMonth,
@@ -25,13 +26,20 @@ export const SpendPulsePage: React.FC = () => {
   const [selectedMonth, setSelectedMonth] = useState<string>(() => getCurrentYearMonth());
   const [baseline, setBaseline] = useState<BaselineWindow>("avg_6m");
   const [paceAdjusted, setPaceAdjusted] = useState(true);
-  const [report, setReport] = useState<SpendPulseReport | null>(null);
+  const [report, setReport] = useState<SpendPulseReport | null>(
+    () => getCached<SpendPulseReport>(CACHE_KEYS.spendPulse(getCurrentYearMonth(), "avg_6m", true)) ?? null,
+  );
   const [loadError, setLoadError] = useState<string | null>(null);
   const [retryTick, setRetryTick] = useState(0);
 
   useEffect(() => {
     let cancelled = false;
     setLoadError(null);
+    const cacheKey = CACHE_KEYS.spendPulse(selectedMonth, baseline, paceAdjusted);
+    const cached = getCached<SpendPulseReport>(cacheKey);
+    if (cached) {
+      setReport(cached);
+    }
     (async () => {
       try {
         const res = await api.getSpendPulse({
@@ -40,6 +48,7 @@ export const SpendPulsePage: React.FC = () => {
           pace_adjusted: paceAdjusted,
         });
         if (!cancelled) {
+          setCached(cacheKey, res);
           setReport(res);
           setLoadError(null);
         }

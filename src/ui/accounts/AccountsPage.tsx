@@ -10,6 +10,14 @@ import type {
 } from "../../contracts/types";
 import { useApp } from "../../state/AppContext";
 import {
+  bumpDomainEpoch,
+  CACHE_KEYS,
+  getCached,
+  getDomainEpoch,
+  invalidateCache,
+  setCached,
+} from "../../state/dataCache";
+import {
   clearPendingPlaidOAuth,
   getPlaidOAuthRedirectUri,
   openPlaidLink,
@@ -73,8 +81,12 @@ export const AccountsPage: React.FC = () => {
     setConnectionModalOpen,
   } = useApp();
 
-  const [accounts, setAccounts] = useState<Account[]>([]);
-  const [connections, setConnections] = useState<Connection[]>([]);
+  const [accounts, setAccounts] = useState<Account[]>(
+    () => getCached<Account[]>(CACHE_KEYS.accounts) ?? [],
+  );
+  const [connections, setConnections] = useState<Connection[]>(
+    () => getCached<Connection[]>(CACHE_KEYS.connections) ?? [],
+  );
   const [showHidden, setShowHidden] = useState(false);
 
   // Connect modal initial step & auto-sync settings
@@ -102,6 +114,7 @@ export const AccountsPage: React.FC = () => {
 
   useEffect(() => {
     let cancelled = false;
+    const startEpoch = getDomainEpoch("accounts");
     (async () => {
       try {
         const [accts, conns, settings] = await Promise.all([
@@ -110,7 +123,11 @@ export const AccountsPage: React.FC = () => {
           api.getSyncSettings().catch(() => null),
         ]);
         if (!cancelled) {
-          setAccounts(accts);
+          if (getDomainEpoch("accounts") === startEpoch) {
+            setCached(CACHE_KEYS.accounts, accts);
+            setAccounts(accts);
+          }
+          setCached(CACHE_KEYS.connections, conns);
           setConnections(conns);
           if (settings && typeof settings.enabled === "boolean") {
             setSyncSettings(settings);
@@ -235,23 +252,49 @@ export const AccountsPage: React.FC = () => {
   const liabilitiesPct = Math.max(0, 100 - assetsPct);
 
   const toggleVisibility = async (acct: Account) => {
-    const next = acct.visibility === "shared" ? "private" : "shared";
+    const prevVis = acct.visibility;
+    const next: AccountVisibility = prevVis === "shared" ? "private" : "shared";
+    bumpDomainEpoch("accounts");
+    setAccounts((cur) => {
+      const updated = cur.map((a) => (a.id === acct.id ? { ...a, visibility: next } : a));
+      setCached(CACHE_KEYS.accounts, updated);
+      return updated;
+    });
+    pushToast(`${acct.name} is now ${next}`);
     try {
       await api.updateAccount(acct.id, { visibility: next });
-      triggerRefresh();
-      pushToast(`${acct.name} is now ${next}`);
+      invalidateCache(["net-worth:", "cash-flow:", "spend-pulse:"]);
     } catch (err) {
+      bumpDomainEpoch("accounts");
+      setAccounts((cur) => {
+        const reverted = cur.map((a) => (a.id === acct.id ? { ...a, visibility: prevVis } : a));
+        setCached(CACHE_KEYS.accounts, reverted);
+        return reverted;
+      });
       pushToast(err instanceof Error ? err.message : "Failed to update account visibility");
     }
   };
 
   const toggleHidden = async (acct: Account) => {
-    const next = !acct.is_hidden;
+    const prevHidden = acct.is_hidden;
+    const next = !prevHidden;
+    bumpDomainEpoch("accounts");
+    setAccounts((cur) => {
+      const updated = cur.map((a) => (a.id === acct.id ? { ...a, is_hidden: next } : a));
+      setCached(CACHE_KEYS.accounts, updated);
+      return updated;
+    });
+    pushToast(next ? `Hid ${acct.name} from net worth` : `Restored ${acct.name}`);
     try {
       await api.updateAccount(acct.id, { is_hidden: next });
-      triggerRefresh();
-      pushToast(next ? `Hid ${acct.name} from net worth` : `Restored ${acct.name}`);
+      invalidateCache(["net-worth:", "cash-flow:", "spend-pulse:"]);
     } catch (err) {
+      bumpDomainEpoch("accounts");
+      setAccounts((cur) => {
+        const reverted = cur.map((a) => (a.id === acct.id ? { ...a, is_hidden: prevHidden } : a));
+        setCached(CACHE_KEYS.accounts, reverted);
+        return reverted;
+      });
       pushToast(err instanceof Error ? err.message : "Failed to update account");
     }
   };

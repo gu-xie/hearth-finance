@@ -1,4 +1,5 @@
 import { demoApi } from "../demo/demoApi";
+import { clearDataCache } from "../state/dataCache";
 import type {
   Account,
   AdminHouseholdOverview,
@@ -91,6 +92,7 @@ export function isUsingDemoAdapter(): boolean {
 
 export function setDemoAdapterMode(enabled: boolean): void {
   forceDemoMode = enabled;
+  clearDataCache();
 }
 
 async function parseErrorBody(res: Response): Promise<{ message: string; code?: string }> {
@@ -340,7 +342,7 @@ export const api = {
 
   bulkUpdateTransactions: (
     ids: string[],
-    patch: Partial<Pick<Transaction, "is_reviewed" | "category_id" | "tag_ids">>,
+    patch: Partial<Pick<Transaction, "is_reviewed" | "category_id" | "merchant_name" | "tag_ids">>,
   ): Promise<number> =>
     withFallback(
       () => fetchJson<number>("/transactions/bulk", { method: "POST", body: JSON.stringify({ ids, ...patch }) }),

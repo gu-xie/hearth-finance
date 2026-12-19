@@ -271,6 +271,7 @@ describe("Production Auth & Live Error Handling", () => {
     };
 
     let statusCalls = 0;
+    let accountsCalls = 0;
     vi.stubGlobal(
       "fetch",
       vi.fn(async (input: RequestInfo | URL) => {
@@ -285,6 +286,9 @@ describe("Production Auth & Live Error Handling", () => {
             current_user: user,
           });
         }
+        if (path === "/api/v1/accounts") {
+          accountsCalls += 1;
+        }
         const stub = makeDashboardStubResponses(user, path);
         if (stub) return stub;
         return jsonResponse({}, 200);
@@ -293,7 +297,8 @@ describe("Production Auth & Live Error Handling", () => {
 
     const { unmount } = render(<App />);
     await screen.findByText("Household Net Worth");
-    const initialCalls = statusCalls;
+    const initialStatusCalls = statusCalls;
+    const initialAccountsCalls = accountsCalls;
 
     await waitFor(() => {
       expect(listeners.get("sync_completed")?.length).toBe(1);
@@ -307,8 +312,10 @@ describe("Production Auth & Live Error Handling", () => {
     });
 
     await waitFor(() => {
-      expect(statusCalls).toBeGreaterThan(initialCalls);
+      expect(accountsCalls).toBeGreaterThan(initialAccountsCalls);
     });
+    // Data SSE events must refresh financial views without re-fetching /auth/status
+    expect(statusCalls).toBe(initialStatusCalls);
 
     unmount();
     expect(closeMock).toHaveBeenCalledTimes(1);

@@ -569,6 +569,7 @@ struct BulkUpdateRequest {
     ids: Vec<String>,
     is_reviewed: Option<bool>,
     category_id: Option<Option<String>>,
+    merchant_name: Option<String>,
     tag_ids: Option<Vec<String>>,
 }
 
@@ -580,6 +581,13 @@ async fn bulk_update_transactions(
     if req.ids.is_empty() {
         return Ok(Json(0));
     }
+
+    let trimmed_merchant = req
+        .merchant_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string);
 
     let db = state.lock_db()?;
     let now = Utc::now().to_rfc3339();
@@ -597,17 +605,22 @@ async fn bulk_update_transactions(
             after.category_id = cat_opt.clone();
             after.user_locked_category = after.category_id.is_some();
         }
+        if let Some(ref merchant) = trimmed_merchant {
+            after.merchant_name = merchant.clone();
+        }
         if let Some(ref tags) = req.tag_ids {
             after.tag_ids = tags.clone();
         }
 
         db.conn().execute(
             "UPDATE transactions
-             SET is_reviewed = ?1, category_id = ?2, user_locked_category = ?3, updated_at = ?4
-             WHERE id = ?5",
+             SET is_reviewed = ?1, category_id = ?2, merchant_name = ?3,
+                 user_locked_category = ?4, updated_at = ?5
+             WHERE id = ?6",
             rusqlite::params![
                 i32::from(after.is_reviewed),
                 after.category_id,
+                after.merchant_name,
                 i32::from(after.user_locked_category),
                 now,
                 after.id,

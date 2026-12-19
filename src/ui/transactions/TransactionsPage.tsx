@@ -2,10 +2,38 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { api } from "../../contracts/api";
 import type { Account, Category, Tag, Transaction } from "../../contracts/types";
 import { useApp } from "../../state/AppContext";
+import {
+  CACHE_KEYS,
+  getCached,
+  getDomainEpoch,
+  invalidateCache,
+  markLocalMutation,
+  setCached,
+  trackLocalMutation,
+} from "../../state/dataCache";
 import { Icon } from "../shared/Icon";
 import { KeyboardHint } from "../shared/KeyboardHint";
 import { MoneyCell } from "../shared/MoneyCell";
 import { PrivacyBadge } from "../shared/PrivacyBadge";
+
+type SimilarPrompt =
+  | {
+      kind: "category";
+      merchantName: string;
+      direction: "outflow" | "inflow";
+      categoryId: string | null;
+      categoryName: string;
+      matchingIds: string[];
+    }
+  | {
+      kind: "merchant";
+      fromMerchant: string;
+      toMerchant: string;
+      direction: "outflow" | "inflow";
+      matchingIds: string[];
+    };
+
+const ANALYTICS_CACHE_PREFIXES = ["cash-flow:", "spend-pulse:", "net-worth:", "recurring"];
 
 const QUICK_FILTER_CHIPS = [
   { token: "is:unreviewed", label: "is:unreviewed" },
@@ -18,6 +46,8 @@ export const TransactionsPage: React.FC = () => {
   const {
     refreshTick,
     triggerRefresh,
+    adjustUnreviewedCount,
+    setUnreviewedCountExact,
     pushToast,
     setRoute,
     demoMode,
@@ -29,19 +59,29 @@ export const TransactionsPage: React.FC = () => {
     consumeTransactionSearchSeed,
   } = useApp();
 
-  const [transactions, setTransactions] = useState<Transaction[]>([]);
-  const [categories, setCategories] = useState<Category[]>([]);
-  const [accounts, setAccounts] = useState<Account[]>([]);
-  const [tags, setTags] = useState<Tag[]>([]);
-  const [loaded, setLoaded] = useState(false);
+  const initialMode: "triage" | "all" = transactionSearchSeed ? transactionSearchSeed.mode : "triage";
+  const initialQuery = transactionSearchSeed?.query ?? "";
+  const initialCachedTxs = getCached<Transaction[]>(CACHE_KEYS.transactions(initialMode, initialQuery));
 
-  const [filterMode, setFilterMode] = useState<"triage" | "all">(() =>
-    transactionSearchSeed ? transactionSearchSeed.mode : "triage",
+  const [filterMode, setFilterMode] = useState<"triage" | "all">(initialMode);
+  const [search, setSearch] = useState(initialQuery);
+  const [effectiveSearch, setEffectiveSearch] = useState(initialQuery);
+
+  const [transactions, setTransactions] = useState<Transaction[]>(() => initialCachedTxs ?? []);
+  const [categories, setCategories] = useState<Category[]>(
+    () => getCached<Category[]>(CACHE_KEYS.categories) ?? [],
   );
-  const [search, setSearch] = useState(() => transactionSearchSeed?.query ?? "");
+  const [accounts, setAccounts] = useState<Account[]>(
+    () => getCached<Account[]>(CACHE_KEYS.accounts) ?? [],
+  );
+  const [tags, setTags] = useState<Tag[]>(() => getCached<Tag[]>(CACHE_KEYS.tags) ?? []);
+  const [loaded, setLoaded] = useState(() => initialCachedTxs !== undefined);
+
   const [focusedIndex, setFocusedIndex] = useState(0);
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [expandedId, setExpandedId] = useState<string | null>(null);
+  const [similarPrompt, setSimilarPrompt] = useState<SimilarPrompt | null>(null);
+  const [applyingSimilar, setApplyingSimilar] = useState(false);
 
   // Inline drawer pickers / modals
   const [tagPickerOpen, setTagPickerOpen] = useState(false);
@@ -57,41 +97,104 @@ export const TransactionsPage: React.FC = () => {
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   const categorySelectRef = useRef<HTMLSelectElement | null>(null);
   const rowRefs = useRef<Map<number, HTMLDivElement>>(new Map());
+  const txFetchSeqRef = useRef(0);
+  const similarLookupSeqRef = useRef(0);
+  const inFlightReviewIdsRef = useRef<Set<string>>(new Set());
+  const activeViewKey = `${filterMode}::${effectiveSearch.trim().toLowerCase()}`;
+  const activeViewKeyRef = useRef(activeViewKey);
+  activeViewKeyRef.current = activeViewKey;
+
+  // Clear stale similar-transaction prompt whenever filter, query, or refreshTick changes.
+  useEffect(() => {
+    similarLookupSeqRef.current += 1;
+    setSimilarPrompt(null);
+  }, [filterMode, effectiveSearch, refreshTick]);
 
   useEffect(() => {
     if (!transactionSearchSeed) return;
     setFilterMode(transactionSearchSeed.mode);
     setSearch(transactionSearchSeed.query);
+    setEffectiveSearch(transactionSearchSeed.query);
     setFocusedIndex(0);
     consumeTransactionSearchSeed();
   }, [transactionSearchSeed, consumeTransactionSearchSeed]);
 
-  const loadData = useCallback(async () => {
+  // Debounce typed search queries so typing doesn't fire a request per letter;
+  // clearing the input applies immediately.
+  useEffect(() => {
+    if (search === effectiveSearch) return;
+    if (!search.trim()) {
+      setEffectiveSearch("");
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      setEffectiveSearch(search);
+    }, 120);
+    return () => window.clearTimeout(timer);
+  }, [search, effectiveSearch]);
+
+  // Fetch reference metadata (categories, accounts, tags) independently of search typing.
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      try {
+        const [cats, accts, tgs] = await Promise.all([
+          api.getCategories(),
+          api.getAccounts(),
+          api.getTags(),
+        ]);
+        if (cancelled) return;
+        setCached(CACHE_KEYS.categories, cats);
+        setCached(CACHE_KEYS.accounts, accts);
+        setCached(CACHE_KEYS.tags, tgs);
+        setCategories(cats);
+        setAccounts(accts);
+        setTags(tgs);
+      } catch (err) {
+        if (!cancelled) {
+          pushToast(err instanceof Error ? err.message : "Failed to load transaction metadata");
+        }
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [refreshTick, pushToast]);
+
+  // Sequence-guarded, mutation-epoch-guarded, cache-backed transaction list loader.
+  const loadTransactions = useCallback(async () => {
+    const seq = ++txFetchSeqRef.current;
+    const startEpoch = getDomainEpoch("transactions");
+    const cacheKey = CACHE_KEYS.transactions(filterMode, effectiveSearch);
+    const cached = getCached<Transaction[]>(cacheKey);
+    if (cached !== undefined) {
+      setTransactions(cached);
+      setFocusedIndex((idx) => (cached.length === 0 ? 0 : Math.min(idx, cached.length - 1)));
+      setLoaded(true);
+    }
     try {
-      const [txs, cats, accts, tgs] = await Promise.all([
-        api.getTransactions({
-          q: search.trim() || undefined,
-          unreviewed_only: filterMode === "triage",
-        }),
-        api.getCategories(),
-        api.getAccounts(),
-        api.getTags(),
-      ]);
+      const txs = await api.getTransactions({
+        q: effectiveSearch.trim() || undefined,
+        unreviewed_only: filterMode === "triage",
+      });
+      if (txFetchSeqRef.current !== seq || getDomainEpoch("transactions") !== startEpoch) return;
+      setCached(cacheKey, txs);
       setTransactions(txs);
-      setCategories(cats);
-      setAccounts(accts);
-      setTags(tgs);
       setFocusedIndex((idx) => (txs.length === 0 ? 0 : Math.min(idx, txs.length - 1)));
+      if (filterMode === "triage" && !effectiveSearch.trim()) {
+        setUnreviewedCountExact(txs.length);
+      }
       setLoaded(true);
     } catch (err) {
+      if (txFetchSeqRef.current !== seq || getDomainEpoch("transactions") !== startEpoch) return;
       setLoaded(true);
       pushToast(err instanceof Error ? err.message : "Failed to load transactions");
     }
-  }, [search, filterMode, pushToast]);
+  }, [effectiveSearch, filterMode, pushToast, setUnreviewedCountExact]);
 
   useEffect(() => {
-    void loadData();
-  }, [loadData, refreshTick]);
+    void loadTransactions();
+  }, [loadTransactions, refreshTick]);
 
   const catById = useMemo(() => new Map(categories.map((c) => [c.id, c])), [categories]);
   const acctById = useMemo(() => new Map(accounts.map((a) => [a.id, a])), [accounts]);
@@ -129,46 +232,250 @@ export const TransactionsPage: React.FC = () => {
     }
   }, [focusedIndex]);
 
+  const mutateVisibleList = useCallback(
+    (updater: (cur: Transaction[]) => Transaction[], expectedViewKey?: string) => {
+      txFetchSeqRef.current += 1;
+      markLocalMutation("transaction_updated");
+      const currentKey = CACHE_KEYS.transactions(filterMode, effectiveSearch);
+      invalidateCache(["transactions:", ...ANALYTICS_CACHE_PREFIXES]);
+      if (expectedViewKey !== undefined && activeViewKeyRef.current !== expectedViewKey) {
+        return;
+      }
+      setTransactions((cur) => {
+        const next = updater(cur);
+        setCached(currentKey, next);
+        setFocusedIndex((idx) => (next.length === 0 ? 0 : Math.min(idx, next.length - 1)));
+        return next;
+      });
+    },
+    [filterMode, effectiveSearch],
+  );
+
+  const reinsertTransactionSorted = useCallback((list: Transaction[], tx: Transaction): Transaction[] => {
+    if (list.some((item) => item.id === tx.id)) {
+      return list.map((item) => (item.id === tx.id ? tx : item));
+    }
+    const next = [...list, tx];
+    next.sort((a, b) => {
+      if (a.posted_date !== b.posted_date) return b.posted_date.localeCompare(a.posted_date);
+      return b.created_at.localeCompare(a.created_at);
+    });
+    return next;
+  }, []);
+
+  const probeSimilarTransactions = useCallback(
+    async (
+      sourceTx: Transaction,
+      intent:
+        | { kind: "category"; categoryId: string | null; categoryName: string }
+        | { kind: "merchant"; fromMerchant: string; toMerchant: string },
+    ) => {
+      const lookupMerchant =
+        intent.kind === "merchant" ? intent.fromMerchant.trim() : sourceTx.merchant_name.trim();
+      if (!lookupMerchant) return;
+
+      const seq = ++similarLookupSeqRef.current;
+      try {
+        const candidates = await api.getTransactions({ q: lookupMerchant });
+        if (similarLookupSeqRef.current !== seq) return;
+
+        const targetLower = lookupMerchant.toLowerCase();
+        const matchingIds = candidates
+          .filter((t) => {
+            if (t.id === sourceTx.id || t.is_hidden) return false;
+            if (t.merchant_name.trim().toLowerCase() !== targetLower) return false;
+            if (intent.kind === "category" && t.category_id === intent.categoryId) return false;
+            return true;
+          })
+          .map((t) => t.id);
+
+        if (matchingIds.length === 0) {
+          setSimilarPrompt(null);
+          return;
+        }
+
+        const direction = sourceTx.amount_cents < 0 ? "outflow" : "inflow";
+        if (intent.kind === "category") {
+          setSimilarPrompt({
+            kind: "category",
+            merchantName: lookupMerchant,
+            direction,
+            categoryId: intent.categoryId,
+            categoryName: intent.categoryName,
+            matchingIds,
+          });
+        } else {
+          setSimilarPrompt({
+            kind: "merchant",
+            fromMerchant: lookupMerchant,
+            toMerchant: intent.toMerchant,
+            direction,
+            matchingIds,
+          });
+        }
+      } catch {
+        // Non-critical helper; silently skip if lookup fails
+      }
+    },
+    [],
+  );
+
   const markReviewed = useCallback(
     async (tx: Transaction) => {
+      if (inFlightReviewIdsRef.current.has(tx.id)) return;
+      inFlightReviewIdsRef.current.add(tx.id);
+
       const nextReviewed = !tx.is_reviewed;
       const resolvedCategoryId = tx.category_id ?? tx.ai_suggested_category_id ?? null;
-      await api.updateTransaction(tx.id, {
-        is_reviewed: nextReviewed,
-        category_id: resolvedCategoryId,
-        ...(nextReviewed && resolvedCategoryId ? { user_locked_category: true } : {}),
+      const unreviewedDelta = nextReviewed ? -1 : 1;
+      const viewKey = activeViewKeyRef.current;
+
+      // Optimistic 0ms UI update
+      mutateVisibleList(
+        (cur) =>
+          filterMode === "triage" && nextReviewed
+            ? cur.filter((item) => item.id !== tx.id)
+            : cur.map((item) =>
+                item.id === tx.id
+                  ? {
+                      ...item,
+                      is_reviewed: nextReviewed,
+                      category_id: resolvedCategoryId,
+                      user_locked_category:
+                        nextReviewed && resolvedCategoryId ? true : item.user_locked_category,
+                    }
+                  : item,
+              ),
+        viewKey,
+      );
+      setSelectedIds((prev) => {
+        if (!prev.has(tx.id)) return prev;
+        const next = new Set(prev);
+        next.delete(tx.id);
+        return next;
       });
-      triggerRefresh();
+      adjustUnreviewedCount(unreviewedDelta);
       pushToast(
         nextReviewed ? `Reviewed ${tx.merchant_name}` : `Marked ${tx.merchant_name} unreviewed`,
         true,
       );
+
+      try {
+        await trackLocalMutation(
+          api.updateTransaction(tx.id, {
+            is_reviewed: nextReviewed,
+            category_id: resolvedCategoryId,
+            ...(nextReviewed && resolvedCategoryId ? { user_locked_category: true } : {}),
+          }),
+        );
+      } catch (err) {
+        // Targeted single-item rollback — never clobbers concurrent sibling edits or a switched view
+        mutateVisibleList(
+          (cur) =>
+            filterMode === "triage" && nextReviewed
+              ? reinsertTransactionSorted(cur, tx)
+              : cur.map((item) =>
+                  item.id === tx.id
+                    ? {
+                        ...item,
+                        is_reviewed: tx.is_reviewed,
+                        category_id: tx.category_id,
+                        user_locked_category: tx.user_locked_category,
+                      }
+                    : item,
+                ),
+          viewKey,
+        );
+        adjustUnreviewedCount(-unreviewedDelta);
+        pushToast(err instanceof Error ? err.message : "Failed to update transaction");
+      } finally {
+        inFlightReviewIdsRef.current.delete(tx.id);
+      }
     },
-    [pushToast, triggerRefresh],
+    [adjustUnreviewedCount, filterMode, mutateVisibleList, pushToast, reinsertTransactionSorted],
   );
 
   const assignCategory = useCallback(
     async (tx: Transaction, categoryId: string | null) => {
-      await api.updateTransaction(tx.id, {
-        category_id: categoryId,
-        user_locked_category: Boolean(categoryId),
-      });
-      triggerRefresh();
       const name = categoryId ? catById.get(categoryId)?.name ?? "Category" : "Uncategorized";
+      const viewKey = activeViewKeyRef.current;
+
+      mutateVisibleList(
+        (cur) =>
+          cur.map((item) =>
+            item.id === tx.id
+              ? {
+                  ...item,
+                  category_id: categoryId,
+                  user_locked_category: Boolean(categoryId),
+                }
+              : item,
+          ),
+        viewKey,
+      );
+      if (!categoryId) {
+        similarLookupSeqRef.current += 1;
+        setSimilarPrompt(null);
+      }
       pushToast(`Categorized ${tx.merchant_name} -> ${name}`, true);
+
+      try {
+        await trackLocalMutation(
+          api.updateTransaction(tx.id, {
+            category_id: categoryId,
+            user_locked_category: Boolean(categoryId),
+          }),
+        );
+        if (categoryId) {
+          void probeSimilarTransactions(tx, {
+            kind: "category",
+            categoryId,
+            categoryName: name,
+          });
+        }
+      } catch (err) {
+        mutateVisibleList(
+          (cur) =>
+            cur.map((item) =>
+              item.id === tx.id
+                ? {
+                    ...item,
+                    category_id: tx.category_id,
+                    user_locked_category: tx.user_locked_category,
+                  }
+                : item,
+            ),
+          viewKey,
+        );
+        pushToast(err instanceof Error ? err.message : "Failed to update category");
+      }
     },
-    [catById, pushToast, triggerRefresh],
+    [catById, mutateVisibleList, probeSimilarTransactions, pushToast],
   );
 
   const toggleTag = useCallback(
     async (tx: Transaction, tagId: string) => {
       const has = tx.tag_ids.includes(tagId);
       const next = has ? tx.tag_ids.filter((id) => id !== tagId) : [...tx.tag_ids, tagId];
-      await api.updateTransaction(tx.id, { tag_ids: next });
-      triggerRefresh();
+      const viewKey = activeViewKeyRef.current;
+
+      mutateVisibleList(
+        (cur) => cur.map((item) => (item.id === tx.id ? { ...item, tag_ids: next } : item)),
+        viewKey,
+      );
       pushToast(`Updated tags on ${tx.merchant_name}`, true);
+
+      try {
+        await trackLocalMutation(api.updateTransaction(tx.id, { tag_ids: next }));
+      } catch (err) {
+        mutateVisibleList(
+          (cur) => cur.map((item) => (item.id === tx.id ? { ...item, tag_ids: tx.tag_ids } : item)),
+          viewKey,
+        );
+        pushToast(err instanceof Error ? err.message : "Failed to update tags");
+      }
     },
-    [pushToast, triggerRefresh],
+    [mutateVisibleList, pushToast],
   );
 
   const commitInlineMerchant = useCallback(
@@ -178,43 +485,82 @@ export const TransactionsPage: React.FC = () => {
         setEditMerchant(tx.merchant_name);
         return;
       }
+      const viewKey = activeViewKeyRef.current;
+
+      mutateVisibleList(
+        (cur) => cur.map((item) => (item.id === tx.id ? { ...item, merchant_name: trimmed } : item)),
+        viewKey,
+      );
+      pushToast(`Renamed merchant to "${trimmed}"`, true);
+
       try {
-        await api.updateTransaction(tx.id, { merchant_name: trimmed });
-        triggerRefresh();
-        pushToast(`Renamed merchant to "${trimmed}"`, true);
+        await trackLocalMutation(api.updateTransaction(tx.id, { merchant_name: trimmed }));
+        void probeSimilarTransactions(tx, {
+          kind: "merchant",
+          fromMerchant: tx.merchant_name,
+          toMerchant: trimmed,
+        });
       } catch (err) {
+        mutateVisibleList(
+          (cur) =>
+            cur.map((item) =>
+              item.id === tx.id ? { ...item, merchant_name: tx.merchant_name } : item,
+            ),
+          viewKey,
+        );
+        setEditMerchant(tx.merchant_name);
         pushToast(err instanceof Error ? err.message : "Failed to update merchant name");
       }
     },
-    [editMerchant, pushToast, triggerRefresh],
+    [editMerchant, mutateVisibleList, probeSimilarTransactions, pushToast],
   );
 
   const commitInlineNotes = useCallback(
     async (tx: Transaction) => {
       if (editNotes === tx.notes) return;
+      const viewKey = activeViewKeyRef.current;
+
+      mutateVisibleList(
+        (cur) => cur.map((item) => (item.id === tx.id ? { ...item, notes: editNotes } : item)),
+        viewKey,
+      );
+      pushToast(`Saved notes on ${tx.merchant_name}`, true);
+
       try {
-        await api.updateTransaction(tx.id, { notes: editNotes });
-        triggerRefresh();
-        pushToast(`Saved notes on ${tx.merchant_name}`, true);
+        await trackLocalMutation(api.updateTransaction(tx.id, { notes: editNotes }));
       } catch (err) {
+        mutateVisibleList(
+          (cur) => cur.map((item) => (item.id === tx.id ? { ...item, notes: tx.notes } : item)),
+          viewKey,
+        );
+        setEditNotes(tx.notes);
         pushToast(err instanceof Error ? err.message : "Failed to save notes");
       }
     },
-    [editNotes, pushToast, triggerRefresh],
+    [editNotes, mutateVisibleList, pushToast],
   );
 
   const handleDeleteTx = useCallback(
     async (tx: Transaction) => {
+      const unreviewedDelta = tx.is_reviewed ? 0 : -1;
+      const viewKey = activeViewKeyRef.current;
+
+      similarLookupSeqRef.current += 1;
+      setSimilarPrompt(null);
+      mutateVisibleList((cur) => cur.filter((item) => item.id !== tx.id), viewKey);
+      setExpandedId((cur) => (cur === tx.id ? null : cur));
+      if (unreviewedDelta !== 0) adjustUnreviewedCount(unreviewedDelta);
+      pushToast(`Deleted ${tx.merchant_name}`, true);
+
       try {
-        await api.deleteTransaction(tx.id);
-        setExpandedId((cur) => (cur === tx.id ? null : cur));
-        triggerRefresh();
-        pushToast(`Deleted ${tx.merchant_name}`, true);
+        await trackLocalMutation(api.deleteTransaction(tx.id));
       } catch (err) {
+        mutateVisibleList((cur) => reinsertTransactionSorted(cur, tx), viewKey);
+        if (unreviewedDelta !== 0) adjustUnreviewedCount(-unreviewedDelta);
         pushToast(err instanceof Error ? err.message : "Failed to delete transaction");
       }
     },
-    [pushToast, triggerRefresh],
+    [adjustUnreviewedCount, mutateVisibleList, pushToast, reinsertTransactionSorted],
   );
 
   const openSplitFor = useCallback((tx: Transaction) => {
@@ -245,8 +591,9 @@ export const TransactionsPage: React.FC = () => {
       tag_ids: focusedTx.tag_ids,
     }));
     try {
-      await api.splitTransaction(focusedTx.id, splits);
+      await trackLocalMutation(api.splitTransaction(focusedTx.id, splits));
       setSplitModalOpen(false);
+      invalidateCache(["transactions:", ...ANALYTICS_CACHE_PREFIXES]);
       triggerRefresh();
       pushToast(`Split ${focusedTx.merchant_name} into ${splits.length} rows`, true);
     } catch (err) {
@@ -262,51 +609,216 @@ export const TransactionsPage: React.FC = () => {
 
   const handleBulkReview = async () => {
     if (selectedIds.size === 0) return;
-    const count = await api.bulkUpdateTransactions(Array.from(selectedIds), { is_reviewed: true });
+    const ids = Array.from(selectedIds);
+    const idSet = new Set(ids);
+    const viewKey = activeViewKeyRef.current;
+    const unreviewedAffected = transactions.filter((t) => idSet.has(t.id) && !t.is_reviewed).length;
+
     setSelectedIds(new Set());
-    triggerRefresh();
-    pushToast(`Marked ${count} transactions reviewed`, true);
+    mutateVisibleList(
+      (cur) =>
+        filterMode === "triage"
+          ? cur.filter((t) => !idSet.has(t.id))
+          : cur.map((t) => (idSet.has(t.id) ? { ...t, is_reviewed: true } : t)),
+      viewKey,
+    );
+    if (unreviewedAffected > 0) adjustUnreviewedCount(-unreviewedAffected);
+    pushToast(`Marked ${ids.length} transactions reviewed`, true);
+
+    try {
+      await trackLocalMutation(api.bulkUpdateTransactions(ids, { is_reviewed: true }));
+    } catch (err) {
+      invalidateCache(["transactions:", ...ANALYTICS_CACHE_PREFIXES]);
+      triggerRefresh();
+      pushToast(err instanceof Error ? err.message : "Failed to review selected transactions");
+    }
   };
 
   const handleApproveCategorized = async () => {
     if (autoCategorizedIds.length === 0) return;
-    const count = await api.bulkUpdateTransactions(autoCategorizedIds, { is_reviewed: true });
+    const ids = [...autoCategorizedIds];
+    const idSet = new Set(ids);
+    const viewKey = activeViewKeyRef.current;
+
     setSelectedIds(new Set());
-    triggerRefresh();
-    pushToast(`Approved ${count} auto-categorized transactions`, true);
+    mutateVisibleList(
+      (cur) =>
+        filterMode === "triage"
+          ? cur.filter((t) => !idSet.has(t.id))
+          : cur.map((t) => (idSet.has(t.id) ? { ...t, is_reviewed: true } : t)),
+      viewKey,
+    );
+    adjustUnreviewedCount(-ids.length);
+    pushToast(`Approved ${ids.length} auto-categorized transactions`, true);
+
+    try {
+      await trackLocalMutation(api.bulkUpdateTransactions(ids, { is_reviewed: true }));
+    } catch (err) {
+      invalidateCache(["transactions:", ...ANALYTICS_CACHE_PREFIXES]);
+      triggerRefresh();
+      pushToast(err instanceof Error ? err.message : "Failed to approve categorized transactions");
+    }
+  };
+
+  const handleApplySimilar = async (saveRule: boolean) => {
+    if (!similarPrompt || applyingSimilar) return;
+    setApplyingSimilar(true);
+    const prompt = similarPrompt;
+    const idSet = new Set(prompt.matchingIds);
+    const viewKey = activeViewKeyRef.current;
+
+    try {
+      if (prompt.kind === "category") {
+        const count = await trackLocalMutation(
+          api.bulkUpdateTransactions(prompt.matchingIds, {
+            category_id: prompt.categoryId,
+          }),
+        );
+        mutateVisibleList(
+          (cur) =>
+            cur.map((t) =>
+              idSet.has(t.id)
+                ? {
+                    ...t,
+                    category_id: prompt.categoryId,
+                    user_locked_category: Boolean(prompt.categoryId),
+                  }
+                : t,
+            ),
+          viewKey,
+        );
+        setSimilarPrompt(null);
+
+        if (saveRule) {
+          try {
+            await api.createRule({
+              name: `${prompt.merchantName} -> ${prompt.categoryName}`,
+              priority: 45,
+              is_enabled: true,
+              conditions: {
+                merchant_contains: prompt.merchantName,
+                direction: prompt.direction,
+              },
+              actions: {
+                set_category_id: prompt.categoryId,
+                mark_reviewed: true,
+              },
+              stop_processing: true,
+            });
+            invalidateCache(CACHE_KEYS.rules);
+            pushToast(
+              `Applied "${prompt.categoryName}" to ${count} matching transactions & saved rule`,
+              true,
+            );
+          } catch (ruleErr) {
+            pushToast(
+              `Applied "${prompt.categoryName}" to ${count} transactions, but failed to save rule: ${
+                ruleErr instanceof Error ? ruleErr.message : "unknown error"
+              }`,
+              true,
+            );
+          }
+        } else {
+          pushToast(`Applied "${prompt.categoryName}" to ${count} matching transactions`, true);
+        }
+      } else {
+        const count = await trackLocalMutation(
+          api.bulkUpdateTransactions(prompt.matchingIds, {
+            merchant_name: prompt.toMerchant,
+          }),
+        );
+        mutateVisibleList(
+          (cur) =>
+            cur.map((t) => (idSet.has(t.id) ? { ...t, merchant_name: prompt.toMerchant } : t)),
+          viewKey,
+        );
+        setSimilarPrompt(null);
+
+        if (saveRule) {
+          try {
+            await api.createRule({
+              name: `Rename ${prompt.fromMerchant} -> ${prompt.toMerchant}`,
+              priority: 45,
+              is_enabled: true,
+              conditions: {
+                merchant_contains: prompt.fromMerchant,
+                direction: prompt.direction,
+              },
+              actions: {
+                rename_merchant: prompt.toMerchant,
+              },
+              stop_processing: true,
+            });
+            invalidateCache(CACHE_KEYS.rules);
+            pushToast(
+              `Renamed ${count} matching transactions to "${prompt.toMerchant}" & saved rule`,
+              true,
+            );
+          } catch (ruleErr) {
+            pushToast(
+              `Renamed ${count} transactions to "${prompt.toMerchant}", but failed to save rule: ${
+                ruleErr instanceof Error ? ruleErr.message : "unknown error"
+              }`,
+              true,
+            );
+          }
+        } else {
+          pushToast(`Renamed ${count} matching transactions to "${prompt.toMerchant}"`, true);
+        }
+      }
+    } catch (err) {
+      pushToast(err instanceof Error ? err.message : "Failed to apply bulk update");
+    } finally {
+      setApplyingSimilar(false);
+    }
   };
 
   const createRuleFor = async (tx: Transaction) => {
     const catId = tx.category_id ?? tx.ai_suggested_category_id ?? "cat-shopping";
-    await api.createRule({
-      name: `${tx.merchant_name} -> ${catById.get(catId)?.name ?? "Category"}`,
-      priority: 45,
-      is_enabled: true,
-      conditions: {
-        merchant_contains: tx.merchant_name,
-        direction: tx.amount_cents < 0 ? "outflow" : "inflow",
-      },
-      actions: {
-        set_category_id: catId,
-        mark_reviewed: true,
-      },
-      stop_processing: true,
-    });
-    triggerRefresh();
-    pushToast(`Saved deterministic rule for "${tx.merchant_name}"`);
+    try {
+      await api.createRule({
+        name: `${tx.merchant_name} -> ${catById.get(catId)?.name ?? "Category"}`,
+        priority: 45,
+        is_enabled: true,
+        conditions: {
+          merchant_contains: tx.merchant_name,
+          direction: tx.amount_cents < 0 ? "outflow" : "inflow",
+        },
+        actions: {
+          set_category_id: catId,
+          mark_reviewed: true,
+        },
+        stop_processing: true,
+      });
+      const applied = await api.applyRules();
+      invalidateCache(["transactions:", CACHE_KEYS.rules, ...ANALYTICS_CACHE_PREFIXES]);
+      setSimilarPrompt(null);
+      triggerRefresh();
+      pushToast(
+        applied.updated_count > 0
+          ? `Saved rule for "${tx.merchant_name}" · updated ${applied.updated_count} matching ${applied.updated_count === 1 ? "transaction" : "transactions"}`
+          : `Saved deterministic rule for "${tx.merchant_name}"`,
+        applied.updated_count > 0,
+      );
+    } catch (err) {
+      pushToast(err instanceof Error ? err.message : "Failed to create rule");
+    }
   };
 
   const toggleQuickFilter = (token: string) => {
     const parts = search.trim().split(/\s+/).filter(Boolean);
     const has = parts.some((p) => p.toLowerCase() === token.toLowerCase());
+    let nextQuery: string;
     if (has) {
-      setSearch(parts.filter((p) => p.toLowerCase() !== token.toLowerCase()).join(" "));
+      nextQuery = parts.filter((p) => p.toLowerCase() !== token.toLowerCase()).join(" ");
     } else {
       if (token === "is:transfer" && filterMode === "triage") {
         setFilterMode("all");
       }
-      setSearch([...parts, token].join(" "));
+      nextQuery = [...parts, token].join(" ");
     }
+    setSearch(nextQuery);
+    setEffectiveSearch(nextQuery);
   };
 
   // Keyboard-first triage shortcuts: J/K, ↑/↓, V, A, C, T, S, X, /
@@ -459,13 +971,67 @@ export const TransactionsPage: React.FC = () => {
               <button
                 type="button"
                 className="btn btn-sm btn-ghost"
-                onClick={() => setSearch("")}
+                onClick={() => {
+                  setSearch("");
+                  setEffectiveSearch("");
+                }}
                 style={{ fontSize: 11, padding: "2px 7px" }}
               >
                 Clear
               </button>
             )}
           </div>
+
+          {similarPrompt && (
+            <div className="triage-similar-bar" role="status" data-testid="similar-tx-banner">
+              <span>
+                <Icon name="sparkles" size={12} />{" "}
+                {similarPrompt.kind === "category" ? (
+                  <>
+                    Found <strong className="tabular-nums">{similarPrompt.matchingIds.length}</strong>{" "}
+                    other <strong>{similarPrompt.merchantName}</strong>{" "}
+                    {similarPrompt.matchingIds.length === 1 ? "transaction" : "transactions"}.
+                  </>
+                ) : (
+                  <>
+                    Found <strong className="tabular-nums">{similarPrompt.matchingIds.length}</strong>{" "}
+                    other <strong>{similarPrompt.fromMerchant}</strong>{" "}
+                    {similarPrompt.matchingIds.length === 1 ? "transaction" : "transactions"}.
+                  </>
+                )}
+              </span>
+              <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
+                <button
+                  type="button"
+                  className="btn btn-sm btn-primary"
+                  data-testid="similar-tx-apply-btn"
+                  disabled={applyingSimilar}
+                  onClick={() => void handleApplySimilar(false)}
+                >
+                  {similarPrompt.kind === "category"
+                    ? `Apply "${similarPrompt.categoryName}" to all ${similarPrompt.matchingIds.length}`
+                    : `Rename all ${similarPrompt.matchingIds.length} to "${similarPrompt.toMerchant}"`}
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  data-testid="similar-tx-apply-rule-btn"
+                  disabled={applyingSimilar}
+                  onClick={() => void handleApplySimilar(true)}
+                >
+                  {similarPrompt.kind === "category" ? "Apply & save rule" : "Rename & save rule"}
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-icon btn-ghost"
+                  aria-label="Dismiss similar transactions suggestion"
+                  onClick={() => setSimilarPrompt(null)}
+                >
+                  <Icon name="x" size={12} />
+                </button>
+              </div>
+            </div>
+          )}
 
           {filterMode === "triage" && transactions.length > 0 && (
             <div className="triage-summary-bar" data-testid="triage-summary-bar">

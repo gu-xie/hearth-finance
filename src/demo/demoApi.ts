@@ -1806,9 +1806,10 @@ export const demoApi = {
 
   async bulkUpdateTransactions(
     ids: string[],
-    patch: Partial<Pick<Transaction, "is_reviewed" | "category_id" | "tag_ids">>,
+    patch: Partial<Pick<Transaction, "is_reviewed" | "category_id" | "merchant_name" | "tag_ids">>,
   ): Promise<number> {
     const idSet = new Set(ids);
+    const trimmedMerchant = patch.merchant_name?.trim() || undefined;
     const snapshots = state.transactions
       .filter((t) => idSet.has(t.id))
       .map((t) => ({ ...t, tag_ids: [...t.tag_ids] }));
@@ -1818,8 +1819,9 @@ export const demoApi = {
         state.transactions[i] = {
           ...tx,
           ...patch,
+          merchant_name: trimmedMerchant ?? tx.merchant_name,
           tag_ids: patch.tag_ids ? Array.from(new Set([...tx.tag_ids, ...patch.tag_ids])) : tx.tag_ids,
-          user_locked_category: patch.category_id !== undefined ? true : tx.user_locked_category,
+          user_locked_category: patch.category_id !== undefined ? Boolean(patch.category_id) : tx.user_locked_category,
         };
       }
     }

@@ -8,6 +8,7 @@ import type {
   Transaction,
 } from "../../contracts/types";
 import { useApp, usePrivacyBlurOptional } from "../../state/AppContext";
+import { CACHE_KEYS, getCached, setCached } from "../../state/dataCache";
 import {
   formatYearMonth,
   getCurrentYearMonth,
@@ -168,10 +169,18 @@ export const ReportsPage: React.FC = () => {
   const [hoveredIeIdx, setHoveredIeIdx] = useState<number | null>(null);
   const [activeSavedId, setActiveSavedId] = useState<string | null>(null);
 
-  const [transactions, setTransactions] = useState<Transaction[]>([]);
-  const [categories, setCategories] = useState<Category[]>([]);
-  const [netWorth, setNetWorth] = useState<NetWorthPoint[]>([]);
-  const [savedReports, setSavedReports] = useState<SavedReport[]>([]);
+  const [transactions, setTransactions] = useState<Transaction[]>(
+    () => getCached<Transaction[]>(CACHE_KEYS.transactions("all", "")) ?? [],
+  );
+  const [categories, setCategories] = useState<Category[]>(
+    () => getCached<Category[]>(CACHE_KEYS.categories) ?? [],
+  );
+  const [netWorth, setNetWorth] = useState<NetWorthPoint[]>(
+    () => getCached<NetWorthPoint[]>(CACHE_KEYS.netWorth(24)) ?? [],
+  );
+  const [savedReports, setSavedReports] = useState<SavedReport[]>(
+    () => getCached<SavedReport[]>(CACHE_KEYS.savedReports) ?? [],
+  );
   const [newReportName, setNewReportName] = useState("");
 
   useEffect(() => {
@@ -185,6 +194,10 @@ export const ReportsPage: React.FC = () => {
           api.getSavedReports(),
         ]);
         if (!cancelled) {
+          setCached(CACHE_KEYS.transactions("all", ""), txs);
+          setCached(CACHE_KEYS.categories, cats);
+          setCached(CACHE_KEYS.netWorth(24), nw);
+          setCached(CACHE_KEYS.savedReports, reps);
           setTransactions(txs);
           setCategories(cats);
           setNetWorth(nw);
