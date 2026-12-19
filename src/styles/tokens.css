@@ -1,6 +1,7 @@
 /* Hearth Money — Design Tokens (design/DESIGN_TOKENS.md)
  * Zero external webfonts, 100% offline system font stack.
  * Smoked-graphite dark (default) and crisp alabaster light themes.
+ * All semantic badge pairs achieve >= 6:1 WCAG AA contrast in both themes.
  */
 
 :root,
@@ -8,90 +9,101 @@
   color-scheme: dark;
 
   /* Surfaces */
-  --bg-canvas: #0f1115;
-  --bg-sidebar: #14171c;
-  --bg-surface: #191d24;
-  --card-bg: linear-gradient(180deg, rgba(255, 255, 255, 0.024) 0%, transparent 42%), var(--bg-surface);
-  --card-shadow: var(--specular-top);
-  --bg-surface-hover: rgba(44, 50, 61, 0.78);
-  --bg-surface-active: rgba(216, 224, 236, 0.14);
-  --bg-elevated: #232833;
-  --bg-input: rgba(13, 15, 18, 0.86);
-  --bg-glass: rgba(22, 24, 29, 0.78);
+  --bg-canvas: #101216;
+  --bg-sidebar: #15181e;
+  --bg-surface: #1c2028;
+  --bg-well: #14171d;
+  --card-bg: var(--bg-surface);
+  --card-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.04), 0 1px 2px rgba(0, 0, 0, 0.26);
+  --bg-surface-hover: #252a34;
+  --bg-surface-active: #2b3340;
+  --bg-elevated: #252a34;
+  --bg-input: #191d25;
+  --bg-glass: rgba(21, 24, 30, 0.88);
   --glass-backdrop: blur(18px) saturate(140%);
 
   /* Segmented Control */
-  --segmented-bg: var(--bg-input);
-  --segmented-active-bg: #272c35;
+  --segmented-bg: var(--bg-well);
+  --segmented-active-bg: var(--bg-surface);
   --segmented-active-fg: var(--text-primary);
-  --segmented-active-border: rgba(255, 255, 255, 0.12);
+  --segmented-active-border: var(--border-hairline);
 
   /* Specular Hairlines & Borders */
-  --specular-top: inset 0 1px 0 rgba(255, 255, 255, 0.085);
-  --border-specular: rgba(255, 255, 255, 0.14);
-  --border-hairline: rgba(235, 240, 248, 0.085);
-  --border-strong: rgba(235, 240, 248, 0.16);
-  --focus-ring: 0 0 0 2px rgba(216, 224, 236, 0.45);
+  --specular-top: inset 0 1px 0 rgba(255, 255, 255, 0.06);
+  --border-specular: rgba(255, 255, 255, 0.12);
+  --border-hairline: #303640;
+  --border-strong: #46505f;
+  --focus-ring: 0 0 0 2px #91b6ff;
 
   /* Ink & Neutral Focal Accent */
-  --text-primary: #f3f4f6;
-  --text-secondary: #c5cbd6;
-  --text-muted: #9aa3b2;
-  --text-faint: #7d8696;
-  --fg-disabled: #9ba3b0;
-  --bg-disabled: #272b33;
+  --text-primary: #f3f5f8;
+  --text-secondary: #c8cfda;
+  --text-muted: #aab4c4;
+  --text-faint: #99a5b6;
+  --fg-disabled: #8f98a6;
+  --bg-disabled: #252a34;
 
-  --accent: #6a7280;
-  --accent-hover: #5b6370;
-  --accent-text: #dde3ed;
-  --accent-soft: rgba(216, 224, 236, 0.11);
+  --accent: #5e6878;
+  --accent-hover: #505968;
+  --accent-text: #dce3ef;
+  --accent-soft: rgba(200, 207, 218, 0.11);
   --text-on-accent: #ffffff;
 
-  /* Explicit Confirm / Primary Action CTA (Emerald) */
-  --confirm-bg: #1e6b52;
-  --confirm-hover: #185843;
-  --confirm-fg: #f7fffb;
+  /* Explicit Confirm / Primary Action CTA (Hearth Emerald) */
+  --confirm-bg: #8ee0c2;
+  --confirm-hover: #75d4b2;
+  --confirm-fg: #0e2823;
 
-  /* Semantic Finance, Privacy & Status Tokens */
-  --green: #4ade9a;
-  --green-soft: rgba(74, 222, 154, 0.12);
-  --blue: #6cc0f5;
-  --blue-soft: rgba(108, 192, 245, 0.14);
-  --amber: #f0b44c;
-  --amber-soft: rgba(240, 180, 76, 0.15);
-  --red: #f98a98;
-  --red-soft: rgba(249, 138, 152, 0.15);
+  /* Semantic Finance, Privacy & Status Tokens (>= 6:1 contrast) */
+  --green: #7adbb8;
+  --green-soft: #17392e;
+  --blue: #91b6ff;
+  --blue-soft: #1c304f;
+  --amber: #f5c46b;
+  --amber-soft: #402f16;
+  --red: #ffa6b4;
+  --red-soft: #45232d;
+  --violet: #cfb2ff;
+  --violet-soft: #332749;
+  --orange: #fb923c;
+  --orange-soft: #432411;
 
-  /* Chart Series (Muted, Non-Neon) */
-  --chart-income: #4ade9a;
-  --chart-savings: #34d399;
-  --chart-expense-1: #7b889e;
-  --chart-expense-2: #6cc0f5;
-  --chart-expense-3: #9aa3b2;
-  --chart-expense-4: #f0b44c;
-  --chart-grid: rgba(235, 240, 248, 0.06);
+  /* Chart Series (Clean, Data-First) */
+  --chart-income: #7aa7ff;
+  --chart-savings: #7adbb8;
+  --chart-expense-1: #a78bfa;
+  --chart-expense-2: #60a5fa;
+  --chart-expense-3: #f59e6c;
+  --chart-expense-4: #f48ca3;
+  --chart-grid: rgba(235, 240, 248, 0.08);
 
   /* Typography */
   --font-display: "SF Pro Display", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
   --font-sans: "SF Pro Text", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
   --font-mono: "SF Mono", ui-monospace, Menlo, Consolas, monospace;
 
-  --text-xs: 11px;
-  --text-sm: 12px;
-  --text-md: 13px;
+  --text-xs: 12px;
+  --text-sm: 13px;
+  --text-md: 14px;
   --text-base: 14px;
   --text-lg: 16px;
-  --text-xl: 16px;
+  --text-xl: 18px;
 
   /* Layout Rhythm & Radii */
-  --topbar-height: 68px;
-  --sidebar-width: 224px;
+  --topbar-height: 60px;
+  --sidebar-width: 232px;
+  --sidebar-collapsed-width: 64px;
   --inspector-width: 340px;
 
-  --radius-xs: 4px;
-  --radius-sm: 9px;
+  --workspace-gap: 20px;
+  --kpi-gap: 14px;
+  --board-gap: 10px;
+  --board-inset: 8px;
+
+  --radius-xs: 5px;
+  --radius-sm: 8px;
   --radius-md: 12px;
-  --radius-lg: 18px;
+  --radius-lg: 16px;
   --radius-pill: 999px;
 
   /* Motion */
@@ -107,64 +119,72 @@
 [data-theme="light"] {
   color-scheme: light;
 
-  --bg-canvas: #f8f8f6;
-  --bg-sidebar: #ffffff;
+  /* Quiet Luminance Planes (Cool Alabaster Sidebar, Pure White Workspace, Recessed Column Wells) */
+  --bg-canvas: #ffffff;
+  --bg-sidebar: #f7f8fa;
   --bg-surface: #ffffff;
+  --bg-well: #f6f7f9;
   --card-bg: var(--bg-surface);
-  --card-shadow: 0 1px 2px rgba(15, 23, 42, 0.05), 0 1px 1px rgba(15, 23, 42, 0.02);
-  --bg-surface-hover: rgba(232, 236, 242, 0.85);
-  --bg-surface-active: rgba(45, 51, 61, 0.09);
+  --card-shadow: 0 1px 2px rgba(16, 24, 40, 0.04);
+  --bg-surface-hover: #f1f3f6;
+  --bg-surface-active: #e9edf2;
   --bg-elevated: #ffffff;
-  --bg-input: rgba(255, 255, 255, 0.96);
-  --bg-glass: rgba(248, 249, 251, 0.84);
+  --bg-input: #f3f4f7;
+  --bg-glass: rgba(255, 255, 255, 0.9);
   --glass-backdrop: blur(16px) saturate(130%);
 
   /* Segmented Control */
-  --segmented-bg: #eceef2;
-  --segmented-active-bg: #181b20;
-  --segmented-active-fg: #ffffff;
-  --segmented-active-border: transparent;
+  --segmented-bg: var(--bg-well);
+  --segmented-active-bg: var(--bg-surface);
+  --segmented-active-fg: var(--text-primary);
+  --segmented-active-border: var(--border-hairline);
 
-  --specular-top: inset 0 1px 0 rgba(255, 255, 255, 0.88);
+  --specular-top: inset 0 1px 0 rgba(255, 255, 255, 0.9);
   --border-specular: rgba(255, 255, 255, 0.92);
-  --border-hairline: rgba(22, 26, 34, 0.085);
-  --border-strong: rgba(22, 26, 34, 0.16);
-  --focus-ring: 0 0 0 2px rgba(45, 51, 61, 0.35);
+  --border-hairline: #e5e7eb;
+  --border-strong: #cdd3dc;
+  --focus-ring: 0 0 0 2px #1662c9;
 
-  --text-primary: #15181e;
-  --text-secondary: #434956;
-  --text-muted: #5c6473;
-  --text-faint: #767f8f;
+  --text-primary: #17191d;
+  --text-secondary: #414855;
+  --text-muted: #5a6473;
+  --text-faint: #616b7b;
   --fg-disabled: #535a66;
   --bg-disabled: #dfe3e9;
 
   --accent: #2d333d;
   --accent-hover: #1f242c;
-  --accent-text: #2d333d;
-  --accent-soft: rgba(45, 51, 61, 0.08);
+  --accent-text: #17191d;
+  --accent-soft: #eef1f5;
   --text-on-accent: #ffffff;
 
-  --confirm-bg: #1b644c;
-  --confirm-hover: #14513d;
+  /* Explicit Confirm / Primary Action CTA (Hearth Emerald) */
+  --confirm-bg: #145744;
+  --confirm-hover: #0f4536;
   --confirm-fg: #ffffff;
 
-  --green: #0d6949;
-  --green-soft: rgba(13, 105, 73, 0.11);
-  --blue: #125c8c;
-  --blue-soft: rgba(18, 92, 140, 0.11);
+  /* Semantic Finance, Privacy & Status Tokens (>= 6:1 contrast) */
+  --green: #12674e;
+  --green-soft: #e4f5eb;
+  --blue: #114fa6;
+  --blue-soft: #e8f0ff;
   --amber: #854803;
-  --amber-soft: rgba(133, 72, 3, 0.12);
-  --red: #b01c37;
-  --red-soft: rgba(176, 28, 55, 0.11);
+  --amber-soft: #fff2cc;
+  --red: #a91f39;
+  --red-soft: #fde8ed;
+  --violet: #6533a6;
+  --violet-soft: #efe7fb;
+  --orange: #9a3412;
+  --orange-soft: #ffedd5;
 
-  --chart-income: #0d6949;
-  --chart-savings: #186a50;
-  --chart-expense-1: #5a6475;
-  --chart-expense-2: #125c8c;
-  --chart-expense-3: #8a93a3;
-  --chart-expense-4: #b5650d;
-  --chart-grid: rgba(22, 26, 34, 0.07);
+  --chart-income: #1662c9;
+  --chart-savings: #12674e;
+  --chart-expense-1: #7c5cd6;
+  --chart-expense-2: #2478cc;
+  --chart-expense-3: #d96b1f;
+  --chart-expense-4: #c74165;
+  --chart-grid: rgba(23, 25, 29, 0.07);
 
-  --shadow-popover: 0 12px 32px rgba(16, 20, 28, 0.12), 0 2px 8px rgba(16, 20, 28, 0.08);
-  --shadow-modal: 0 20px 60px rgba(16, 20, 28, 0.18), 0 4px 16px rgba(16, 20, 28, 0.1);
+  --shadow-popover: 0 12px 32px rgba(16, 20, 28, 0.1), 0 2px 8px rgba(16, 20, 28, 0.06);
+  --shadow-modal: 0 20px 60px rgba(16, 20, 28, 0.16), 0 4px 16px rgba(16, 20, 28, 0.08);
 }

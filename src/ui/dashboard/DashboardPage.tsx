@@ -1,5 +1,4 @@
-import { BalanceSky } from "../shared/BalanceSky";
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import { api, ApiError } from "../../contracts/api";
 import type {
   Account,
@@ -7,17 +6,28 @@ import type {
   Connection,
   NetWorthPoint,
   RecurringSeries,
+  SpendPulseReport,
+  Transaction,
 } from "../../contracts/types";
 import { useApp } from "../../state/AppContext";
 import { CACHE_KEYS, getCached, setCached } from "../../state/dataCache";
-import { formatYearMonth, getCurrentYearMonth } from "../../utils/date";
+import { formatYearMonth, getCurrentYearMonth, shiftYearMonth } from "../../utils/date";
+import { BoardColumn, FinanceCard, HouseholdAvatars } from "../shared/BoardPrimitives";
 import { Icon } from "../shared/Icon";
+import { DotMatrixViz, HairlineSparkViz, ProportionalMeterViz } from "../shared/KpiMicroViz";
 import { MoneyCell } from "../shared/MoneyCell";
 import { NetWorthChart, type NetWorthTimeframe } from "../shared/NetWorthChart";
 import { SankeyChart } from "../shared/SankeyChart";
 import { VariancePill } from "../shared/VariancePill";
 
 type VaultConnectionState = "ready" | "not_paired" | "offline";
+type DashboardTab = "overview" | "board";
+
+function formatShortUtcDate(isoDate: string): string {
+  const parsed = new Date(`${isoDate}T00:00:00Z`);
+  if (Number.isNaN(parsed.getTime())) return isoDate;
+  return parsed.toLocaleDateString("en-US", { month: "short", day: "numeric", timeZone: "UTC" });
+}
 
 export const DashboardPage: React.FC = () => {
   const {
@@ -28,12 +38,15 @@ export const DashboardPage: React.FC = () => {
     unreviewedCount,
     pushToast,
     currentUser,
+    users,
     edition,
     demoMode,
+    privacyBlur,
     enterInteractiveDemo,
     sandboxBusy,
     loadSampleData,
     navigateToTransactions,
+    setNewTxModalOpen,
     openManualAccountModal,
     openConnectionModal,
     vaultConnectionPhase,
@@ -47,18 +60,30 @@ export const DashboardPage: React.FC = () => {
   const cachedConnections = getCached<Connection[]>(CACHE_KEYS.connections);
   const cachedCashFlow = getCached<CashFlowReport>(CACHE_KEYS.cashFlow(currentMonth));
   const cachedRecurring = getCached<RecurringSeries[]>(CACHE_KEYS.recurring);
+  const cachedSpendPulse = getCached<SpendPulseReport>(
+    CACHE_KEYS.spendPulse(currentMonth, "avg_6m", true),
+  );
   const hasWarmCache = cachedAccounts !== undefined && cachedNetWorth !== undefined;
 
   const [accounts, setAccounts] = useState<Account[]>(() => cachedAccounts ?? []);
   const [netWorth, setNetWorth] = useState<NetWorthPoint[]>(() => cachedNetWorth ?? []);
   const [connections, setConnections] = useState<Connection[]>(() => cachedConnections ?? []);
   const [cashFlow, setCashFlow] = useState<CashFlowReport | null>(() => cachedCashFlow ?? null);
+  const [incomeHistory, setIncomeHistory] = useState<number[]>(() =>
+    cachedCashFlow ? [cachedCashFlow.income_cents] : [],
+  );
+  const [prevMonthIncomeCents, setPrevMonthIncomeCents] = useState<number | null>(null);
   const [recurring, setRecurring] = useState<RecurringSeries[]>(() => cachedRecurring ?? []);
+  const [spendPulse, setSpendPulse] = useState<SpendPulseReport | null>(
+    () => cachedSpendPulse ?? null,
+  );
+  const [unreviewedTxs, setUnreviewedTxs] = useState<Transaction[]>([]);
   const [vaultState, setVaultState] = useState<VaultConnectionState>("ready");
   const [vaultMessage, setVaultMessage] = useState<string | null>(null);
   const [loaded, setLoaded] = useState(() => hasWarmCache);
 
   const [timeframe, setTimeframe] = useState<NetWorthTimeframe>("1Y");
+  const [activeTab, setActiveTab] = useState<DashboardTab>("overview");
 
   useEffect(() => {
     let cancelled = false;
@@ -82,9 +107,48 @@ export const DashboardPage: React.FC = () => {
         setConnections(conns);
         setCashFlow(cf);
         setRecurring(rec);
+        setIncomeHistory((prev) => (prev.length > 1 ? prev : [cf.income_cents]));
         setVaultState("ready");
         setVaultMessage(null);
         setLoaded(true);
+
+        // Non-blocking enrichment for 6-month income sparkline & Household Board columns.
+        if (accts.length > 0) {
+          const priorMonths = [5, 4, 3, 2, 1].map((offset) => shiftYearMonth(currentMonth, -offset));
+          const [priorCashFlows, pulseRes, triageRes] = await Promise.all([
+            Promise.all(priorMonths.map((m) => api.getCashFlow(m).catch(() => null))),
+            api
+              .getSpendPulse({ month: currentMonth, baseline: "avg_6m", pace_adjusted: true })
+              .catch(() => null),
+            api.getTransactions({ unreviewed_only: true }).catch(() => null),
+          ]);
+          if (cancelled) return;
+
+          const hist = [
+            ...priorCashFlows.map((item) => item?.income_cents ?? 0),
+            cf.income_cents,
+          ];
+          setIncomeHistory(hist);
+          const prevMonthCf = priorCashFlows[priorCashFlows.length - 1];
+          setPrevMonthIncomeCents(
+            prevMonthCf && typeof prevMonthCf.income_cents === "number"
+              ? prevMonthCf.income_cents
+              : null,
+          );
+
+          if (pulseRes && Array.isArray(pulseRes.rows)) {
+            setCached(CACHE_KEYS.spendPulse(currentMonth, "avg_6m", true), pulseRes);
+            setSpendPulse(pulseRes);
+          }
+          if (Array.isArray(triageRes)) {
+            setUnreviewedTxs(triageRes.slice(0, 4));
+          }
+        } else {
+          setIncomeHistory([]);
+          setPrevMonthIncomeCents(null);
+          setSpendPulse(null);
+          setUnreviewedTxs([]);
+        }
       } catch (err) {
         if (!cancelled) {
           if (err instanceof ApiError && err.code === "vault_not_paired") {
@@ -112,6 +176,37 @@ export const DashboardPage: React.FC = () => {
   const latestNw = netWorth[netWorth.length - 1];
   const prevNw = netWorth[Math.max(0, netWorth.length - 2)];
   const nwDelta = latestNw && prevNw ? latestNw.net_worth_cents - prevNw.net_worth_cents : 0;
+  const nwDeltaPct = useMemo(() => {
+    if (netWorth.length < 2 || !latestNw || !prevNw || prevNw.net_worth_cents === 0) return null;
+    return ((latestNw.net_worth_cents - prevNw.net_worth_cents) / Math.abs(prevNw.net_worth_cents)) * 100;
+  }, [netWorth.length, latestNw, prevNw]);
+
+  const incomeDeltaPct = useMemo(() => {
+    if (!cashFlow || prevMonthIncomeCents === null || prevMonthIncomeCents <= 0) return null;
+    return ((cashFlow.income_cents - prevMonthIncomeCents) / prevMonthIncomeCents) * 100;
+  }, [cashFlow, prevMonthIncomeCents]);
+
+  const spendingRatioPct = useMemo(() => {
+    if (!cashFlow || cashFlow.income_cents <= 0) return null;
+    return Math.round((Math.abs(cashFlow.expenses_cents) / cashFlow.income_cents) * 100);
+  }, [cashFlow]);
+
+  const topSpendPulseRows = useMemo(() => {
+    const rows = spendPulse?.rows ?? [];
+    return [...rows]
+      .sort((a, b) => Math.abs(b.delta_cents) - Math.abs(a.delta_cents))
+      .slice(0, 4);
+  }, [spendPulse]);
+
+  const accountNameById = useMemo(
+    () => new Map(accounts.map((a) => [a.id, a.name])),
+    [accounts],
+  );
+
+  const activeRecurring = useMemo(
+    () => recurring.filter((r) => r.status !== "paused" && r.status !== "canceled"),
+    [recurring],
+  );
 
   const handleSankeySelect = (label: string, kind: "income" | "expense" | "savings") => {
     if (kind === "savings") return;
@@ -123,8 +218,8 @@ export const DashboardPage: React.FC = () => {
   const isVaultUnavailable = loaded && !demoMode && vaultState !== "ready";
   const isEmptyVault = loaded && vaultState === "ready" && accounts.length === 0;
   const canSeedSample = demoMode || currentUser?.role === "admin";
+  const needsAttention = connections.some((connection) => connection.status !== "healthy");
 
-  const needsAttention = connections.some(connection => connection.status !== "healthy");
   const connectionHealth = (
     <div className="card">
       <div className="card-header">
@@ -157,34 +252,30 @@ export const DashboardPage: React.FC = () => {
       ) : (
         <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
           {connections.map((c) => (
-            <div
-              key={c.id} className="dashboard-row"
-            >
+            <div key={c.id} className="dashboard-row">
               <div style={{ minWidth: 0 }}>
-                <div style={{ display: "flex", alignItems: "center", gap: 7, fontWeight: 500, fontSize: 12 }}>
+                <div style={{ display: "flex", alignItems: "center", gap: 7, fontWeight: 500, fontSize: 12.5 }}>
                   <span className={`status-dot ${c.status}`} />
                   <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
                     {c.display_name}
                   </span>
                 </div>
-                <div style={{ fontSize: 11, color: "var(--text-muted)", marginTop: 2 }}>
+                <div style={{ fontSize: 11.5, color: "var(--text-muted)", marginTop: 2 }}>
                   {c.status === "healthy"
                     ? `Synced ${c.last_sync_at?.slice(11, 16) ?? "recently"} UTC`
                     : c.last_error ?? c.status}
                 </div>
               </div>
-              {c.status === "needs_reauth" ? (
+              {c.status === "needs_reauth" || c.status === "error" ? (
                 <button
                   type="button"
                   className="btn btn-sm btn-primary"
-                  onClick={() => void simulateSync()}
+                  onClick={() => setRoute("accounts")}
                 >
                   Reconnect
                 </button>
               ) : (
-                <span className="badge badge-local" style={{ fontSize: 10 }}>
-                  Healthy
-                </span>
+                <span className="pill-badge tone-green">Healthy</span>
               )}
             </div>
           ))}
@@ -198,11 +289,11 @@ export const DashboardPage: React.FC = () => {
       <div className="card-header">
         <h2 className="card-title">Upcoming Bills &amp; Alerts</h2>
         <button type="button" className="btn btn-sm btn-ghost" onClick={() => setRoute("recurring")}>
-          All ({recurring.length})
+          All ({activeRecurring.length})
         </button>
       </div>
 
-      {recurring.length === 0 ? (
+      {activeRecurring.length === 0 ? (
         <div className="empty-state" style={{ padding: "20px 14px" }}>
           <div className="empty-state-icon">
             <Icon name="recurring" size={16} />
@@ -219,15 +310,15 @@ export const DashboardPage: React.FC = () => {
         </div>
       ) : (
         <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-          {recurring.slice(0, 5).map((r) => (
-            <div
-              key={r.id} className="dashboard-row bill-row"
-            >
-              <span className="bill-mark" aria-hidden="true">{r.merchant_name.slice(0, 1)}</span>
+          {activeRecurring.slice(0, 5).map((r) => (
+            <div key={r.id} className="dashboard-row bill-row">
+              <span className="bill-mark" aria-hidden="true">
+                {r.merchant_name.slice(0, 1)}
+              </span>
               <div style={{ minWidth: 0 }}>
-                <div style={{ fontWeight: 500, fontSize: 12 }}>{r.merchant_name}</div>
-                <div style={{ fontSize: 11, color: "var(--text-muted)" }} className="tabular-nums">
-                  Due <time dateTime={r.next_expected_date}>{new Date(r.next_expected_date + "T00:00:00Z").toLocaleDateString("en-US", { month: "short", day: "numeric", timeZone: "UTC" })}</time> · {r.cadence}
+                <div style={{ fontWeight: 500, fontSize: 12.5 }}>{r.merchant_name}</div>
+                <div style={{ fontSize: 11.5, color: "var(--text-muted)" }} className="tabular-nums">
+                  Due <time dateTime={r.next_expected_date}>{formatShortUtcDate(r.next_expected_date)}</time> · {r.cadence}
                 </div>
               </div>
               <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
@@ -243,11 +334,158 @@ export const DashboardPage: React.FC = () => {
     </div>
   );
 
-  const panels = (
+  const heroKpiStrip = (
+    <section className="kpi-hero-grid" aria-label="Key household metrics">
+      {/* KPI 1: Household Net Worth + Dot-Matrix Equalizer */}
+      <div className="kpi-hero-card">
+        <div className="kpi-hero-head">
+          <span className="kpi-hero-label">
+            <span className="kpi-hero-icon tone-orange" aria-hidden="true">
+              <Icon name="wallet" size={12} />
+            </span>
+            <span>Balance overview</span>
+          </span>
+          {nwDeltaPct !== null ? (
+            <span className={`pill-badge tabular-nums ${nwDeltaPct >= 0 ? "tone-green" : "tone-red"} ${privacyBlur ? "privacy-blur" : ""}`}>
+              {nwDeltaPct >= 0 ? "↑" : "↓"} {Math.abs(nwDeltaPct).toFixed(1)}%
+            </span>
+          ) : (
+            <button
+              type="button"
+              className="kpi-hero-action"
+              onClick={() => setRoute("accounts")}
+              aria-label="Open Accounts"
+              title="Open Accounts"
+            >
+              <Icon name="arrow-up-right" size={12} />
+            </button>
+          )}
+        </div>
+        <div>
+          <div className="kpi-hero-figure">
+            <MoneyCell cents={latestNw?.net_worth_cents ?? 0} />
+          </div>
+          <div className="kpi-hero-sub">
+            <span>Total Net Worth</span>
+            {netWorth.length >= 2 && (
+              <>
+                <span>·</span>
+                <span className="tabular-nums">
+                  <MoneyCell cents={nwDelta} showSign /> MoM
+                </span>
+              </>
+            )}
+          </div>
+        </div>
+        <DotMatrixViz
+          values={netWorth.map((p) => p.net_worth_cents)}
+          label="12-month net worth trend"
+        />
+      </div>
+
+      {/* KPI 2: Monthly Income + Hairline Bar Sparkline */}
+      <div className="kpi-hero-card">
+        <div className="kpi-hero-head">
+          <span className="kpi-hero-label">
+            <span className="kpi-hero-icon tone-blue" aria-hidden="true">
+              <Icon name="calendar" size={12} />
+            </span>
+            <span>Monthly income</span>
+          </span>
+          <button
+            type="button"
+            className="kpi-hero-action"
+            onClick={() => setRoute("reports")}
+            aria-label="Open Reports"
+            title="Open Reports"
+          >
+            <Icon name="arrow-up-right" size={12} />
+          </button>
+        </div>
+        <div>
+          <div className="kpi-hero-figure">
+            <MoneyCell cents={cashFlow?.income_cents ?? 0} />
+          </div>
+          <div className="kpi-hero-sub">
+            {incomeDeltaPct !== null ? (
+              <>
+                <span
+                  className={`tabular-nums ${privacyBlur ? "privacy-blur" : ""}`}
+                  style={{
+                    fontWeight: 600,
+                    color: incomeDeltaPct >= 0 ? "var(--green)" : "var(--red)",
+                  }}
+                >
+                  {incomeDeltaPct >= 0 ? "+" : ""}
+                  {incomeDeltaPct.toFixed(1)}%
+                </span>
+                <span>vs last month</span>
+              </>
+            ) : (
+              <span>{formatYearMonth(cashFlow?.month ?? currentMonth, "long")} inflows</span>
+            )}
+          </div>
+        </div>
+        <HairlineSparkViz
+          values={incomeHistory}
+          label="6-month household income history"
+        />
+      </div>
+
+      {/* KPI 3: Monthly Spending + Rounded Proportional Meter */}
+      <div className="kpi-hero-card">
+        <div className="kpi-hero-head">
+          <span className="kpi-hero-label">
+            <span className="kpi-hero-icon tone-green" aria-hidden="true">
+              <Icon name="credit-card" size={12} />
+            </span>
+            <span>Spending</span>
+          </span>
+          <button
+            type="button"
+            className="kpi-hero-action"
+            onClick={() => setRoute("spend-pulse")}
+            aria-label="Open Spend Pulse"
+            title="Open Spend Pulse"
+          >
+            <Icon name="arrow-up-right" size={12} />
+          </button>
+        </div>
+        <div>
+          <div className="kpi-hero-figure">
+            <MoneyCell cents={cashFlow?.expenses_cents ?? 0} />
+          </div>
+          <div className="kpi-hero-sub">
+            {spendingRatioPct !== null ? (
+              <span className={privacyBlur ? "privacy-blur" : ""}>
+                <strong className="tabular-nums" style={{ color: "var(--text-primary)" }}>
+                  {spendingRatioPct}%
+                </strong>{" "}
+                of income spent
+              </span>
+            ) : (
+              <span className={privacyBlur ? "privacy-blur" : ""}>
+                {privacyBlur ? "Hidden by Privacy Blur" : "No income recorded this month"}
+              </span>
+            )}
+          </div>
+        </div>
+        <ProportionalMeterViz
+          ratioPct={spendingRatioPct}
+          label={
+            spendingRatioPct !== null
+              ? `${spendingRatioPct}% of monthly income spent`
+              : "No income recorded this month"
+          }
+        />
+      </div>
+    </section>
+  );
+
+  const overviewPanels = (
     <div className="dashboard-panels">
       <div className="dashboard-primary">
         <div className="card portfolio">
-          <BalanceSky />
           <div className="card-header" style={{ alignItems: "flex-start" }}>
             <div>
               <div className="section-label">Household Net Worth</div>
@@ -257,7 +495,7 @@ export const DashboardPage: React.FC = () => {
                 </span>
                 {netWorth.length >= 2 && (
                   <span
-                    className={`badge tabular-nums ${nwDelta >= 0 ? "badge-local" : "variance-spike"}`}
+                    className={`pill-badge tabular-nums ${nwDelta >= 0 ? "tone-green" : "tone-red"}`}
                   >
                     <MoneyCell cents={nwDelta} showSign /> MoM
                   </span>
@@ -304,7 +542,7 @@ export const DashboardPage: React.FC = () => {
             <button
               type="button"
               className="btn btn-sm btn-ghost"
-              onClick={() => setRoute("transactions")}
+              onClick={() => navigateToTransactions("", "triage")}
             >
               {unreviewedCount} items in Triage Inbox →
             </button>
@@ -314,10 +552,12 @@ export const DashboardPage: React.FC = () => {
         <div className="card cash-flow">
           <div className="card-header">
             <div>
-              <h2 className="card-title">Cash Flow — {formatYearMonth(cashFlow?.month ?? currentMonth, "long")}</h2>
-              <div style={{ fontSize: 11, color: "var(--text-muted)" }}>
+              <h2 className="card-title">
+                Cash Flow — {formatYearMonth(cashFlow?.month ?? currentMonth, "long")}
+              </h2>
+              <div style={{ fontSize: 12, color: "var(--text-muted)" }}>
                 Transfers excluded · Select a flow to explore · Savings rate{" "}
-                <strong className="tabular-nums" style={{ color: "var(--green)" }}>
+                <strong className={`tabular-nums ${privacyBlur ? "privacy-blur" : ""}`} style={{ color: "var(--green)" }}>
                   {cashFlow?.savings_rate_pct ?? 0}%
                 </strong>
               </div>
@@ -328,20 +568,271 @@ export const DashboardPage: React.FC = () => {
           </div>
           {!isEmptyVault && cashFlow && (
             <dl className="cash-summary">
-              <div><dt>Income</dt><dd><MoneyCell cents={cashFlow.income_cents} /></dd></div>
-              <div><dt>Spending</dt><dd><MoneyCell cents={cashFlow.expenses_cents} /></dd></div>
-              <div><dt>Net savings</dt><dd><MoneyCell cents={cashFlow.net_savings_cents} colorize /></dd></div>
+              <div>
+                <dt>Income</dt>
+                <dd>
+                  <MoneyCell cents={cashFlow.income_cents} />
+                </dd>
+              </div>
+              <div>
+                <dt>Spending</dt>
+                <dd>
+                  <MoneyCell cents={cashFlow.expenses_cents} />
+                </dd>
+              </div>
+              <div>
+                <dt>Net savings</dt>
+                <dd>
+                  <MoneyCell cents={cashFlow.net_savings_cents} colorize />
+                </dd>
+              </div>
             </dl>
           )}
           {cashFlow && <SankeyChart report={cashFlow} onSelectGroup={handleSankeySelect} />}
         </div>
-
       </div>
+
       <div className="dashboard-rail">
         {needsAttention ? connectionHealth : upcomingBills}
         {needsAttention ? upcomingBills : connectionHealth}
       </div>
     </div>
+  );
+
+  const boardView = (
+    <div className="board-grid" data-testid="dashboard-board-view">
+      {/* Column 1: Upcoming Bills */}
+      <BoardColumn
+        icon="calendar"
+        title="Upcoming Bills"
+        count={activeRecurring.length}
+        addLabel="View all recurring"
+        onAdd={() => setRoute("recurring")}
+        emptyText="No recurring bills detected yet."
+      >
+        {activeRecurring.slice(0, 4).map((r) => (
+          <FinanceCard
+            key={r.id}
+            categoryLabel={r.cadence}
+            categoryIcon="recurring"
+            badgeLabel={r.status === "price_hike" ? "Price hike" : "Scheduled"}
+            badgeTone={r.status === "price_hike" ? "red" : "green"}
+            title={r.merchant_name}
+            amountCents={Math.abs(r.last_amount_cents)}
+            footerLeft={
+              <>
+                <Icon name="calendar" size={11} />
+                <span>Due {formatShortUtcDate(r.next_expected_date)}</span>
+              </>
+            }
+            footerRight={r.cadence}
+            onClick={() => navigateToTransactions(r.merchant_name, "all")}
+          />
+        ))}
+      </BoardColumn>
+
+      {/* Column 2: Spend Pulse */}
+      <BoardColumn
+        icon="pulse"
+        title="Spend Pulse"
+        count={spendPulse?.rows?.length ?? 0}
+        addLabel="Open Spend Pulse"
+        onAdd={() => setRoute("spend-pulse")}
+        emptyText="No spending variance data for this month."
+      >
+        {topSpendPulseRows.map((row) => {
+          const base = Math.max(Math.abs(row.baseline_cents), 1);
+          const pct = Math.min(100, Math.round((Math.abs(row.current_cents) / base) * 100));
+          const tone =
+            row.variance_pct > 10 ? "red" : row.variance_pct <= 0 ? "green" : "amber";
+          const roundedPct = Math.round(row.variance_pct);
+          const sign = roundedPct > 0 ? "+" : "";
+          return (
+            <FinanceCard
+              key={row.category_id}
+              categoryLabel={row.group_name}
+              categoryIcon="tag"
+              badgeLabel={privacyBlur ? "••%" : `${sign}${roundedPct}%`}
+              badgeTone={tone}
+              title={row.category_name}
+              amountCents={Math.abs(row.current_cents)}
+              amountSuffix={
+                <>
+                  / <MoneyCell cents={Math.abs(row.baseline_cents)} />
+                </>
+              }
+              progressPct={pct}
+              progressTone={tone}
+              footerLeft={`${row.transaction_count} ${row.transaction_count === 1 ? "tx" : "txs"}`}
+              footerRight="vs 6-mo avg"
+              onClick={() => {
+                const q = row.category_name.includes(" ")
+                  ? `category:"${row.category_name}"`
+                  : `category:${row.category_name}`;
+                navigateToTransactions(q, "all");
+              }}
+            />
+          );
+        })}
+      </BoardColumn>
+
+      {/* Column 3: Needs Review */}
+      <BoardColumn
+        icon="inbox"
+        title="Needs Review"
+        count={unreviewedCount}
+        addLabel="Open Triage Inbox"
+        onAdd={() => navigateToTransactions("", "triage")}
+        emptyText="Inbox zero — everything is reviewed."
+      >
+        {unreviewedTxs.map((tx) => (
+          <FinanceCard
+            key={tx.id}
+            categoryLabel={tx.is_pending ? "Pending" : "Triage"}
+            categoryIcon="inbox"
+            badgeLabel={tx.is_pending ? "Pending" : "Unreviewed"}
+            badgeTone="amber"
+            title={tx.merchant_name || tx.raw_name}
+            amountCents={tx.amount_cents}
+            footerLeft={
+              <>
+                <Icon name="calendar" size={11} />
+                <span>{formatShortUtcDate(tx.posted_date)}</span>
+              </>
+            }
+            footerRight={accountNameById.get(tx.account_id) ?? "Account"}
+            onClick={() => navigateToTransactions(tx.merchant_name || tx.raw_name, "triage")}
+          />
+        ))}
+      </BoardColumn>
+
+      {/* Column 4: Income & Savings */}
+      <BoardColumn
+        icon="trending-up"
+        title="Income & Savings"
+        count={(cashFlow?.income_sources?.length ?? 0) + (cashFlow ? 1 : 0)}
+        addLabel="Log transaction"
+        onAdd={() => setNewTxModalOpen(true)}
+        emptyText="No income recorded this month."
+      >
+        {cashFlow && (
+          <FinanceCard
+            categoryLabel="Net Savings"
+            categoryIcon="piggy-bank"
+            badgeLabel={
+              privacyBlur
+                ? "••%"
+                : cashFlow.savings_rate_pct >= 20
+                  ? `${cashFlow.savings_rate_pct}% rate`
+                  : `${cashFlow.savings_rate_pct}%`
+            }
+            badgeTone={cashFlow.net_savings_cents >= 0 ? "violet" : "red"}
+            title={`${formatYearMonth(cashFlow.month, "long")} Retained`}
+            amountCents={cashFlow.net_savings_cents}
+            showSign
+            colorizeAmount
+            progressPct={Math.max(0, Math.min(100, cashFlow.savings_rate_pct))}
+            progressTone={cashFlow.net_savings_cents >= 0 ? "violet" : "red"}
+            footerLeft="After expenses"
+            footerRight="Transfers excluded"
+            onClick={() => setRoute("reports")}
+          />
+        )}
+        {(cashFlow?.income_sources ?? []).slice(0, 3).map((grp) => (
+          <FinanceCard
+            key={grp.label}
+            categoryLabel="Income"
+            categoryIcon="trending-up"
+            badgeLabel="Deposited"
+            badgeTone="green"
+            title={grp.label}
+            amountCents={grp.amount_cents}
+            showSign
+            footerLeft={formatYearMonth(cashFlow?.month ?? currentMonth, "short")}
+            footerRight="Inflow"
+            onClick={() => handleSankeySelect(grp.label, "income")}
+          />
+        ))}
+      </BoardColumn>
+    </div>
+  );
+
+  const populatedDashboard = (
+    <>
+      <div className="overview-heading-row">
+        <div>
+          <h1 className="overview-title">Financial overview</h1>
+          <p className="overview-subtitle">
+            {formatYearMonth(cashFlow?.month ?? currentMonth, "long")} income, spending, net worth &amp; commitments
+          </p>
+        </div>
+        <HouseholdAvatars users={users} currentUser={currentUser} />
+      </div>
+
+      {heroKpiStrip}
+
+      <div className="workspace-toolbar" role="region" aria-label="Dashboard workspace views">
+        <div className="workspace-toolbar-left">
+          <span className="workspace-toolbar-title">Household finances</span>
+          <div className="workspace-tabs" role="tablist" aria-label="Dashboard view mode">
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeTab === "overview"}
+              className={`workspace-tab-btn ${activeTab === "overview" ? "active" : ""}`}
+              onClick={() => setActiveTab("overview")}
+            >
+              <Icon name="dashboard" size={14} />
+              <span>Overview</span>
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeTab === "board"}
+              className={`workspace-tab-btn ${activeTab === "board" ? "active" : ""}`}
+              onClick={() => setActiveTab("board")}
+            >
+              <Icon name="board" size={14} />
+              <span>Board</span>
+            </button>
+          </div>
+          <button
+            type="button"
+            className="workspace-tab-btn"
+            onClick={() => navigateToTransactions("", "all")}
+          >
+            <Icon name="list" size={14} />
+            <span>Ledger</span>
+          </button>
+        </div>
+
+        <div className="workspace-toolbar-right">
+          {needsAttention && (
+            <button
+              type="button"
+              className="pill-badge tone-red"
+              style={{ border: "none", cursor: "pointer" }}
+              onClick={() => setRoute("accounts")}
+            >
+              <Icon name="alert" size={11} />
+              <span>Connection needs attention</span>
+            </button>
+          )}
+          <span className="btn btn-sm" style={{ cursor: "default" }}>
+            <Icon name="calendar" size={13} />
+            <span className="tabular-nums">{formatYearMonth(cashFlow?.month ?? currentMonth, "short")}</span>
+          </span>
+          {connections.length > 0 && (
+            <button type="button" className="btn btn-sm" onClick={() => void simulateSync()}>
+              <Icon name="refresh" size={12} />
+              <span>Sync</span>
+            </button>
+          )}
+        </div>
+      </div>
+
+      {activeTab === "overview" ? overviewPanels : boardView}
+    </>
   );
 
   return (
@@ -549,30 +1040,16 @@ export const DashboardPage: React.FC = () => {
       )}
 
       {isVaultUnavailable || isEmptyVault ? null : loaded ? (
-        panels
+        populatedDashboard
       ) : (
-        <div className="dashboard-panels" role="status" aria-label="Loading dashboard">
-          <div className="dashboard-primary">
-            <div className="card skeleton-card">
-              <div className="skeleton-line" style={{ width: 140, height: 12 }} />
-              <div className="skeleton-line" style={{ width: 220, height: 34, marginTop: 10 }} />
-              <div className="skeleton-block" style={{ height: 210, marginTop: 18 }} />
+        <div className="kpi-hero-grid" role="status" aria-label="Loading dashboard">
+          {[0, 1, 2].map((i) => (
+            <div key={i} className="kpi-hero-card skeleton-card">
+              <div className="skeleton-line" style={{ width: 120, height: 12 }} />
+              <div className="skeleton-line" style={{ width: 170, height: 32, marginTop: 8 }} />
+              <div className="skeleton-block" style={{ height: 38, marginTop: 12 }} />
             </div>
-            <div className="card skeleton-card">
-              <div className="skeleton-line" style={{ width: 180, height: 14 }} />
-              <div className="skeleton-block" style={{ height: 170, marginTop: 14 }} />
-            </div>
-          </div>
-          <div className="dashboard-rail">
-            <div className="card skeleton-card">
-              <div className="skeleton-line" style={{ width: 130, height: 14 }} />
-              <div className="skeleton-block" style={{ height: 120, marginTop: 14 }} />
-            </div>
-            <div className="card skeleton-card">
-              <div className="skeleton-line" style={{ width: 130, height: 14 }} />
-              <div className="skeleton-block" style={{ height: 120, marginTop: 14 }} />
-            </div>
-          </div>
+          ))}
         </div>
       )}
     </div>

@@ -3,6 +3,7 @@ import { api } from "../../contracts/api";
 import type { Account, RouteId } from "../../contracts/types";
 import { useApp } from "../../state/AppContext";
 import { AskHearthModal } from "../shared/AskHearthModal";
+import { AccountTypeTile } from "../shared/BoardPrimitives";
 import { HearthEmblem } from "../shared/HearthEmblem";
 import { Icon, type IconName } from "../shared/Icon";
 import { KeyboardHint } from "../shared/KeyboardHint";
@@ -92,11 +93,27 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
     shortcutsOpen,
     setShortcutsOpen,
     vaultOverview,
+    vaultConnectionPhase,
     vaultUpdateProgress,
     triggerVaultUpdate,
   } = useApp();
 
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(() => {
+    try {
+      return window.localStorage.getItem("hearth_sidebar_collapsed") === "1";
+    } catch {
+      return false;
+    }
+  });
+  useEffect(() => {
+    try {
+      window.localStorage.setItem("hearth_sidebar_collapsed", sidebarCollapsed ? "1" : "0");
+    } catch {
+      // ignore storage errors in private browsing
+    }
+  }, [sidebarCollapsed]);
+  const toggleSidebarCollapsed = () => setSidebarCollapsed((prev) => !prev);
   const [cmdQuery, setCmdQuery] = useState("");
   const [cmdActiveIndex, setCmdActiveIndex] = useState(0);
   const [paletteAccounts, setPaletteAccounts] = useState<Account[]>([]);
@@ -342,20 +359,6 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
     }
   }, [cmdActiveIndex, commandPaletteOpen]);
 
-  const navigation = useRef<HTMLElement>(null);
-  const lastPosition = useRef<number | null>(null);
-  React.useLayoutEffect(() => {
-    const active = navigation.current?.querySelector<HTMLElement>('[aria-current="page"]');
-    if (!active) return;
-    const previous = lastPosition.current;
-    lastPosition.current = active.offsetTop;
-    if (previous == null || !active.animate || !window.matchMedia("(prefers-reduced-motion: no-preference)").matches) return;
-    active.animate(
-      [{ transform: `translateY(${previous - active.offsetTop}px)` }, { transform: "translateY(0)" }],
-      { duration: 390, easing: "cubic-bezier(.16,1,.3,1)", pseudoElement: "::before" },
-    );
-  }, [route]);
-
   const executeCommand = (item: CommandItem) => {
     setCommandPaletteOpen(false);
     item.run();
@@ -375,6 +378,35 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
       if (target) executeCommand(target);
     }
   };
+
+  const vaultPillState = useMemo(() => {
+    if (edition !== "saas" || demoMode) return null;
+    if (isUpdatingVault) {
+      return { label: "Updating Vault…", dot: "connecting" as const };
+    }
+    if (vaultConnectionPhase === "connecting") {
+      return { label: "Connecting Vault…", dot: "connecting" as const };
+    }
+    if (!vaultOverview) {
+      return { label: "Privacy Vault", dot: "neutral" as const };
+    }
+    if (vaultOverview.connected) {
+      if (primaryVault?.is_outdated) {
+        return { label: "Vault Update", dot: "connecting" as const };
+      }
+      return { label: "Vault Live", dot: "connected" as const };
+    }
+    if (vaultOverview.vaults.some((v) => !v.revoked_at)) {
+      return { label: "Vault Offline", dot: "offline" as const };
+    }
+    return { label: "Link Vault", dot: "neutral" as const };
+  }, [edition, demoMode, isUpdatingVault, vaultConnectionPhase, vaultOverview, primaryVault]);
+
+  const breadcrumbSection = useMemo(() => {
+    if (route === "vault") return "System";
+    const found = visibleNavItems.find((item) => item.id === route);
+    return found?.section ?? "Finance";
+  }, [route, visibleNavItems]);
 
   const sections: Array<NavDef["section"]> = ["Overview", "Automation", "System"];
 
@@ -455,12 +487,25 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
           onClick={() => setMobileMenuOpen(false)}
         />
 
-        <aside className={`sidebar ${mobileMenuOpen ? "open" : ""}`} aria-label="Primary navigation">
+        <aside
+          className={`sidebar ${mobileMenuOpen ? "open" : ""} ${sidebarCollapsed ? "collapsed" : ""}`}
+          aria-label="Primary navigation"
+        >
           <div className="sidebar-header">
             <div className="brand-lockup">
               <HearthEmblem size={20} />
               <span>Hearth Money</span>
             </div>
+            <button
+              type="button"
+              className="btn btn-ghost btn-icon sidebar-collapse-btn"
+              onClick={toggleSidebarCollapsed}
+              aria-expanded={!sidebarCollapsed}
+              aria-label={sidebarCollapsed ? "Expand sidebar" : "Collapse sidebar"}
+              title={sidebarCollapsed ? "Expand sidebar" : "Collapse sidebar"}
+            >
+              <Icon name="sidebar-collapse" size={15} />
+            </button>
             <button
               type="button"
               className="btn btn-ghost btn-icon mobile-menu-btn"
@@ -471,31 +516,109 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
             </button>
           </div>
 
-          <nav ref={navigation} className="sidebar-nav">
+          <nav className="sidebar-nav">
             {sections.map((section) => (
               <React.Fragment key={section}>
                 <div className="nav-section-label">{section}</div>
                 {visibleNavItems.filter((i) => i.section === section).map((item) => {
                   const isActive = route === item.id || (item.id === "settings" && route === "vault");
                   return (
-                  <button
-                    key={item.id}
-                    type="button"
-                    aria-current={isActive ? "page" : undefined}
-                    className={`nav-item ${isActive ? "active" : ""}`}
-                    onClick={() => {
-                      setRoute(item.id);
-                      setMobileMenuOpen(false);
-                    }}
-                  >
-                    <span className="nav-item-left">
-                      <Icon name={item.icon} size={17} />
-                      <span>{item.label}</span>
-                    </span>
-                    {item.id === "transactions" && unreviewedCount > 0 && (
-                      <span className="nav-badge tabular-nums">{unreviewedCount}</span>
-                    )}
-                  </button>
+                    <React.Fragment key={item.id}>
+                      <button
+                        type="button"
+                        aria-current={isActive ? "page" : undefined}
+                        aria-label={sidebarCollapsed ? item.label : undefined}
+                        className={`nav-item ${isActive ? "active" : ""}`}
+                        title={sidebarCollapsed ? item.label : undefined}
+                        onClick={() => {
+                          setRoute(item.id);
+                          setMobileMenuOpen(false);
+                        }}
+                      >
+                        <span className="nav-item-left">
+                          <Icon name={item.icon} size={16} />
+                          <span className="nav-item-label">{item.label}</span>
+                        </span>
+                        {item.id === "transactions" && unreviewedCount > 0 && (
+                          <span className="nav-badge badge-attention tabular-nums">{unreviewedCount}</span>
+                        )}
+                      </button>
+
+                      {item.id === "transactions" && (
+                        <div className="nav-tree" role="group" aria-label="Transaction views">
+                          <button
+                            type="button"
+                            className="nav-subitem"
+                            onClick={() => {
+                              navigateToTransactions("", "triage");
+                              setMobileMenuOpen(false);
+                            }}
+                          >
+                            <span>Triage Inbox</span>
+                            {unreviewedCount > 0 && (
+                              <span className="nav-subitem-count tabular-nums">{unreviewedCount}</span>
+                            )}
+                          </button>
+                          <button
+                            type="button"
+                            className="nav-subitem"
+                            onClick={() => {
+                              navigateToTransactions("", "all");
+                              setMobileMenuOpen(false);
+                            }}
+                          >
+                            <span>All Transactions</span>
+                          </button>
+                        </div>
+                      )}
+
+                      {item.id === "accounts" && (
+                        <div className="nav-acct-quick" role="group" aria-label="Account categories">
+                          <button
+                            type="button"
+                            className="nav-acct-row"
+                            title="View checking and credit card accounts"
+                            onClick={() => {
+                              setRoute("accounts");
+                              setMobileMenuOpen(false);
+                            }}
+                          >
+                            <span className="nav-acct-row-left">
+                              <AccountTypeTile accountType="checking" size="sm" />
+                              <span>Cards &amp; Bank</span>
+                            </span>
+                          </button>
+                          <button
+                            type="button"
+                            className="nav-acct-row"
+                            title="View savings accounts"
+                            onClick={() => {
+                              setRoute("accounts");
+                              setMobileMenuOpen(false);
+                            }}
+                          >
+                            <span className="nav-acct-row-left">
+                              <AccountTypeTile accountType="savings" size="sm" />
+                              <span>Savings</span>
+                            </span>
+                          </button>
+                          <button
+                            type="button"
+                            className="nav-acct-row"
+                            title="View investment accounts"
+                            onClick={() => {
+                              setRoute("accounts");
+                              setMobileMenuOpen(false);
+                            }}
+                          >
+                            <span className="nav-acct-row-left">
+                              <AccountTypeTile accountType="investment" size="sm" />
+                              <span>Investments</span>
+                            </span>
+                          </button>
+                        </div>
+                      )}
+                    </React.Fragment>
                   );
                 })}
               </React.Fragment>
@@ -616,10 +739,51 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
               >
                 <Icon name="menu" size={16} />
               </button>
-              <span className="topbar-title" title={meta.subtitle}>{meta.title}</span>
+              <div className="topbar-breadcrumb">
+                <span className="topbar-breadcrumb-root">{breadcrumbSection}</span>
+                <span className="topbar-breadcrumb-sep" aria-hidden="true">›</span>
+                <span className="topbar-title" title={meta.subtitle}>{meta.title}</span>
+              </div>
+            </div>
+
+            <div className="topbar-center">
+              <button
+                type="button"
+                className="topbar-search-pill"
+                onClick={() => setCommandPaletteOpen(true)}
+                aria-label="Open Command Palette"
+              >
+                <span className="topbar-search-pill-left">
+                  <Icon name="search" size={14} />
+                  <span>Search or jump to…</span>
+                </span>
+                <KeyboardHint keys="⌘K" />
+              </button>
             </div>
 
             <div className="topbar-right">
+              <button
+                type="button"
+                className="btn btn-sm btn-icon topbar-mobile-search-btn"
+                onClick={() => setCommandPaletteOpen(true)}
+                aria-label="Search or jump to"
+                title="Search or jump to (⌘K)"
+              >
+                <Icon name="search" size={14} />
+              </button>
+
+              {vaultPillState && (
+                <button
+                  type="button"
+                  className="topbar-vault-pill"
+                  onClick={() => setRoute("vault")}
+                  title="Privacy Vault connection status"
+                >
+                  <span className={`topbar-vault-dot ${vaultPillState.dot}`} aria-hidden="true" />
+                  <span>{vaultPillState.label}</span>
+                </button>
+              )}
+
               <button
                 type="button"
                 className="btn btn-sm ask-hearth-trigger"
@@ -629,17 +793,6 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
               >
                 <Icon name="sparkles" size={14} />
                 <span>Ask Hearth</span>
-              </button>
-
-              <button
-                type="button"
-                className="btn btn-sm topbar-cmd-btn"
-                onClick={() => setCommandPaletteOpen(true)}
-                aria-label="Open Command Palette"
-              >
-                <Icon name="search" size={14} />
-                <span>Search</span>
-                <KeyboardHint keys="⌘K" />
               </button>
 
               {(route === "dashboard" || route === "transactions" || route === "spend-pulse") && (
